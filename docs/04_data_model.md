@@ -1,0 +1,328 @@
+# 04 数据模型
+
+所有数据存放在一个 SQLite 文件里（WAL 模式）。下面的 DDL 是设计草案，字段名就是接口契约，后续代码和文档以本文为准。
+
+## 4.1 时间：交互刻度与世界时间
+
+系统里有两种时间，用途严格分开：
+
+| 时间 | 定义 | 用途 | 不用于 |
+|---|---|---|---|
+| **交互刻度（tick）** | 用户本人消息的累计条数（`source = user`，宿主以用户身份插入的系统文本不算） | 记忆强度里的"近期使用"、待确认条目多久没有新证据 | — |
+| **世界时间（`*_ts`）** | Unix 时间戳 | 回答"那天"类问题；有效期（计划截止、会过期的事实） | 记忆强度、归档 |
+
+Agent 只在交互时"活着"。如果用交互之外的时钟来衰减记忆，低频使用的用户一回来，助理就失忆了。所以记忆的强弱只看重要度、证据、使用情况和交互刻度；世界时间只用来判断一件事在现实中是否已经过期。
+
+这也意味着，评测"长期"效果需要的是**足够多的对话**，而不是足够长的日历跨度（见 [07 §7.4](07_evaluation.md#74-数据来源)）。
+
+```sql
+CREATE TABLE clock (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    tick       INTEGER NOT NULL DEFAULT 0   -- 当前交互刻度
+);
+```
+
+## 4.2 原始记录（Records）
+
+一切输入先落在这里，完整保留，是精确回溯与级联删除的依据。
+
+```sql
+CREATE TABLE records (
+    record_id    TEXT PRIMARY KEY,
+    session_id   TEXT NOT NULL,
+    ts           INTEGER NOT NULL,
+    tick         INTEGER NOT NULL,   -- 写入时的交互刻度
+    role         TEXT NOT NULL,      -- 宿主给出的角色：user | assistant | tool | subagent | external
+    source       TEXT NOT NULL,      -- 实际来源：user | host | assistant | tool:<name> | subagent:<id> | external:<feed>
+    trust        TEXT NOT NULL,      -- high（用户本人） | medium（宿主注入、助理、工具） | low（子代理、外部）
+    content      TEXT NOT NULL,      -- 写入前已完成密钥打码
+    sensitivity  TEXT NOT NULL DEFAULT 'normal', -- normal | sensitive
+    meta         TEXT                -- JSON：工具名、耗时等附加信息
+);
+
+CREATE VIRTUAL TABLE records_fts USING fts5(content, content='records', content_rowid='rowid');
+```
+
+- 密码、密钥、证件号等**在写入前打码**，数据库中不存在明文（见 [06 §6.2](06_privacy_security.md#62-数据处理规则)）。
+- `trust` 由 `source` 决定，不由内容决定。
+
+## 4.3 暂存指令（Staging）
+
+```sql
+CREATE TABLE staging (
+    staging_id   TEXT PRIMARY KEY,
+    session_id   TEXT NOT NULL,
+    record_id    TEXT NOT NULL REFERENCES records(record_id),
+    directive    TEXT NOT NULL,      -- 用户原话或其精简
+    created_ts   INTEGER NOT NULL,
+    compiled     INTEGER NOT NULL DEFAULT 0
+);
+```
+
+只有 `source = 'user'` 的记录能产生暂存指令。
+
+## 4.4 记忆条目（Items）
+
+```sql
+CREATE TABLE items (
+    item_id        TEXT PRIMARY KEY,
+    partition      TEXT NOT NULL,    -- user | relation | self | procedural
+    kind           TEXT NOT NULL,    -- 见下表
+    gist           TEXT NOT NULL,    -- 一两句自然语言要点，≤ 120 字
+    detail         TEXT,             -- 可选补充说明
+    status         TEXT NOT NULL,    -- 见 4.5 状态机
+    importance     INTEGER NOT NULL DEFAULT 2,  -- 1 低 | 2 普通 | 3 重要 | 4 核心
+    source_type    TEXT NOT NULL,    -- user_stated | user_confirmed | assistant_inferred | subagent
+    sensitivity    TEXT NOT NULL DEFAULT 'normal',
+    scope          TEXT NOT NULL DEFAULT 'global',  -- global | project:<id> | person:<代号>
+    parent_id      TEXT REFERENCES items(item_id),  -- 非空：是父条目的例外
+    condition      TEXT,             -- 例外成立的条件（自然语言）
+    supersedes_id  TEXT REFERENCES items(item_id),  -- 本条取代了哪条旧记忆
+    valid_from_ts  INTEGER,
+    valid_to_ts    INTEGER,          -- 有效期截止（被取代的时间，或计划、事实本身的截止）；早于当前时间即已过时
+    suppressed     INTEGER NOT NULL DEFAULT 0,      -- 1：用户说过"别再提"，不主动注入
+    locked         INTEGER NOT NULL DEFAULT 0,      -- 1：用户编排的正典内容，编译不得修改，只有用户能改
+    evidence_count INTEGER NOT NULL DEFAULT 1,
+    use_count      INTEGER NOT NULL DEFAULT 0,      -- 真正被用上的次数（规则见 05 §5.3），单纯被注入不计
+    last_used_tick INTEGER,
+    last_evidence_tick INTEGER NOT NULL,           -- 最近一次获得新证据时的刻度
+    created_tick   INTEGER NOT NULL,
+    updated_ts     INTEGER NOT NULL,
+    version        INTEGER NOT NULL DEFAULT 1       -- 乐观锁
+);
+```
+
+`intake` 分区不在本表，单独存放（4.7），从结构上保证外部信息不会混入。
+
+`kind` 取值：
+
+| kind | 含义 | 常见分区 |
+|---|---|---|
+| `preference` | 偏好、喜恶 | user |
+| `fact` | 关于用户的客观事实 | user |
+| `directive` | 用户要求助理以后怎么做 | user / procedural |
+| `boundary` | 不要做、不要提的事 | user / relation |
+| `plan` | 进行中的计划、事项 | user |
+| `event` | 共同经历、发生过的事 | relation |
+| `persona` | 助理人设与自我认知 | self |
+| `style` | 表达风格、审美、工程风格 | user / self / procedural |
+| `procedure` | 工具用法、SOP | procedural |
+| `commitment` | 助理答应要做、尚未完成的事 | relation |
+| `rule` | 周期性事实的规则与锚点（如轮班周期），注入时由程序推算当前值 | user |
+| `environment` | 运行环境状态（账号、设备、已装工具、在用模型）；注入时标为"使用前查证" | procedural |
+| `pointer` | 指向外部内容（skill、文件、任务、链接）的轻索引，`detail` 存目标位置 | 任意 |
+
+示例：
+
+```json
+{
+  "item_id": "it_8f2c",
+  "partition": "user",
+  "kind": "preference",
+  "gist": "交付设计方案时希望分文档输出，正文不要铺垫",
+  "status": "confirmed",
+  "importance": 3,
+  "source_type": "user_stated",
+  "scope": "global",
+  "evidence_count": 2,
+  "created_tick": 412
+}
+```
+
+例外子条目：
+
+```json
+{
+  "item_id": "it_8f2d",
+  "parent_id": "it_8f2c",
+  "partition": "user",
+  "kind": "preference",
+  "gist": "临时问答时可以直接在对话里给完整答案，不必拆文档",
+  "condition": "用户只是随口提问、没有要交付物时",
+  "status": "tentative",
+  "source_type": "assistant_inferred"
+}
+```
+
+注入时渲染为（记忆块格式见 [05 §5.2](05_lifecycle.md#52-注入)）：
+
+```text
+- #a3 [偏好] 交付设计方案时希望分文档输出，正文不要铺垫
+  - #a4 [例外·待确认] 临时问答时可以直接在对话里给完整答案｜条件：用户只是随口提问、没有要交付物时
+```
+
+## 4.5 状态机
+
+```
+            note() / 编译抽取
+                  │
+                  ▼
+             candidate ──(编译判定无价值)──▶ 丢弃（只留原始记录）
+                  │
+     ┌────────────┴─────────────┐
+     │ 用户原话 / 用户确认       │ 助理推断
+     ▼                           ▼
+ confirmed ◀──(再次出现或用户确认)── tentative ──(长期无新证据)──▶ archived
+     │  ▲
+     │  └──(冲突解决)──┐
+     ▼                │
+ contested ───────────┘
+     │
+     └──(判定为时间更新)──▶ superseded（valid_to_ts 写入，新条目 supersedes_id 指向它）
+
+ 任意状态 ──(长期低分)──▶ archived（不注入，仍可 search）
+ 任意状态 ──(用户 forget)──▶ 物理删除 + 级联（见 4.6）
+```
+
+| status | 会被注入吗 | 记忆块中的标签 |
+|---|---|---|
+| `candidate` | 否 | — |
+| `tentative` | 是（检索命中时） | `待确认` |
+| `confirmed` | 是 | 省略 |
+| `contested` | 是 | `存疑`，并附相互矛盾的两种说法 |
+| `superseded` | 否，问到过去时才检索 | `已过时·至 <日期>` |
+| `archived` | 否，`search` 显式要求时 | — |
+
+## 4.6 派生关系（Lineage）与证据
+
+```sql
+CREATE TABLE item_evidence (
+    item_id    TEXT NOT NULL REFERENCES items(item_id) ON DELETE CASCADE,
+    record_id  TEXT NOT NULL REFERENCES records(record_id) ON DELETE CASCADE,
+    relation   TEXT NOT NULL,        -- origin | supports | contradicts
+    PRIMARY KEY (item_id, record_id)
+);
+```
+
+用途：
+
+- **级联删除**：用户要求忘掉某件事时，删除对应原始记录；只由被删记录支撑的条目一并删除；同时由其他记录支撑的条目，交给编译重写去掉相关内容。常驻画像快照随之重建。
+- **可解释**：用户问"你为什么觉得我喜欢 X"，可以指出依据。
+
+## 4.7 采集区（Intake）
+
+```sql
+CREATE TABLE intake (
+    intake_id     TEXT PRIMARY KEY,
+    record_id     TEXT NOT NULL REFERENCES records(record_id),
+    feed          TEXT NOT NULL,     -- 来源渠道
+    url           TEXT,
+    title         TEXT NOT NULL,
+    summary       TEXT NOT NULL,
+    assessment    TEXT,              -- 助理的评估：和用户有什么关系、值不值得推荐
+    status        TEXT NOT NULL,     -- new | assessed | proposed | accepted | rejected | expired
+    promoted_item_id TEXT REFERENCES items(item_id),
+    created_ts    INTEGER NOT NULL
+);
+```
+
+只有 `status = accepted`（用户明确同意）时才生成 `items` 条目，`source_type` 记为 `user_confirmed`。
+
+## 4.8 程序性记忆索引
+
+```sql
+CREATE TABLE skills_index (
+    skill_id      TEXT PRIMARY KEY,
+    path          TEXT NOT NULL,     -- 宿主兼容的 skill 目录
+    description   TEXT NOT NULL,     -- 常驻的一行描述
+    status        TEXT NOT NULL DEFAULT 'active',  -- active | contested | deprecated
+    env_version   TEXT,              -- 绑定的工具链版本
+    fail_streak   INTEGER NOT NULL DEFAULT 0,
+    last_used_tick INTEGER,
+    updated_ts    INTEGER NOT NULL
+);
+```
+
+## 4.9 向量（可选）
+
+```sql
+-- 每个 embedding 模型一张表，换模型时新建表、后台重算，再切换
+CREATE VIRTUAL TABLE item_vec_<model_key> USING vec0(
+    item_id TEXT PRIMARY KEY,
+    embedding FLOAT[<dim>]
+);
+
+CREATE TABLE embed_models (
+    model_key  TEXT PRIMARY KEY,
+    model_name TEXT NOT NULL,
+    dim        INTEGER NOT NULL,
+    active     INTEGER NOT NULL DEFAULT 0
+);
+```
+
+## 4.10 常驻画像快照
+
+```sql
+CREATE TABLE profile_snapshots (
+    snapshot_id     TEXT PRIMARY KEY,
+    created_ts      INTEGER NOT NULL,
+    content         TEXT NOT NULL,   -- 已渲染的常驻画像（自然语言段落）
+    token_estimate  INTEGER NOT NULL,
+    item_ids        TEXT NOT NULL    -- JSON 数组：由哪些条目生成
+);
+```
+
+`session_start` 返回最新快照，并在该会话内保持不变。
+
+## 4.11 审计日志
+
+```sql
+CREATE TABLE audit_log (
+    ts       INTEGER NOT NULL,
+    actor    TEXT NOT NULL,          -- user | compiler | assistant
+    action   TEXT NOT NULL,          -- create | update | status_change | forget | export | promote ...
+    target   TEXT NOT NULL,
+    before   TEXT,                   -- JSON；forget 操作不保存被删内容
+    after    TEXT
+);
+```
+
+用户的编辑可以按审计日志撤销；`forget` 操作只记录"删了什么类型、多少条"，不保存被删内容本身。
+
+## 4.12 逻辑会话
+
+记忆层自己维护会话边界，不依赖宿主是否开新会话（原因见 [05 §5.11](05_lifecycle.md#511-会话续接防止巨型会话)）。本文其他地方的 `session_id` 均指逻辑会话。
+
+```sql
+CREATE TABLE sessions (
+    session_id       TEXT PRIMARY KEY,   -- 逻辑会话
+    host_session_id  TEXT,               -- 宿主的会话标识；宿主未轮转时多个逻辑会话共用一个
+    start_ts         INTEGER NOT NULL,
+    end_ts           INTEGER,
+    start_tick       INTEGER NOT NULL,
+    end_tick         INTEGER,
+    end_reason       TEXT,               -- idle | soft_tokens | hard_tokens | max_turns | day_boundary | user_new | host_new
+    host_rotated     INTEGER NOT NULL DEFAULT 0,  -- 1：宿主真正开了新会话；0：只做了逻辑切分
+    handoff          TEXT,               -- 带入下一个会话的续接卡（自然语言）
+    handoff_expired  INTEGER NOT NULL DEFAULT 0,
+    compiled         INTEGER NOT NULL DEFAULT 0
+);
+```
+
+## 4.13 注入日志与反馈
+
+记忆系统出错时，用户看到的只是"它又忘了"。要追查原因，必须知道当时注入了什么。这两张表是开发期的调试器，也是自用体验期的主要工具（[07 §7.7](07_evaluation.md#77-自用体验期)）。
+
+```sql
+CREATE TABLE injections (
+    injection_id   TEXT PRIMARY KEY,
+    session_id     TEXT NOT NULL,
+    record_id      TEXT NOT NULL REFERENCES records(record_id),  -- 触发这次注入的用户消息
+    snapshot_id    TEXT REFERENCES profile_snapshots(snapshot_id),
+    rendered       TEXT NOT NULL,      -- 本轮实际注入的 <memory> 文本
+    item_ids       TEXT NOT NULL,      -- JSON 数组：召回的条目及其分数
+    token_estimate INTEGER NOT NULL
+);
+
+CREATE TABLE feedback (
+    feedback_id    TEXT PRIMARY KEY,
+    ts             INTEGER NOT NULL,
+    session_id     TEXT NOT NULL,
+    injection_id   TEXT REFERENCES injections(injection_id),  -- 自动关联最近一次注入
+    kind           TEXT,               -- forgot | wrong | should_not_mention | persona_drift | other
+    text           TEXT NOT NULL,      -- 用户的一句话
+    resolved       INTEGER NOT NULL DEFAULT 0
+);
+```
+
+注入日志按条数或天数滚动清理，默认保留最近 30 天的交互量即可；与反馈关联的注入记录不清理。

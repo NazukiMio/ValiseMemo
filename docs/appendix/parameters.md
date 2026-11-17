@@ -1,0 +1,78 @@
+# 附录：参数表
+
+所有参数集中在配置中。"待校准"表示默认值是经验猜测，需要用评测数据（[07](../07_evaluation.md)）确定。
+
+## 预算
+
+| 参数 | 默认 | 依据 | 待校准 |
+|---|---|---|---|
+| `profile_budget_tokens` | 2000（上限 3000） | 参考 Hermes、OpenClaw 的常驻规模 | 是 |
+| `retrieval_budget_tokens` | 1500 | 留足对话空间 | 是 |
+| `gist_max_chars` | 120 | 一两句话 | 否 |
+| `daily_compile_token_cap` | 由用户成本预算决定 | — | 是 |
+| `eval_run_budget_usd` | 5 | 测试期单次完整评测上限 | 否 |
+| `cheap_model` | DeepSeek v4.1 flash 1017 或 Gemini 4 Hydrogen | 抽取、去重、评分用廉价模型 | 是 |
+
+## 会话续接（[05 §5.11](../05_lifecycle.md#511-会话续接防止巨型会话)）
+
+| 参数 | 默认 | 依据 | 待校准 |
+|---|---|---|---|
+| `idle_rollover_seconds` | 14400（4 小时） | 隔一顿饭、隔一个班次回来即视为新对话 | 是 |
+| `rollover_soft_tokens` | 宿主上下文窗口的 40% | 超过后在下一个自然停顿切分 | 是 |
+| `rollover_hard_tokens` | 宿主上下文窗口的 60%，且低于宿主压缩阈值 | 超过后下一轮立即切分 | 是 |
+| `rollover_max_turns` | 150 条用户消息 | 防止心跳式使用下会话无限延长 | 是 |
+| `pause_seconds` | 600 | 判断"自然停顿" | 是 |
+| `day_boundary_hour` | 4（用户本地时间） | 跨日切分与每日编译；夜班用户可调 | 是 |
+| `handoff_budget_tokens` | 500 | 只带工作状态 | 是 |
+| `handoff_tail_messages` | 3（硬线切分时 6） | 最后几条用户消息原文 | 是 |
+
+## 编译触发（[05 §5.4](../05_lifecycle.md#54-睡眠编译)）
+
+| 参数 | 默认 | 依据 | 待校准 |
+|---|---|---|---|
+| `compile_every_turns` | 20 条用户消息 | 增量编译，不依赖闲置 | 是 |
+| `compile_every_tokens` | 8000 | 长消息较多时提前编译 | 是 |
+
+## 检索打分（[05 §5.3](../05_lifecycle.md#53-检索)）
+
+| 参数 | 默认 | 依据 | 待校准 |
+|---|---|---|---|
+| `w_imp` / `w_ev` / `w_use` / `w_rec` / `w_rel` | 0.25 / 0.15 / 0.1 / 0.05 / 0.45 | 相关度优先；强度其次；近期项只做话题衔接 | 是 |
+| `tau_ticks` | 1000 条用户消息 | 近期项的衰减尺度 | 是 |
+| `ev_cap` / `use_cap` | 10 / 50 | 防止高频条目分数无限增长 | 是 |
+| `use_relevance_threshold` | 0.5 | 用户消息触发的召回相关度超过此值才计入 `use_count` | 是 |
+| `injection_log_retention_ticks` | 约 30 天的交互量 | 注入日志滚动清理；关联反馈的不清理 | 是 |
+
+## 编译与状态
+
+| 参数 | 默认 | 依据 | 待校准 |
+|---|---|---|---|
+| `negative_confirm_evidence` | 2 | 负面判断需要两次独立证据 | 是 |
+| `tentative_archive_after_ticks` | 2000 条用户消息 | 推断在这么多交互后仍无佐证则归档 | 是 |
+| `archive_strength_threshold` | 0.1 | 强度长期低于此值归档 | 是 |
+| `reinduce_exception_count` | 3 | 例外累计到此数时重写父条目（软阈值） | 是 |
+| `skill_fail_streak_reset` | 2 | 连续失败后重新探索 | 是 |
+| `contested_resolution` | `ask` | `passive` / `ask` / `research` | 否 |
+
+## 记忆行为旋钮（[05 §5.9](../05_lifecycle.md#59-记忆行为旋钮)）
+
+| 参数 | 取值 | 默认 |
+|---|---|---|
+| `recall_proactivity` | low / mid / high | mid |
+| `relation_budget_share` | 0–0.5 | 0.25 |
+| `inference_eagerness` | low / mid / high | mid |
+| `confirm_style` | direct / casual | casual |
+| `sensitive_ask_first` | true / false | true |
+| `intake_threshold` | low / mid / high | mid |
+
+## 隐私
+
+| 参数 | 默认 |
+|---|---|
+| `record_retention_days` | 跟随宿主；用户可设更短 |
+| `encrypt_at_rest` | false |
+| `sensitive_local_only` | true |
+
+## 与 v0 的对应
+
+v0 中的 `silence_threshold`、`Top-K=2/5`、`Δ_max=0.15`、`R(t)` 三段阈值（0.6 / 0.25 / 0.05）、存疑判定（相似度 0.80、预测误差 0.75）、30 天保护期、2-hop 扩散、婴儿期 `N_bootstrap` 均已移除或被上表参数取代，原因见 [v0 → v1 变更记录](v0_to_v1.md)。
