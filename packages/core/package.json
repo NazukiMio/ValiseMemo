@@ -6,7 +6,7 @@
   "exports": { ".": "./src/index.ts" },
   "engines": { "node": ">=24" },
   "scripts": {
-    "test": "node --test --experimental-sqlite --no-warnings 'test/**/*.test.ts'",
+    "test": "node --test --experimental-sqlite --no-warnings 'test/**/*.test.ts' '../../eval/scenarios/*.test.ts'",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
