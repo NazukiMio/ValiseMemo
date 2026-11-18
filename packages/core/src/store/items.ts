@@ -1,6 +1,6 @@
 import { type Db, tx, newId, nowTs } from './db.ts';
 import { audit, type Actor } from './audit.ts';
-import { currentTick, getRecord, type Sensitivity } from './records.ts';
+import { currentTick, getRecord } from './records.ts';
 import { redact } from '../capture/redact.ts';
 
 export type Partition = 'user' | 'relation' | 'self' | 'procedural';
@@ -33,7 +33,7 @@ export interface ItemRow {
   status: Status;
   importance: number;
   source_type: SourceType;
-  sensitivity: Sensitivity;
+  visibility: Visibility;
   scope: string;
   parent_id: string | null;
   condition: string | null;
@@ -78,6 +78,10 @@ export function initialStatus(sourceType: SourceType): Status {
   return sourceType === 'user_stated' || sourceType === 'user_confirmed' ? 'confirmed' : 'tentative';
 }
 
+/** Where a memory may show up (06 §6.2): open (profile, recall), private (topic-matched recall only), sealed (never injected). */
+export type Visibility = 'open' | 'private' | 'sealed';
+export const VISIBILITY_RANK: Readonly<Record<Visibility, number>> = { open: 0, private: 1, sealed: 2 };
+
 export class VersionConflict extends Error {}
 export class LockedItem extends Error {}
 export class IllegalTransition extends Error {}
@@ -92,7 +96,7 @@ export interface CreateItemInput {
   status?: Status;
   detail?: string;
   importance?: 1 | 2 | 3 | 4;
-  sensitivity?: Sensitivity;
+  visibility?: Visibility;
   scope?: string;
   parent_id?: string;
   condition?: string;
@@ -142,7 +146,7 @@ export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compi
       status,
       importance: input.importance ?? 2,
       source_type: input.source_type,
-      sensitivity: input.sensitivity ?? 'normal',
+      visibility: input.visibility ?? 'open',
       scope: input.scope ?? 'global',
       parent_id: input.parent_id ?? null,
       condition: input.condition == null ? null : redact(input.condition).text,
@@ -190,11 +194,11 @@ function mustGet(db: Db, itemId: string): ItemRow {
 // ---- update ----
 
 export type ItemPatch = Partial<
-  Pick<ItemRow, 'gist' | 'detail' | 'importance' | 'sensitivity' | 'scope' | 'condition' | 'valid_from_ts' | 'valid_to_ts' | 'suppressed' | 'locked'>
+  Pick<ItemRow, 'gist' | 'detail' | 'importance' | 'visibility' | 'scope' | 'condition' | 'valid_from_ts' | 'valid_to_ts' | 'suppressed' | 'locked'>
 >;
 
 const PATCHABLE: ReadonlySet<string> = new Set<keyof ItemPatch>([
-  'gist', 'detail', 'importance', 'sensitivity', 'scope', 'condition', 'valid_from_ts', 'valid_to_ts', 'suppressed', 'locked',
+  'gist', 'detail', 'importance', 'visibility', 'scope', 'condition', 'valid_from_ts', 'valid_to_ts', 'suppressed', 'locked',
 ]);
 
 /**
@@ -210,9 +214,9 @@ export function updateItem(db: Db, itemId: string, expectedVersion: number, patc
     if (before.version !== expectedVersion) throw new VersionConflict(`${itemId}: expected v${expectedVersion}, have v${before.version}`);
     if (before.locked && actor !== 'user') throw new LockedItem(`${itemId} is locked`);
     if ('locked' in patch && actor !== 'user') throw new LockedItem('only the user can lock or unlock');
-    // 06 §6.2: sensitive items need the user's consent; only the user can lift that (N6).
-    if (patch.sensitivity === 'normal' && before.sensitivity === 'sensitive' && actor !== 'user') {
-      throw new Error('only the user can downgrade sensitivity (sensitive -> normal)');
+    // 06 §6.2 (N6 on visibility): anyone may make an item more private; only the user makes it less private.
+    if (patch.visibility !== undefined && VISIBILITY_RANK[patch.visibility] < VISIBILITY_RANK[before.visibility] && actor !== 'user') {
+      throw new Error(`only the user can lower visibility (${before.visibility} -> ${patch.visibility})`);
     }
     const clean: ItemPatch = { ...patch };
     for (const k of ['gist', 'detail', 'condition'] as const) {

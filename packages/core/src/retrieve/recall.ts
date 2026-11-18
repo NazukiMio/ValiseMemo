@@ -100,8 +100,13 @@ export function recall(db: Db, input: RecallInput): RecallResult {
 
   const mayShow = (id: string, relevance: number): boolean => {
     const it = pool.get(id)!.item;
+    // The user themself brought the topic up: their own message, lexically relevant enough (05 §5.3).
+    const topic = input.trigger === 'user_message' && relevance >= cfg.use_relevance_threshold;
+    // 06 §6.2: sealed is never injected; private only on topic (M-priv-1).
+    if (it.visibility === 'sealed') return false;
+    if (it.visibility === 'private' && !topic) return false;
     // Suppressed items stay out unless the user themself brings the topic up.
-    return !it.suppressed || (input.trigger === 'user_message' && relevance >= cfg.use_relevance_threshold);
+    return !it.suppressed || topic;
   };
 
   const toEntry = (id: string): RecallEntry => {

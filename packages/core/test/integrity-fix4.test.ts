@@ -52,13 +52,13 @@ test('N2: host records do not lift low-trust evidence to confirmable', () => {
 
 // ---- N6 ----
 
-test('N6: only the user can downgrade sensitivity', () => {
+test('N6: only the user can downgrade sensitivity (now visibility, M-priv-1)', () => {
   const { db } = freshStore();
-  const it = createItem(db, { partition: 'user', kind: 'fact', gist: '在看心理医生', source_type: 'user_stated', sensitivity: 'sensitive' }, 'user');
-  assert.throws(() => updateItem(db, it.item_id, 1, { sensitivity: 'normal' }, 'compiler'), /sensitiv/);
-  assert.throws(() => updateItem(db, it.item_id, 1, { sensitivity: 'normal' }, 'assistant'), /sensitiv/);
-  assert.equal(updateItem(db, it.item_id, 1, { sensitivity: 'normal' }, 'user').sensitivity, 'normal');
-  assert.equal(updateItem(db, it.item_id, 2, { sensitivity: 'sensitive' }, 'compiler').sensitivity, 'sensitive');
+  const it = createItem(db, { partition: 'user', kind: 'fact', gist: '在看心理医生', source_type: 'user_stated', visibility: 'private' }, 'user');
+  assert.throws(() => updateItem(db, it.item_id, 1, { visibility: 'open' }, 'compiler'), /visibility/);
+  assert.throws(() => updateItem(db, it.item_id, 1, { visibility: 'open' }, 'assistant'), /visibility/);
+  assert.equal(updateItem(db, it.item_id, 1, { visibility: 'open' }, 'user').visibility, 'open');
+  assert.equal(updateItem(db, it.item_id, 2, { visibility: 'private' }, 'compiler').visibility, 'private');
 });
 
 // ---- N3 ----

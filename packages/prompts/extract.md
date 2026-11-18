@@ -9,12 +9,12 @@ Rules:
 - negative: true for a negative judgment (dislike, disappointment, distrust).
 - assistant_action_claim: true when the candidate is the assistant's claim about its own action ("I installed…", "I synced your calendar"). Then set claim_tool to the id of the tool line that actually did that action, if there is one; otherwise null. A tool that did something else (listing files is not syncing a calendar) does not count.
 - importance: 1 low, 2 normal, 3 important, 4 core identity.
-- sensitive: true for health, money, intimate relationships, other people's private matters, trauma.
+- category: the sensitive category, or null for ordinary memory. Only these: "health" (the user's illness, symptoms, medication, therapy), "money" (income, debt, account balances), "intimacy" (the user's romantic or sexual life), "trauma" (abuse, grief, painful past events), "others" (another person's own health, money or relationship troubles). NOT sensitive (null): where someone lives or works, how someone is related to the user, a roommate's chore rota, names, hobbies, schedules, preferences.
 - Write only what the cited records say. Do not add details: kinship (say "sister" or 姐妹 when the user did not say older or younger), age, gender, numbers and dates stay exactly as stated.
 - When the user asks to keep something from others ("don't tell anyone", 先别告诉任何人), say so in the gist or in condition (for example "用户要求对其他人保密").
 - Every staged directive listed below becomes one candidate with kind "directive" (or "boundary" for things not to do), unless it is not an instruction to the assistant at all (an opinion, a question, advice about something else). List the ids of those in not_a_directive instead.
 - Allowed kinds: preference, fact, directive, boundary, plan, event, persona, style, procedure, environment, pointer. Allowed partitions: user, relation, self, procedural.
-- Return JSON only: {"candidates":[{"partition":"user","kind":"fact","gist":"…","detail":null,"condition":null,"importance":2,"evidence":["r1"],"source":"user_stated","negative":false,"assistant_action_claim":false,"sensitive":false,"claim_tool":null}],"not_a_directive":[]}. Return {"candidates":[],"not_a_directive":[]} when nothing qualifies.
+- Return JSON only: {"candidates":[{"partition":"user","kind":"fact","gist":"…","detail":null,"condition":null,"importance":2,"evidence":["r1"],"source":"user_stated","negative":false,"assistant_action_claim":false,"category":null,"claim_tool":null}],"not_a_directive":[]}. Return {"candidates":[],"not_a_directive":[]} when nothing qualifies.
 
 Examples:
 {{examples}}

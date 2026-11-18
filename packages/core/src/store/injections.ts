@@ -28,6 +28,8 @@ export function latestSnapshot(db: Db): { snapshot_id: string; content: string; 
 export interface InjectedItem {
   item_id: string;
   score: number;
+  /** Set for items rendered in <memory-private>. */
+  visibility?: 'private';
 }
 
 export interface LogInjectionInput {

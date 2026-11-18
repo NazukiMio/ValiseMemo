@@ -151,7 +151,7 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
       const it = d.item;
       io.out(`Item ${it.item_id}${it.evidence_expired ? '   [evidence expired]' : ''}\n`);
       io.out(`  partition: ${it.partition}   kind: ${it.kind}   status: ${it.status}   importance: ${it.importance}\n`);
-      io.out(`  source: ${it.source_type}   sensitivity: ${it.sensitivity}   scope: ${it.scope}\n`);
+      io.out(`  source: ${it.source_type}   visibility: ${it.visibility}   scope: ${it.scope}\n`);
       io.out(`  flags: locked=${it.locked} suppressed=${it.suppressed}   version: ${it.version}\n`);
       io.out(`  gist: ${it.gist}\n`);
       if (it.detail) io.out(`  detail: ${it.detail}\n`);

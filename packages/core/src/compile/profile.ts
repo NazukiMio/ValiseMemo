@@ -1,6 +1,6 @@
 // Which items belong in the resident profile, and the profile a new session freezes (05 §5.4 step 5, M-fix-12).
 // The eligibility test lives here only: the compile rewrite, the dirty check and the deterministic render all
-// use it (M-priv-1 will change the sensitivity / visibility clause in this one place).
+// use it. Only open items (06 §6.2): private and sealed never enter the profile.
 
 import { type Db, getFlag, nowTs } from '../store/db.ts';
 import { latestSnapshot } from '../store/injections.ts';
@@ -11,7 +11,7 @@ export const PROFILE_DIRTY = 'profile_dirty';
 export const DEFAULT_PROFILE_BUDGET = 2000;
 
 /** SQL condition on `items` for profile eligibility; one `?` parameter: now (unix seconds). */
-const ELIGIBLE = `status = 'confirmed' AND sensitivity = 'normal' AND suppressed = 0 AND parent_id IS NULL
+const ELIGIBLE = `status = 'confirmed' AND visibility = 'open' AND suppressed = 0 AND parent_id IS NULL
   AND (valid_to_ts IS NULL OR valid_to_ts > ?) AND item_id NOT IN (SELECT item_id FROM rewrite_queue)`;
 
 export function profileEligible(db: Db, itemId: string, now = nowTs()): boolean {

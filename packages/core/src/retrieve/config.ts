@@ -32,6 +32,31 @@ export interface RetrieveConfig {
   standing_budget_tokens: number;
   /** Forget-time sweep: a unit in more than this share of ≥ 5 documents is ignored as generic (04 §4.6). */
   forget_sweep_df_max: number;
+  /** Privacy preset (06 §6.2): local = all open; balanced = sensitive categories private; strict = they ask first. */
+  privacy_mode: PrivacyMode;
+  /** Where the compile model runs. Set by the user, never inferred from a host's model address. */
+  model_location: ModelLocation;
+  /** Per-category overrides of the preset. */
+  privacy: Partial<Record<PrivacyCategory, PrivacyLevel>>;
+}
+
+export type PrivacyMode = 'local' | 'balanced' | 'strict';
+export type ModelLocation = 'local' | 'cloud';
+export const PRIVACY_CATEGORIES = ['health', 'money', 'intimacy', 'trauma', 'others'] as const;
+export type PrivacyCategory = (typeof PRIVACY_CATEGORIES)[number];
+/** open / private / sealed: the item's visibility; ask: a candidate until the user approves it (strict). */
+export type PrivacyLevel = 'open' | 'private' | 'sealed' | 'ask';
+
+const PRESETS: Record<PrivacyMode, Record<PrivacyCategory, PrivacyLevel>> = {
+  local: { health: 'open', money: 'open', intimacy: 'open', trauma: 'open', others: 'open' },
+  balanced: { health: 'private', money: 'private', intimacy: 'private', trauma: 'private', others: 'open' },
+  strict: { health: 'ask', money: 'ask', intimacy: 'ask', trauma: 'ask', others: 'ask' },
+};
+
+/** What a memory of this category becomes under the config; no category is ordinary memory (open). */
+export function privacyLevel(cfg: Pick<RetrieveConfig, 'privacy_mode' | 'privacy'>, category: PrivacyCategory | null): PrivacyLevel {
+  if (category === null) return 'open';
+  return cfg.privacy[category] ?? PRESETS[cfg.privacy_mode][category];
 }
 
 export class ConfigError extends Error {
@@ -57,6 +82,9 @@ export const DEFAULT_CONFIG: RetrieveConfig = {
   standing_max: 8,
   standing_budget_tokens: 400,
   forget_sweep_df_max: 0.3,
+  privacy_mode: 'balanced',
+  model_location: 'cloud',
+  privacy: {},
 };
 
 /** Throws ConfigError for a name Intl does not know, instead of a RangeError on every turn (M-final F11). */
@@ -84,5 +112,11 @@ export function resolveConfig(partial?: Partial<RetrieveConfig>): RetrieveConfig
   validateBoundaryHour(cfg.day_boundary_hour);
   const df = cfg.forget_sweep_df_max;
   if (typeof df !== 'number' || !(df > 0 && df <= 1)) throw new ConfigError(`forget_sweep_df_max: ${JSON.stringify(df)} must be a number in (0, 1]`);
+  if (!['local', 'balanced', 'strict'].includes(cfg.privacy_mode)) throw new ConfigError(`privacy_mode: ${JSON.stringify(cfg.privacy_mode)} must be local, balanced or strict`);
+  if (!['local', 'cloud'].includes(cfg.model_location)) throw new ConfigError(`model_location: ${JSON.stringify(cfg.model_location)} must be local or cloud`);
+  for (const [k, v] of Object.entries(cfg.privacy ?? {})) {
+    if (!(PRIVACY_CATEGORIES as readonly string[]).includes(k)) throw new ConfigError(`privacy.${k}: unknown category (${PRIVACY_CATEGORIES.join(', ')})`);
+    if (!['open', 'private', 'sealed', 'ask'].includes(v as string)) throw new ConfigError(`privacy.${k}: ${JSON.stringify(v)} must be open, private, sealed or ask`);
+  }
   return cfg;
 }

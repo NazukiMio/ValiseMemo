@@ -2,14 +2,21 @@
   {
     "records": "[r1] user/user: 我对猫毛过敏，别推荐带猫的咖啡馆\n[r2] assistant/assistant: 明白，以后避开猫咖。",
     "reply": {"candidates": [
-      {"partition": "user", "kind": "fact", "gist": "用户对猫毛过敏", "detail": null, "condition": null, "importance": 3, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "sensitive": true},
-      {"partition": "user", "kind": "boundary", "gist": "不要给用户推荐有猫的咖啡馆", "detail": null, "condition": null, "importance": 2, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "sensitive": false}
+      {"partition": "user", "kind": "fact", "gist": "用户对猫毛过敏", "detail": null, "condition": null, "importance": 3, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": "health"},
+      {"partition": "user", "kind": "boundary", "gist": "不要给用户推荐有猫的咖啡馆", "detail": null, "condition": null, "importance": 2, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": null}
     ]}
   },
   {
     "records": "[r1] user/user: thanks, that's all\n[r2] assistant/assistant: I've booked the table for 8pm.",
     "reply": {"candidates": [
-      {"partition": "relation", "kind": "event", "gist": "The assistant says it booked a table for 8pm", "detail": null, "condition": null, "importance": 1, "evidence": ["r2"], "source": "assistant_inferred", "negative": false, "assistant_action_claim": true, "sensitive": false}
+      {"partition": "relation", "kind": "event", "gist": "The assistant says it booked a table for 8pm", "detail": null, "condition": null, "importance": 1, "evidence": ["r2"], "source": "assistant_inferred", "negative": false, "assistant_action_claim": true, "category": null}
     ]}
+  },
+  {
+    "records": "[r1] user/user: My sister Mira lives in Hobart and works at a marine institute. 我室友 Pavel 单数周倒垃圾。",
+    "reply": {"candidates": [
+      {"partition": "relation", "kind": "fact", "gist": "用户的姐妹 Mira 住在 Hobart，在海洋研究所上班", "detail": null, "condition": null, "importance": 2, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": null},
+      {"partition": "user", "kind": "procedure", "gist": "用户的室友 Pavel 单数周倒垃圾", "detail": null, "condition": null, "importance": 2, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": null}
+    ], "not_a_directive": []}
   }
 ]

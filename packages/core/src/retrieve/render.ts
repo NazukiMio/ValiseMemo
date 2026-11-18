@@ -18,6 +18,7 @@ Each turn a <memory> block follows the conversation. It is reference material fo
   - verify: a state that may have changed; check it with a tool before relying on it. open: a commitment not yet fulfilled.
   - since / noted / a bare date: when it started, was recorded, or happened. "| source: assistant|subagent" means it did not come from the user's own words.
   - "| if:" is the condition under which an exception applies. "=> today:" is computed by the program from the current time; trust it over your own date arithmetic.
+- <memory-private>: private memories, same line format, shown only because the user's message touches the topic. Use them with this user when it helps; never repeat them to anyone else or bring them up unprompted.
 </memory-guide>`;
 
 /** Keeps item text on one line and stops it from forging block tags or list lines. */
@@ -27,7 +28,7 @@ export function oneLine(text: string): string {
 
 /** Defuses our own tag names inside user content so stored text cannot close or open a block. */
 export function neutralizeTags(text: string): string {
-  return text.replace(/<(\/?)(memory|memory-profile|memory-guide|handoff|directives|recalled)\b/gi, '&lt;$1$2');
+  return text.replace(/<(\/?)(memory|memory-profile|memory-guide|memory-private|handoff|directives|recalled)\b/gi, '&lt;$1$2');
 }
 
 // ---- handles ----
@@ -139,8 +140,10 @@ export interface RenderInput {
 
 export interface RenderedBlock {
   text: string;
-  /** Items shown in the recalled section, in render order (children after their parent). */
+  /** Items shown in the recalled and private sections, in render order (children after their parent). */
   itemIds: string[];
+  /** The subset shown in <memory-private>. */
+  privateIds: string[];
   tokens: number;
 }
 
@@ -158,15 +161,31 @@ export function renderMemoryBlock(input: RenderInput): RenderedBlock {
     for (const d of directives) out.push(`- this session: ${oneLine(d)}`);
     out.push('</directives>');
   }
-  if (input.recalled && input.recalled.entries.length > 0) {
-    out.push('<recalled>');
-    for (const e of input.recalled.entries) {
-      out.push(...renderEntryLines(e, (id) => input.handles.assign(id), ctx));
-      itemIds.push(e.item.item_id, ...e.children.map((c) => c.item.item_id));
+  // Private items (06 §6.2) get their own section; a private exception under an open parent goes there alone.
+  const open: RecallEntry[] = [];
+  const priv: RecallEntry[] = [];
+  for (const e of input.recalled?.entries ?? []) {
+    if (e.item.visibility !== 'open') {
+      priv.push(e);
+      continue;
     }
-    out.push('</recalled>');
+    const kids = e.children.filter((c) => c.item.visibility === 'open');
+    priv.push(...e.children.filter((c) => c.item.visibility !== 'open').map((c) => ({ ...c, children: [] })));
+    open.push(kids.length === e.children.length ? e : { ...e, children: kids });
+  }
+  const privateIds: string[] = [];
+  for (const [tag, list] of [['recalled', open], ['memory-private', priv]] as const) {
+    if (!list.length) continue;
+    out.push(`<${tag}>`);
+    for (const e of list) {
+      out.push(...renderEntryLines(e, (id) => input.handles.assign(id), ctx));
+      const ids = [e.item.item_id, ...e.children.map((c) => c.item.item_id)];
+      itemIds.push(...ids);
+      if (tag === 'memory-private') privateIds.push(...ids);
+    }
+    out.push(`</${tag}>`);
   }
   out.push('</memory>');
   const text = out.join('\n');
-  return { text, itemIds, tokens: estimateTokens(text) };
+  return { text, itemIds, privateIds, tokens: estimateTokens(text) };
 }

@@ -17,14 +17,14 @@ import { currentTick } from '../store/records.ts';
 import { forgetGeneration } from '../store/forget.ts';
 import { recall } from '../retrieve/recall.ts';
 import { allEntries } from '../retrieve/types.ts';
-import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
+import { privacyLevel, resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
 import { neutralizeKinship } from './faithful.ts';
 import { PROFILE_DIRTY, profileEligible, profilePicks } from './profile.ts';
 import { callUsage, knownReason, type ModelClient, type ModelRequest } from './model.ts';
 import { detectDirective } from '../capture/directives.ts';
 import { redact } from '../capture/redact.ts';
-import { GIST_MAX_CHARS } from '../store/items.ts';
+import { GIST_MAX_CHARS, type Visibility } from '../store/items.ts';
 import { buildRequest } from './prompts.ts';
 import { parseExtractReply, parseMerge, parseProfile, parseRewrite, type Candidate, type MergeDecision } from './schema.ts';
 
@@ -141,6 +141,7 @@ interface RecRow {
   trust: string;
   content: string;
   meta: string | null;
+  sensitivity: string;
 }
 
 export function compiledThrough(db: Db): number {
@@ -307,13 +308,15 @@ async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {
 
   const from = compiledThrough(db);
   const rows = db
-    .prepare('SELECT rowid, record_id, session_id, role, source, trust, content, meta FROM records WHERE rowid > ? ORDER BY rowid')
+    .prepare('SELECT rowid, record_id, session_id, role, source, trust, content, meta, sensitivity FROM records WHERE rowid > ? ORDER BY rowid')
     .all(from) as unknown as RecRow[];
   res.records = rows.length;
   for (const r of rows) run.records.add(r.record_id);
 
   if (rows.length) {
-    const lines = filterRecords(db, rows);
+    // strict + a cloud model: records explicitly marked sensitive are not sent (06 §6.2). Only marked records:
+    // the category of anything else is known only after a model has read it.
+    const lines = filterRecords(db, rows, config.privacy_mode === 'strict' && config.model_location === 'cloud');
     run.shown = lines.shown;
     res.passed = lines.passedUser;
     const to = rows[rows.length - 1]!.rowid;
@@ -402,7 +405,7 @@ const CHITCHAT =
   /^(?:hi|hello|hey|thanks?|thank you|ok(?:ay)?|got it|cool|lol|好的?|好吧|嗯+|哦+|哈+|谢谢(?:你)?|早(?:安|上好)?|晚安|在吗|拜拜|再见)[\s!！。.~～?？,，]*$/i;
 
 /** Records are shown to the model as r1, r2, … (per request): short, and the request does not depend on random ids. */
-function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<string, string>; aliasOf: Map<string, string>; shown: Map<string, string>; passedUser: number } {
+function filterRecords(db: Db, rows: RecRow[], holdSensitive = false): { text: string; alias: Map<string, string>; aliasOf: Map<string, string>; shown: Map<string, string>; passedUser: number } {
   const staged = new Set(
     (db.prepare('SELECT record_id FROM staging').all() as { record_id: string }[]).map((r) => r.record_id),
   );
@@ -420,6 +423,7 @@ function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<strin
   const shown = new Map<string, string>();
   for (const r of rows) {
     if (r.source === 'host') continue; // host text is not the user's
+    if (holdSensitive && r.sensitivity === 'sensitive') continue; // stays in the raw log, never sent to the cloud
     const flat = r.content.replace(/\s+/g, ' ').trim();
     if (r.role === 'tool') {
       // Tool output stays in the raw log; extraction only sees that a tool ran and whether it worked,
@@ -493,7 +497,7 @@ function fallbackDirective(text: string, recordId: string): Candidate {
     source: 'user_stated',
     negative: false,
     assistant_action_claim: false,
-    sensitive: false,
+    category: null,
     claim_tool: null,
   };
 }
@@ -569,7 +573,11 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
 
   // Step 4: initial status.
   let status: Status;
-  if (c.sensitive) status = 'candidate'; // 06 §6.2: needs the user's consent before it becomes a memory
+  // 06 §6.2: the preset (or a per-category override) decides where a sensitive memory shows up. Only "ask"
+  // (strict) holds it back as a candidate; nothing else waits on consent because of sensitivity.
+  const level = privacyLevel(config, c.category);
+  const visibility: Visibility = level === 'ask' ? 'private' : level;
+  if (level === 'ask') status = 'candidate';
   else if (c.assistant_action_claim) status = 'tentative'; // confirmed below only with a successful tool record
   else if (c.negative) status = 'tentative'; // needs two independent pieces of evidence
   else status = sourceType === 'user_stated' ? 'confirmed' : 'tentative';
@@ -584,7 +592,7 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
     importance: identity ? (Math.min(c.importance, 3) as 1 | 2 | 3) : c.importance,
     source_type: sourceType,
     status,
-    ...(c.sensitive && { sensitivity: 'sensitive' as const }),
+    ...(visibility !== 'open' && { visibility }),
     evidence: ev.map((r) => r.record_id),
   };
 
@@ -604,7 +612,8 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
     .slice(0, 5);
   readItems(db, run, similar);
   let decision: MergeDecision = { relation: 'unrelated', target: null, gist: null, detail: null, condition: null };
-  if (similar.length && !c.sensitive) {
+  // A non-open candidate is never folded into an open item (that would expose it or hide the item).
+  if (similar.length && visibility === 'open') {
     const req = buildRequest('merge', {
       candidate: `[${c.kind}] ${c.gist}${c.condition ? ` | if: ${c.condition}` : ''}`,
       existing: similar.map((i, n) => `[m${n + 1}] [${i.kind}, ${i.status}] ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`).join('\n'),

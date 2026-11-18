@@ -204,7 +204,8 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
       ...(input.snapshot_id && { snapshot_id: input.snapshot_id }),
       rendered: block.text,
       staging_ids: staged.map((d) => d.staging_id),
-      items: block.itemIds.map((item_id) => ({ item_id, score: scores.get(item_id) ?? 0 })),
+      // Which private items were shown is visible in the log (M-priv-1).
+      items: block.itemIds.map((item_id) => ({ item_id, score: scores.get(item_id) ?? 0, ...(block.privateIds.includes(item_id) && { visibility: 'private' as const }) })),
       token_estimate: block.tokens,
     });
     return { session_id: sessionId, handles, rolledOver, source: incoming.source, record, directive, rendered: block.text, injection_id };
@@ -229,7 +230,7 @@ function addStanding(db: Db, recalled: RecallResult, sessionId: string, now: num
     db
       .prepare(
         `SELECT * FROM items WHERE kind IN ('directive', 'boundary') AND status = 'confirmed' AND importance >= 3
-           AND sensitivity = 'normal' AND suppressed = 0 AND scope = 'global' AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
+           AND visibility = 'open' AND suppressed = 0 AND scope = 'global' AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
            AND item_id NOT IN (SELECT item_id FROM rewrite_queue)
          ORDER BY updated_ts DESC, created_tick DESC`,
       )

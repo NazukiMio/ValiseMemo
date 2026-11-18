@@ -18,7 +18,7 @@ import { freshStore } from './helpers.ts';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const user = (db: Db, s: string, content: string) => appendRecord(db, { session_id: s, role: 'user', source: 'user', content });
 
-type Cand = { gist: string; importance?: number; sensitive?: boolean; kind?: string; source?: string };
+type Cand = { gist: string; importance?: number; category?: string; kind?: string; source?: string };
 /** extract → the given candidates (citing the last user line); merge → the given decision; profile → gists joined. */
 function client(opts: { extract: (u: string) => Cand[]; merge?: (r: ModelRequest) => unknown }): ModelClient & { calls: ModelRequest[] } {
   const calls: ModelRequest[] = [];
@@ -32,7 +32,7 @@ function client(opts: { extract: (u: string) => Cand[]; merge?: (r: ModelRequest
         return {
           candidates: opts.extract(last[2]!).map((c) => ({
             partition: 'user', kind: c.kind ?? 'fact', gist: c.gist, importance: c.importance ?? 2, evidence: [last[1]],
-            source: c.source ?? 'user_stated', sensitive: c.sensitive ?? false,
+            source: c.source ?? 'user_stated', category: c.category ?? null,
           })),
         };
       }
@@ -79,14 +79,14 @@ describe('M-fix-11 item 1: the profile follows a correction', () => {
     assert.match(latestSnapshot(db)!.content, /不加糖/);
   });
 
-  test('controls: nothing created, only a candidate, or only a tentative item → no profile call', async () => {
+  test('controls: nothing created, only a private item, or only a tentative item → no profile call', async () => {
     const { db, session } = freshStore();
     user(db, session, '我住在里斯本');
     await compile(db, client({ extract: () => [{ gist: '用户住在里斯本' }] }));
     const before = latestSnapshot(db)!.snapshot_id;
     for (const [line, cands] of [
       ['今天天气不错', []],
-      ['我最近在看心理医生', [{ gist: '用户在看心理医生', sensitive: true }]],
+      ['我最近在看心理医生', [{ gist: '用户在看心理医生', category: 'health' }]], // private under balanced (M-priv-1)
       ['我可能会去学钢琴吧', [{ gist: '用户可能想学钢琴', source: 'assistant_inferred' }]],
     ] as [string, Cand[]][]) {
       user(db, session, line);

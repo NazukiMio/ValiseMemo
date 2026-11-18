@@ -198,4 +198,14 @@ DROP TABLE item_evidence;
 ALTER TABLE item_evidence_v3 RENAME TO item_evidence;
 CREATE INDEX item_evidence_record ON item_evidence(record_id);
 `,
+  /*
+   * v4: visibility tiers replace the item-level sensitivity flag (06 §6.2, M-priv-1). sensitive → private.
+   * A candidate held back only for sensitivity → tentative: under the default preset nothing waits on consent.
+   * The column CHECK goes with the dropped column.
+   */ `
+ALTER TABLE items ADD COLUMN visibility TEXT NOT NULL DEFAULT 'open' CHECK (visibility IN ('open','private','sealed'));
+UPDATE items SET visibility = 'private' WHERE sensitivity = 'sensitive';
+UPDATE items SET status = 'tentative' WHERE sensitivity = 'sensitive' AND status = 'candidate';
+ALTER TABLE items DROP COLUMN sensitivity;
+`,
 ];

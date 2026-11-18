@@ -2,6 +2,7 @@
 // A reply that does not validate throws SchemaError; compile treats that as a failed run.
 
 import { GIST_MAX_CHARS, KINDS, type Kind, type Partition } from '../store/items.ts';
+import { PRIVACY_CATEGORIES, type PrivacyCategory } from '../retrieve/config.ts';
 
 export class SchemaError extends Error {
   override name = 'SchemaError';
@@ -22,7 +23,8 @@ export interface Candidate {
   source: 'user_stated' | 'assistant_inferred';
   negative: boolean;
   assistant_action_claim: boolean;
-  sensitive: boolean;
+  /** Sensitive category (06 §6.2), or null for ordinary memory. The preset maps it to a visibility. */
+  category: PrivacyCategory | null;
   /** For an action claim: the tool record the model says carried it out (alias, later a record id). */
   claim_tool: string | null;
 }
@@ -88,7 +90,8 @@ function parseCandidate(c0: unknown, w: string, knownRecords: ReadonlySet<string
     source: oneOf(c.source, ['user_stated', 'assistant_inferred'] as const, `${w}.source`),
     negative: bool(c.negative, `${w}.negative`),
     assistant_action_claim: bool(c.assistant_action_claim, `${w}.assistant_action_claim`),
-    sensitive: bool(c.sensitive, `${w}.sensitive`),
+    // Older replies carry a bare boolean: sensitive without a category is "others" (M-priv-1).
+    category: c.category != null ? oneOf(c.category, PRIVACY_CATEGORIES, `${w}.category`) : bool(c.sensitive, `${w}.sensitive`) ? 'others' : null,
     claim_tool: claimTool,
   };
 }

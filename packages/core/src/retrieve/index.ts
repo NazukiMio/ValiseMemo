@@ -1,4 +1,7 @@
-export { ConfigError, DEFAULT_CONFIG, resolveConfig, type RetrieveConfig } from './config.ts';
+export {
+  ConfigError, DEFAULT_CONFIG, PRIVACY_CATEGORIES, privacyLevel, resolveConfig,
+  type ModelLocation, type PrivacyCategory, type PrivacyLevel, type PrivacyMode, type RetrieveConfig,
+} from './config.ts';
 export { recall, type RecallInput } from './recall.ts';
 export { allEntries, type RecallEntry, type RecallResult, type RecallTrigger } from './types.ts';
 export { score, scoreParts, type ScoreParts } from './score.ts';

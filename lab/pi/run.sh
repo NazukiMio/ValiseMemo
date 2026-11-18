@@ -8,6 +8,9 @@
 #   VALISE_PI_SESSIONS   Pi session files (default: ~/.valisememo/pi-sessions)
 #   VALISE_TZ            IANA zone for <memory now="…"> (default: system zone)
 #   VALISE_CHEAP_MODEL, VALISE_COMPILE_TIMEOUT_MS (180000), VALISE_SHUTDOWN_COMPILE_MS (240000): see adapters/pi
+#   VALISE_PRIVACY_MODE  local | balanced | strict (default balanced; docs/06 §6.2)
+#   VALISE_MODEL_LOCATION local | cloud (default cloud; set it yourself, it is never inferred)
+#   VALISE_PRIVACY       per-category overrides, e.g. "health=open,money=private" (open|private|sealed|ask)
 #   VALISE_PI_STDIN=1    pass a non-TTY stdin through to Pi (piped input). By default a non-TTY stdin is
 #                        replaced by /dev/null: Pi in print mode reads it to EOF, so an inherited stdin that
 #                        never closes (a tool shell, a CI step) hangs the run (M-fix-11).
