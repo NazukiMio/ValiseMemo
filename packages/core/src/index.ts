@@ -7,4 +7,5 @@ export * from './store/injections.ts';
 export * from './store/forget.ts';
 export * from './store/export.ts';
 export * from './capture/redact.ts';
+export * from './hooks.ts';
 export * from './retrieve/index.ts';

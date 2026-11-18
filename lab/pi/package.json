@@ -1,0 +1,10 @@
+{
+  "name": "valisememo-lab-pi",
+  "private": true,
+  "type": "module",
+  "description": "Stripped Pi with only the ValiseMemo extension loaded. See run.sh.",
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.5.2"
+  }
+}

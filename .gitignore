@@ -1,3 +1,4 @@
 .DS_Store
 eval/datasets/
 node_modules/
+.claude/worktrees/
