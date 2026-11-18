@@ -91,7 +91,7 @@ export interface InjectionSummary {
   ts: number | undefined;
   tick: number | undefined;
   token_estimate: number;
-  items: { item_id: string; score: number }[];
+  items: { item_id: string; score: number; visibility?: 'private'; via?: string }[];
   staging_ids: string[];
   handoff_from: string | null;
   snapshot_id: string | null;
@@ -126,7 +126,7 @@ function toInjection(r: InjectionRow): InjectionSummary {
     ts: (r.ts as number | null) ?? undefined,
     tick: (r.tick as number | null) ?? undefined,
     token_estimate: r.token_estimate as number,
-    items: JSON.parse(r.item_ids) as { item_id: string; score: number }[],
+    items: JSON.parse(r.item_ids) as InjectionSummary['items'],
     staging_ids: JSON.parse(r.staging_ids) as string[],
     handoff_from: (r.handoff_from as string | null) ?? null,
     snapshot_id: (r.snapshot_id as string | null) ?? null,

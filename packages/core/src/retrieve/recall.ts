@@ -154,6 +154,54 @@ export function recall(db: Db, input: RecallInput): RecallResult {
       droppedForBudget.push(entry.item.item_id);
     }
   }
+
+  // Siblings (M-fix-15): one user statement is often split into several items (a fact, a preference, a
+  // procedure). A directly recalled item brings the others that cite the same user record as origin or
+  // supports; context links and assistant records do not count. Siblings come after the direct matches, in the
+  // same budget, and never bring siblings of their own. Each passes the pool filters (status, validity, scope,
+  // rewrite queue, profile exclusion) and its own visibility rule against the item it came with: a private one
+  // brings private and open ones; an open item brings open siblings only, and only with sibling_open_roots (off by
+  // default: on a mixed-topic store it tripled open recall); sealed and suppressed never come.
+  if (cfg.sibling_max_per_item > 0 && cfg.sibling_max_total > 0) {
+    const shown = new Set([...entries.flatMap((e) => [e.item.item_id, ...e.children.map((c) => c.item.item_id)]), ...droppedForBudget]);
+    const siblingsOf = db.prepare(
+      `SELECT DISTINCT e2.item_id FROM item_evidence e1
+       JOIN records r ON r.record_id = e1.record_id AND r.source = 'user'
+       JOIN item_evidence e2 ON e2.record_id = e1.record_id
+       WHERE e1.item_id = ? AND e1.relation IN ('origin', 'supports')
+         AND e2.relation IN ('origin', 'supports') AND e2.item_id != e1.item_id`,
+    );
+    let total = 0;
+    for (const root of [...entries]) {
+      if (total >= cfg.sibling_max_total) break;
+      const rootVis = root.item.visibility;
+      if (rootVis !== 'private' && !cfg.sibling_open_roots) continue;
+      const found: RecallEntry[] = [];
+      for (const { item_id } of siblingsOf.all(root.item.item_id) as { item_id: string }[]) {
+        const p = pool.get(item_id);
+        if (!p || shown.has(item_id) || p.item.parent_id !== null || p.item.suppressed) continue;
+        const vis = p.item.visibility;
+        if (vis === 'sealed' || (vis === 'private' && rootVis !== 'private')) continue;
+        found.push(toEntry(item_id));
+      }
+      found.sort(byScore);
+      let taken = 0;
+      for (const sib of found) {
+        if (taken >= cfg.sibling_max_per_item || total >= cfg.sibling_max_total) break;
+        sib.via = root.item.item_id;
+        shown.add(sib.item.item_id);
+        const cost = estimateTokens(renderEntryLines(sib, placeholder, ctx).join('\n'));
+        if (tokens + cost > cfg.retrieval_budget_tokens) {
+          droppedForBudget.push(sib.item.item_id);
+          continue;
+        }
+        entries.push(sib);
+        tokens += cost;
+        taken++;
+        total++;
+      }
+    }
+  }
   return { trigger: input.trigger, now, entries, tokens, droppedForBudget };
 }
 

@@ -14,6 +14,11 @@ export interface RecallEntry {
   ruleToday: string | null;
   /** For `contested` items: the other side's text (from contradicting evidence). */
   counterclaim: string | null;
+  /**
+   * Set on a sibling (M-fix-15): the id of the directly recalled item it came with, because both cite the same
+   * user record (origin/supports). Undefined for direct matches.
+   */
+  via?: string;
 }
 
 export interface RecallResult {

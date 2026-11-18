@@ -30,6 +30,8 @@ export interface InjectedItem {
   score: number;
   /** Set for items rendered in <memory-private>. */
   visibility?: 'private';
+  /** Set for a sibling (M-fix-15): `sibling of <item_id>`. */
+  via?: string;
 }
 
 export interface LogInjectionInput {

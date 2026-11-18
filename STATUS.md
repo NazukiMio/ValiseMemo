@@ -56,7 +56,7 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M-priv-2 | CLI tier/approve/privacy show + config file | dev | Sonnet, high | M-priv-1 | accepted 2026-11-18 (539 tests) | handoff/reports/M-priv-2.md |
 | M-fix-13 | Forget sweep: only units with no surviving support (stop erasing Mira) | dev | Opus, medium | M-priv-2 | accepted 2026-11-18 (543 tests) | handoff/reports/M-fix-13.md |
 | M-fix-14 | Private recall by coverage score (+ aliases option) | dev | Opus, medium | M-fix-13 | accepted 2026-11-18 (558 tests) | handoff/reports/M-fix-14.md |
-| M-fix-15 | Sibling recall (a split memory comes back whole) | dev | Opus, medium | M-fix-14 | task written 2026-11-18 (user: do it) | handoff/reports/M-fix-15.md |
+| M-fix-15 | Sibling recall (a split memory comes back whole) | dev | Opus, medium | M-fix-14 | accepted 2026-11-18 (575 tests) | handoff/reports/M-fix-15.md |
 | M-perf-1 | Compile speed: reasoning level, earlier background compile | dev | Opus, medium | M-fix-15 | task written 2026-11-18 | handoff/reports/M-perf-1.md |
 | T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 done (protocol); Part 2 run 2 done 2026-11-18: 23 calls, 0 compile failures, forget 0 bytes in DB; memory findings 1-8 in report (stale profile, candidate items, Pi session files keep forgotten text) | handoff/reports/T-smoke-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |

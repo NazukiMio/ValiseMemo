@@ -30,6 +30,15 @@ export interface RetrieveConfig {
   standing_max: number;
   /** Token budget for standing items, on top of retrieval_budget_tokens (M-final-2 N1). */
   standing_budget_tokens: number;
+  /**
+   * Sibling recall (M-fix-15): a directly recalled item brings at most this many items that cite the same user
+   * record (one statement split into several items). 0 turns siblings off.
+   */
+  sibling_max_per_item: number;
+  /** At most this many siblings per recall, over all recalled items. */
+  sibling_max_total: number;
+  /** Whether open (non-private) recalled items bring siblings too. Off by default: siblings tripled open recall in a mixed-topic fixture. */
+  sibling_open_roots: boolean;
   /** Forget-time sweep: a unit in more than this share of ≥ 5 documents is ignored as generic (04 §4.6). */
   forget_sweep_df_max: number;
   /** Privacy preset (06 §6.2): local = all open; balanced = sensitive categories private; strict = they ask first. */
@@ -81,6 +90,9 @@ export const DEFAULT_CONFIG: RetrieveConfig = {
   standing_injections: 5,
   standing_max: 8,
   standing_budget_tokens: 400,
+  sibling_max_per_item: 3,
+  sibling_max_total: 5,
+  sibling_open_roots: false,
   forget_sweep_df_max: 0.3,
   privacy_mode: 'balanced',
   model_location: 'cloud',
@@ -110,6 +122,11 @@ export function resolveConfig(partial?: Partial<RetrieveConfig>): RetrieveConfig
   const cfg = { ...DEFAULT_CONFIG, ...partial };
   validateTimezone(cfg.timezone);
   validateBoundaryHour(cfg.day_boundary_hour);
+  for (const k of ['sibling_max_per_item', 'sibling_max_total'] as const) {
+    const v = cfg[k];
+    if (!Number.isInteger(v) || v < 0) throw new ConfigError(`${k}: ${JSON.stringify(v)} must be a whole number >= 0`);
+  }
+  if (typeof cfg.sibling_open_roots !== 'boolean') throw new ConfigError(`sibling_open_roots: ${JSON.stringify(cfg.sibling_open_roots)} must be true or false`);
   const df = cfg.forget_sweep_df_max;
   if (typeof df !== 'number' || !(df > 0 && df <= 1)) throw new ConfigError(`forget_sweep_df_max: ${JSON.stringify(df)} must be a number in (0, 1]`);
   if (!['local', 'balanced', 'strict'].includes(cfg.privacy_mode)) throw new ConfigError(`privacy_mode: ${JSON.stringify(cfg.privacy_mode)} must be local, balanced or strict`);

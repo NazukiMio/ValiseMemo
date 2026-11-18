@@ -41,6 +41,9 @@
 | `tau_ticks` | 1000 条用户消息 | 近期项的衰减尺度 | 是 |
 | `ev_cap` / `use_cap` | 10 / 50 | 防止高频条目分数无限增长 | 是 |
 | `use_relevance_threshold` | 0.5 | 用户消息触发的召回相关度超过此值才计入 `use_count` | 是 |
+| `sibling_max_per_item` | 3 | 一个直接召回的条目最多带几条同伴；0 关闭 | 是 |
+| `sibling_max_total` | 5 | 每轮同伴总数上限；0 关闭 | 是 |
+| `sibling_open_roots` | false | 普通条目是否也带普通同伴；私密条目总是带（默认关闭：10 个问法上条目数 11 → 33，太吵） | 是 |
 | `injection_log_retention_ticks` | 约 30 天的交互量 | 注入日志滚动清理；关联反馈的不清理 | 是 |
 
 ## 编译与状态

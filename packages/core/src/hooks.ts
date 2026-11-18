@@ -198,6 +198,7 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
     const staged = sessionDirectives(db, sessionId);
     const block = renderMemoryBlock({ now, config, handles, recalled, directives: staged.map((d) => d.directive) });
     const scores = new Map(allEntries(recalled).map((e) => [e.item.item_id, e.score]));
+    const via = new Map(recalled.entries.filter((e) => e.via).map((e) => [e.item.item_id, `sibling of ${e.via}`]));
     const injection_id = logInjection(db, {
       session_id: sessionId,
       record_id: record.record_id,
@@ -205,7 +206,7 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
       rendered: block.text,
       staging_ids: staged.map((d) => d.staging_id),
       // Which private items were shown is visible in the log (M-priv-1).
-      items: block.itemIds.map((item_id) => ({ item_id, score: scores.get(item_id) ?? 0, ...(block.privateIds.includes(item_id) && { visibility: 'private' as const }) })),
+      items: block.itemIds.map((item_id) => ({ item_id, score: scores.get(item_id) ?? 0, ...(block.privateIds.includes(item_id) && { visibility: 'private' as const }), ...(via.has(item_id) && { via: via.get(item_id)! }) })),
       token_estimate: block.tokens,
     });
     return { session_id: sessionId, handles, rolledOver, source: incoming.source, record, directive, rendered: block.text, injection_id };

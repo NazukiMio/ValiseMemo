@@ -290,7 +290,7 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
       io.out(`Injection ${i.injection_id}  ${fmtTs(i.ts)}  tick ${i.tick ?? '-'}  session ${i.session_id}  record ${i.record_id}\n`);
       io.out(`  tokens: ${i.token_estimate}   snapshot: ${i.snapshot_id ?? '-'}   handoff from: ${i.handoff_from ?? '-'}\n`);
       io.out(`  recalled items (${i.items.length}):\n`);
-      for (const x of i.items) io.out(`    ${x.item_id}  score ${x.score}\n`);
+      for (const x of i.items) io.out(`    ${x.item_id}  score ${x.score}${x.via ? `  ${x.via}` : ''}\n`);
       if (i.staging_ids.length) io.out(`  staging directives: ${i.staging_ids.join(', ')}\n`);
       io.out('Rendered:\n');
       io.out(`${i.rendered}\n`);
