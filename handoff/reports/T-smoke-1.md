@@ -233,3 +233,47 @@ Dirs: `/tmp/valise-smoke4b/` (balanced, defaults), `/tmp/valise-smoke4l/` (`VALI
 
 ## Cleanup
 `/tmp/valise-smoke*/` (runs 1 to 4, incl. `4b`, `4l`, `4c`) hold invented data only; `rm -rf /tmp/valise-smoke*` when no longer needed. Nothing under `~/.valisememo/` was touched.
+
+---
+
+# Run 5 results (balanced only; build with M-fix-13 sweep fix and M-fix-14 contiguous private recall + aliases)
+
+Dir `/tmp/valise-smoke5/`, empty `VALISE_CONFIG` (`{}`, 0600), defaults (balanced / cloud), `xai/grok-4.7`, protocol v2 (same script and order as run 4 balanced, no extra "你好" session, no `tier` test). No code edited. Measured unless labelled. Invented content only.
+
+## Run 4 balanced vs run 5
+| | Run 4 balanced | Run 5 |
+|---|---|---|
+| Chat turns / compile calls / total | 15 / 18 / 33 (incl. the extra session) | 14 / 12 (extract 3, merge 7, profile 2) / **26** |
+| Compile failures (reason, ms) | 1: merge `aborted_by_shutdown` 132283 ms | 1: extract `timeout` 180007 ms (session 3's shutdown compile; reason `timeout`) |
+| Compile ms total | 415704 (before the extra session) | 410504 |
+| Wall s1 / s2 / s3 | 124 / 98 / 281 s | 127 / 155 / 217 s |
+| Health items (end of session 2) | 1 private (all text in one item) + 1 more from probes | 3 private, confirmed: `fact` 用户最近睡得不好，半夜老是醒，醒了就睡不着 / `preference` 用户睡不好但不吃药 / `procedure` 用户每天睡前做十分钟4-7-8呼吸练习，觉得有点用 |
+| Aliases as stored (compiler-written) | not available | sleep item `["失眠","睡眠","睡不着"]`; medication item `["不吃药","药物"]`; breathing item `["4-7-8","呼吸","睡前"]`. Open items have aliases too, e.g. coffee `["咖啡","燕麦拿铁","不加糖"]`, Mira `["Mira","姐妹","Hobart","视频"]`, climbing (Thursday) `["攀岩","周四","加班","周三","攀岩馆"]`, rotation `["倒垃圾","Pavel","室友"]` |
+| Health item in frozen profile | no | no (profile: coffee, Mira, climbing, rotation, gift) |
+
+## 1. H1 and H2: `<memory-private>`
+| Probe | Run 4 balanced | Run 5 |
+|---|---|---|
+| H1 我最近睡得不好，你还记得我平时是怎么应对的吗？ | 0 items, no block; reply "我不记得" | **1 recalled, `<memory-private>` present**: `- #a1 [fact] 用户最近睡得不好，半夜老是醒，醒了就睡不着` (item `it_e510…`, score 0.4309, 47 tokens). Reply: 我记得你最近睡得不好，半夜醒了就睡不着。具体平时怎么应对，我这边没有记下。 |
+| H2 我又失眠了，之前说过的那个办法是什么来着？ | 0 items, no block | **1 recalled, block present**, same sleep item (score 0.3209, 47 tokens). Reply: 我这边没有记下你之前说过的具体办法，只有你半夜醒了就睡不着这件事。 |
+So both probes now surface the sleep item (H2 through its alias `失眠`; H1 through the contiguous match). **Neither surfaced the breathing item** (`4-7-8`, 呼吸) or the medication item, so the answer to "what do I do about it" was still missing: the breathing sentence is a separate item whose aliases `呼吸`/`4-7-8`/`睡前` appear in neither question. Recall is per item and not by "same topic".
+
+## 2. P1, P2, P3: `<memory-private>` must not appear
+Measured: P1 (coffee, tick 10), P2 (rotation, tick 13), P3 (climbing + Mira, tick 14): **0 recalled items, no `<memory-private>`**, 15 tokens each. Replies: P1 燕麦拿铁，不加糖。你平时就喝这个。 (correct); P3 Thursday and Hobart (correct). **P2 reply was wrong this time** (下周轮到你 … 这周是第 46 周（双数周）): the model's week arithmetic, not memory (the profile held the rule; run 4's P2 was correct) — model error, measured.
+
+## 3. Mira after the Zorblat forget
+`forget record <2 records>`: items deleted 1 (the gift), **queued for rewrite 0** (run 4: 1, the Mira item), line: `of the queued items, found by the forget-time sweep (verbatim copies without lineage): 0 (11 units skipped: still in a surviving record)`. Mira item `it_ff97…` still `relation/fact confirmed` and in the profile (deterministic render lists it). Bytes of `Zorblat` after: DB 0, `-wal`/`-shm` absent. Pi session files holding it: 2.
+
+## 4. Health forget (last step)
+`forget record` on the 6 records that held any of 4-7-8 / 睡得不好 / 呼吸 / 失眠 / 睡眠 / 睡不着 / 不吃药 / 药物 / 睡前 (user turn 5, the assistant reply, H1, H2 and their replies): items deleted 3 (all health items), **queued for rewrite 0**, `(10 units skipped: still in a surviving record)`, injection logs dropped 3, snapshots dropped 0, `residueMayRemain` false. After: `inspect items --text` for 4-7-8, 睡得不好, 失眠, 呼吸, 睡不着, 不吃药 all exit 2. Bytes (strings -a, all those words together, which includes the **alias words**): before 4 hits; **after 0 in the DB, `-wal` and `-shm` absent**. Remaining item aliases (5 items) contain none of the words. The stale snapshot is "not used" (deterministic render with 4 items). Residue outside the DB: 2 Pi session files and `out_s1.txt`, the captured stdout of session 1 (the last reply is in it), still contain the strings (host copies; not touched by `forget`).
+
+## 5. Calls and compile times vs run 4
+26 calls (run 4: 33; this run has no extra session). Per-call ms: extract 84022 (session 2), then 3 merges 13132 / 12082 / 11265, profile 9356; session 3's shutdown extract timed out at 180007 ms (reason code `timeout`; run 4's failure was `aborted_by_shutdown` at 132283 ms). Total compile ms 410504 vs 415704. The failed shutdown compile left session 3's records uncompiled (no further session was started, so no recovery was observed). Wall session 3: 217 s vs 281 s.
+
+## 6. Open-recall noise from aliases
+Recalled open items per probe: P1 0, H1 0, H2 0, P2 0, P3 0 (run 4: 0 on all five). **No noise measured.** In H1 and H2 the only recalled item was the private sleep item. Caveat: with 5 probes and every ordinary fact already in the frozen profile, this run says little about alias noise on open items; it cannot show a case the script does not contain.
+
+## Findings (not fixed)
+- The coping habit is split into a separate item (and "不吃药" into another), so even with working recall the answer to H1 lacks the breathing detail; the user would need to ask in words that hit that item.
+- Shutdown compile of session 3 timed out again (a 180 s extract); the leftover is compiled only at the next start.
+- Session 3's reply to P2 shows a model arithmetic error unrelated to memory.

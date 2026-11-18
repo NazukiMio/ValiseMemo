@@ -22,7 +22,7 @@ Decisions 2026-11-18: Pi hook approved (03 §3.5, 08 §8.4 updated); compile use
 
 User decisions: default preset `balanced` (store first, no prompts; health/money/intimacy/trauma as `private`), `sealed` later, `model_location` explicit. Order: M-fix-12 -> M-priv-1 -> M-priv-2 (CLI tier/approve/privacy) -> Test re-run in balanced and local modes -> weak-model run with a local model. Report to the user after the Test re-run; Audit only on the user's word.
 
-## Milestone C (set 2026-11-18): fixes from run 4, then compile latency
+## Milestone C (set 2026-11-18): fixes from run 4, then compile latency. Fixes verified in run 5 (private recall works, Mira kept, 0 queued, 0 bytes); reported to the user; open: split health items, compile latency
 
 M-fix-13 -> M-fix-14 -> Test re-run (balanced; health probes H1/H2; Zorblat forget must leave Mira in the profile). Open design discussion with the user afterwards: compile latency (281 s and 401 s at shutdown, 10-15 merge calls per session, start blocking on leftover compile) and the local small-model run. Report to the user after the re-run; no Audit without the user's word.
 
