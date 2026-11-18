@@ -115,22 +115,29 @@ export function addStaging(db: Db, recordId: string, directive: string): string 
 
 // ---- logical sessions (04 §4.12) ----
 
-export function openSession(db: Db, hostSessionId?: string): string {
+export function openSession(db: Db, hostSessionId?: string, startTs?: number): string {
   const id = newId('ses');
   db.prepare('INSERT INTO sessions (session_id, host_session_id, start_ts, start_tick) VALUES (?, ?, ?, ?)').run(
     id,
     hostSessionId ?? null,
-    nowTs(),
+    startTs ?? nowTs(),
     currentTick(db),
   );
   return id;
 }
 
+/** This logical session's staged directives that compile has not taken yet, in the order given (05 §5.2 ③). */
+export function sessionDirectives(db: Db, sessionId: string): { staging_id: string; directive: string }[] {
+  return db
+    .prepare('SELECT staging_id, directive FROM staging WHERE session_id = ? AND compiled = 0 ORDER BY rowid')
+    .all(sessionId) as unknown as { staging_id: string; directive: string }[];
+}
+
 export type EndReason = 'idle' | 'soft_tokens' | 'hard_tokens' | 'max_turns' | 'day_boundary' | 'user_new' | 'host_new';
 
-export function closeSession(db: Db, sessionId: string, reason: EndReason, handoff?: string, hostRotated = false): void {
+export function closeSession(db: Db, sessionId: string, reason: EndReason, handoff?: string, hostRotated = false, endTs?: number): void {
   db.prepare(
     `UPDATE sessions SET end_ts = ?, end_tick = ?, end_reason = ?, handoff = ?, handoff_expired = 0, host_rotated = ?
      WHERE session_id = ? AND end_ts IS NULL`,
-  ).run(nowTs(), currentTick(db), reason, handoff == null ? null : redact(handoff).text, hostRotated ? 1 : 0, sessionId);
+  ).run(endTs ?? nowTs(), currentTick(db), reason, handoff == null ? null : redact(handoff).text, hostRotated ? 1 : 0, sessionId);
 }

@@ -1,11 +1,13 @@
 // Host-agnostic turn hooks (03 §3.4): session_start, pre_turn, post_turn.
 // Adapters (adapters/pi, later others) call these; they never write SQL themselves.
-// Retrieval and rendering are M1-2's (retrieve/). pre_turn records the message, recalls with the user's text,
-// counts topic use (05 §5.3 step 5), renders the block and logs the injection. Profile snapshots come from
-// compile (M2); handoff and directives from M1-3 / M2.
+// Retrieval and rendering are M1-2's (retrieve/); host text, directives and rollover are capture/ (M1-3).
+// Profile snapshots and handoff cards come from compile (M2).
 
 import { type Db, tx, nowTs } from './store/db.ts';
-import { appendRecord, openSession, type RecordRow } from './store/records.ts';
+import { addStaging, appendRecord, openSession, sessionDirectives, type EndReason, type RecordRow } from './store/records.ts';
+import { classifyIncoming, type HostRule } from './capture/host.ts';
+import { detectDirective, detectNewSessionRequest } from './capture/directives.ts';
+import { checkRollover, rollover, type RolloverConfig } from './capture/rollover.ts';
 import { latestSnapshot, logInjection } from './store/injections.ts';
 import { HandleMap, renderMemoryBlock } from './retrieve/render.ts';
 import { resolveConfig, type RetrieveConfig } from './retrieve/config.ts';
@@ -47,7 +49,7 @@ export function renderProfile(profile: string): string {
 export interface PreTurnInput {
   session_id: string;
   text: string;
-  /** Unix seconds; defaults to now. */
+  /** Unix seconds; defaults to now. Also the record's ts, so a fake clock drives rollover. */
   now?: number;
   /** Retrieval parameters (timezone, budget, weights); defaults from parameters.md. */
   config?: Partial<RetrieveConfig>;
@@ -55,43 +57,105 @@ export interface PreTurnInput {
   snapshot_id?: string | null;
   /** Items already in the frozen profile; excluded from recall. */
   profileItemIds?: string[];
+  /** Handles of the current logical session; replaced by a fresh map on rollover. */
   handles?: HandleMap;
+  /** Adapter rules that mark host text or unwrap it (05 §5.1). */
+  hostRules?: readonly HostRule[];
+  /** Rollover parameters (parameters.md defaults). */
+  rollover?: Partial<RolloverConfig>;
+  /** The host's own "new conversation" signal (e.g. /new). */
+  explicitNew?: boolean;
+  /** Current context size and window from the host, for the size triggers. */
+  contextTokens?: number;
+  contextWindow?: number;
 }
 
 export interface PreTurnResult {
+  /** The logical session this turn belongs to; differs from the input after a rollover. */
+  session_id: string;
+  handles: HandleMap;
+  rolledOver: { from: string; reason: EndReason } | null;
+  source: 'user' | 'host';
   record: RecordRow;
+  directive: { staging_id: string; text: string; rule: string } | null;
   rendered: string;
   injection_id: string;
 }
 
-/** Records the user message (advances the tick), renders this turn's block and logs the injection. */
+/**
+ * One incoming message (05 §5.1, §5.11): classify host text, roll the logical session over if a trigger
+ * fires, record the message (the tick moves only for the user), stage a directive, recall, render the block
+ * with this session's directives, and log the injection.
+ */
 export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
   return tx(db, () => {
-    const record = appendRecord(db, { session_id: input.session_id, role: 'user', source: 'user', content: input.text });
     const now = input.now ?? nowTs();
     const config = resolveConfig(input.config);
+    const incoming = classifyIncoming(input.text, input.hostRules);
+    const isUser = incoming.source === 'user';
+
+    // Rollover is decided by the user's activity only, and before the message is recorded.
+    let sessionId = input.session_id;
+    let handles = input.handles ?? new HandleMap();
+    let rolledOver: PreTurnResult['rolledOver'] = null;
+    if (isUser) {
+      const reason = checkRollover(db, sessionId, {
+        now,
+        config,
+        ...(input.rollover && { rollover: input.rollover }),
+        ...(input.explicitNew !== undefined && { explicitNew: input.explicitNew }),
+        requestedNew: detectNewSessionRequest(incoming.content),
+        ...(input.contextTokens !== undefined && { contextTokens: input.contextTokens }),
+        ...(input.contextWindow !== undefined && { contextWindow: input.contextWindow }),
+      });
+      if (reason) {
+        const next = rollover(db, sessionId, reason, now);
+        rolledOver = { from: sessionId, reason };
+        sessionId = next;
+        handles = new HandleMap();
+      }
+    }
+
+    const record = appendRecord(db, {
+      session_id: sessionId,
+      role: 'user',
+      source: incoming.source,
+      content: incoming.content,
+      ts: now,
+      ...(incoming.rule && { meta: { host_rule: incoming.rule } }),
+    });
+
+    // Only the user's own words can become a directive (05 §5.1, 06 §6.3).
+    let directive: PreTurnResult['directive'] = null;
+    if (isUser) {
+      const d = detectDirective(record.content);
+      if (d) directive = { staging_id: addStaging(db, record.record_id, d.directive), text: d.directive, rule: d.rule };
+    }
+
     // Recall on the stored (redacted) text, so a secret in the message is never a search term.
     const recalled = recall(db, {
       query: record.content,
-      trigger: 'user_message',
+      trigger: isUser ? 'user_message' : 'other',
       now,
       tick: record.tick,
       config,
       exclude: input.profileItemIds ?? [],
     });
-    countUserTopicUse(db, recalled, config);
-    const block = renderMemoryBlock({ now, config, handles: input.handles ?? new HandleMap(), recalled });
+    if (isUser) countUserTopicUse(db, recalled, config);
+
+    const staged = sessionDirectives(db, sessionId);
+    const block = renderMemoryBlock({ now, config, handles, recalled, directives: staged.map((d) => d.directive) });
     const scores = new Map(allEntries(recalled).map((e) => [e.item.item_id, e.score]));
     const injection_id = logInjection(db, {
-      session_id: input.session_id,
+      session_id: sessionId,
       record_id: record.record_id,
       ...(input.snapshot_id && { snapshot_id: input.snapshot_id }),
       rendered: block.text,
-      staging_ids: [],
+      staging_ids: staged.map((d) => d.staging_id),
       items: block.itemIds.map((item_id) => ({ item_id, score: scores.get(item_id) ?? 0 })),
       token_estimate: block.tokens,
     });
-    return { record, rendered: block.text, injection_id };
+    return { session_id: sessionId, handles, rolledOver, source: incoming.source, record, directive, rendered: block.text, injection_id };
   });
 }
 
@@ -103,7 +167,7 @@ export interface ToolEvent {
 }
 
 /** Records the assistant reply and tool events of one turn. Never advances the tick. */
-export function postTurn(db: Db, input: { session_id: string; assistantText?: string; toolEvents?: ToolEvent[] }): RecordRow[] {
+export function postTurn(db: Db, input: { session_id: string; assistantText?: string; toolEvents?: ToolEvent[]; now?: number }): RecordRow[] {
   return tx(db, () => {
     const out: RecordRow[] = [];
     for (const t of input.toolEvents ?? []) {
@@ -114,11 +178,20 @@ export function postTurn(db: Db, input: { session_id: string; assistantText?: st
           source: `tool:${t.name}`,
           content: t.output ?? '',
           meta: { input: t.input ?? null, is_error: !!t.isError },
+          ...(input.now !== undefined && { ts: input.now }),
         }),
       );
     }
     if (input.assistantText?.trim()) {
-      out.push(appendRecord(db, { session_id: input.session_id, role: 'assistant', source: 'assistant', content: input.assistantText }));
+      out.push(
+        appendRecord(db, {
+          session_id: input.session_id,
+          role: 'assistant',
+          source: 'assistant',
+          content: input.assistantText,
+          ...(input.now !== undefined && { ts: input.now }),
+        }),
+      );
     }
     return out;
   });
