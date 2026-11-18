@@ -20,9 +20,10 @@ import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
 import type { ModelClient } from './model.ts';
 import { detectDirective } from '../capture/directives.ts';
+import { redact } from '../capture/redact.ts';
 import { GIST_MAX_CHARS } from '../store/items.ts';
 import { buildRequest } from './prompts.ts';
-import { parseExtract, parseMerge, parseProfile, parseRewrite, type Candidate, type MergeDecision } from './schema.ts';
+import { parseExtractReply, parseMerge, parseProfile, parseRewrite, type Candidate, type MergeDecision } from './schema.ts';
 
 export class ForgottenDuringCompile extends Error {
   override name = 'ForgottenDuringCompile';
@@ -66,6 +67,14 @@ export interface CompileResult {
   pendingConsent: number;
   /** Staged directives no extracted candidate cited, added deterministically (M2-min-1b). */
   fallbacks: number;
+  /** Staged directives the model vetoed with not_a_directive (M-final F9a). */
+  vetoed: number;
+  /** Candidates that failed validation and were dropped (M-final F5). */
+  dropped: number;
+  /** Candidates an earlier, aborted run had already applied (M-final F10). */
+  alreadyApplied: number;
+  /** True when the retry cap stopped this run before any model call. */
+  capped: boolean;
   skipped: number;
   rewritten: number;
   profileWritten: boolean;
@@ -102,13 +111,57 @@ export function recordCompileError(db: Db, err: unknown): void {
   });
 }
 
+// ---- retry cap (M-final F5) ----
+
+const FAILURES = 'compile_failures';
+/** After this many failed runs on the same record range, compile stops calling the model until the range changes. */
+export const MAX_RANGE_FAILURES = 3;
+
+function currentRange(db: Db): { from: number; to: number } {
+  const from = compiledThrough(db);
+  const to = (db.prepare('SELECT coalesce(max(rowid), 0) m FROM records').get() as { m: number }).m;
+  return { from, to };
+}
+
+function failures(db: Db): { from: number; to: number; count: number } | null {
+  const v = getFlag(db, FAILURES);
+  return v ? (JSON.parse(v) as { from: number; to: number; count: number }) : null;
+}
+
 export async function compile(db: Db, client: ModelClient, opts: CompileOptions = {}): Promise<CompileResult> {
+  const range = currentRange(db);
+  const f = failures(db);
+  const same = f !== null && f.from === range.from && f.to === range.to;
+  if (same && f.count >= MAX_RANGE_FAILURES) return { ...emptyResult(range.from), noop: true, capped: true };
+  try {
+    const res = await compileOnce(db, client, opts);
+    if (f) db.prepare('DELETE FROM flags WHERE name = ?').run(FAILURES);
+    return res;
+  } catch (err) {
+    // A forget during the run is not the range's fault: the next run sees a different range anyway.
+    if (!(err instanceof ForgottenDuringCompile)) {
+      const count = same ? f.count + 1 : 1;
+      setFlag(db, FAILURES, JSON.stringify({ ...range, count }));
+      if (count === MAX_RANGE_FAILURES) {
+        audit(db, 'compiler', 'compile_error', 'compile', undefined, { error: 'RetryCapReached', from_rowid: range.from, to_rowid: range.to });
+      }
+    }
+    throw err;
+  }
+}
+
+function emptyResult(watermark: number): CompileResult {
+  return {
+    noop: false, capped: false, records: 0, passed: 0, candidates: 0, created: 0, merged: 0, supplemented: 0, superseded: 0,
+    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, vetoed: 0, dropped: 0, alreadyApplied: 0, skipped: 0, rewritten: 0,
+    profileWritten: false, watermark,
+  };
+}
+
+async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {}): Promise<CompileResult> {
   const now = opts.now ?? nowTs();
   const config = resolveConfig(opts.config);
-  const res: CompileResult = {
-    noop: false, records: 0, passed: 0, candidates: 0, created: 0, merged: 0, supplemented: 0, superseded: 0,
-    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, skipped: 0, rewritten: 0, profileWritten: false, watermark: compiledThrough(db),
-  };
+  const res = emptyResult(compiledThrough(db));
 
   const gen = forgetGeneration(db);
   res.rewritten = await drainRewriteQueue(db, client, gen);
@@ -128,28 +181,50 @@ export async function compile(db: Db, client: ModelClient, opts: CompileOptions 
       .prepare(`SELECT s.directive, s.record_id, r.rowid FROM staging s JOIN records r ON r.record_id = s.record_id WHERE r.rowid <= ? AND s.compiled = 0 ORDER BY r.rowid`)
       .all(to) as { directive: string; record_id: string; rowid: number }[];
     let candidates: Candidate[] = [];
+    let dropped: { index: number; error: string }[] = [];
+    const vetoed = new Set<string>();
     if (lines.passedUser > 0) {
       const directives = pending.filter((d) => d.rowid > from);
       const req = buildRequest('extract', {
         directives: directives.length ? directives.map((d) => `- [${lines.aliasOf.get(d.record_id) ?? 'earlier'}] ${d.directive}`).join('\n') : '(none)',
         records: lines.text,
       });
-      candidates = parseExtract(await client.complete(req), new Set(lines.alias.keys())).map((c) => ({
+      const reply = parseExtractReply(await client.complete(req), new Set(lines.alias.keys()));
+      candidates = reply.candidates.map((c) => ({
         ...c,
         evidence: c.evidence.map((a) => lines.alias.get(a)!),
+        claim_tool: c.claim_tool ? lines.alias.get(c.claim_tool)! : null,
       }));
+      dropped = reply.dropped;
+      // A veto only counts for a line that really is a staged directive of this range.
+      const stagedHere = new Set(directives.map((d) => d.record_id));
+      for (const a of reply.notADirective) {
+        const id = lines.alias.get(a)!;
+        if (stagedHere.has(id)) vetoed.add(id);
+      }
     }
+    res.dropped = dropped.length;
+    res.vetoed = vetoed.size;
     // An explicit directive must never depend on the model's recall (M2-min-1b): any staged directive no
     // candidate cites gets a deterministic candidate from its stored (redacted) text.
     const cited = new Set(candidates.flatMap((c) => c.evidence));
     for (const d of pending) {
-      if (cited.has(d.record_id)) continue;
+      if (cited.has(d.record_id) || vetoed.has(d.record_id)) continue;
       candidates.push(fallbackDirective(d.directive, d.record_id));
       res.fallbacks++;
     }
     res.candidates = candidates.length;
     for (const c of candidates) await applyCandidate(db, client, c, now, config, res, gen);
     guarded(db, gen, () => {
+      for (const d of dropped) audit(db, 'compiler', 'compile_skip', 'candidate', undefined, { error: d.error, index: d.index });
+      // A vetoed directive is done without an item; the audit row names only the staging row.
+      for (const id of vetoed) {
+        const st = db.prepare('SELECT staging_id FROM staging WHERE record_id = ? AND compiled = 0').all(id) as { staging_id: string }[];
+        for (const { staging_id } of st) {
+          db.prepare('UPDATE staging SET compiled = 1 WHERE staging_id = ?').run(staging_id);
+          audit(db, 'compiler', 'directive_veto', staging_id);
+        }
+      }
       // Compiled only once covered: some item now cites the directive's record. A directive a store rule
       // refused stays uncompiled and is tried again with the next range.
       db.prepare(
@@ -164,7 +239,7 @@ export async function compile(db: Db, client: ModelClient, opts: CompileOptions 
       // Never above the highest rowid that still exists (forget clamps too; this covers any later delete).
       const max = (db.prepare('SELECT coalesce(max(rowid), 0) m FROM records').get() as { m: number }).m;
       setFlag(db, WATERMARK, String(Math.min(to, max)));
-      const { noop: _n, watermark: _w, profileWritten: _p, ...counts } = res;
+      const { noop: _n, watermark: _w, profileWritten: _p, capped: _c, ...counts } = res;
       audit(db, 'compiler', 'compile', 'records', undefined, { from_rowid: from, to_rowid: to, ...counts });
     });
     res.watermark = to;
@@ -206,8 +281,10 @@ function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<strin
     if (r.role === 'tool') {
       // Tool output stays in the raw log; extraction only sees that a tool ran and whether it worked,
       // so the assistant's claims about its own actions can be checked (05 §5.4 step 4).
-      const ok = !(JSON.parse(r.meta ?? '{}') as { is_error?: boolean }).is_error;
-      out.push(`[${name(r.record_id)}] tool/${r.source.slice(5)}: (${ok ? 'ok' : 'error'})`);
+      const meta = JSON.parse(r.meta ?? '{}') as { is_error?: boolean; input?: unknown };
+      // Name and a short, redacted input summary, so the model can name the tool behind a claim (M-final F6).
+      const input = meta.input == null ? '' : ` input: ${clip(redact(JSON.stringify(meta.input)).text, 80)}`;
+      out.push(`[${name(r.record_id)}] tool/${r.source.slice(5)}: (${meta.is_error ? 'error' : 'ok'})${input}`);
       continue;
     }
     if (r.role === 'external' || r.role === 'subagent') {
@@ -228,6 +305,11 @@ function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<strin
   return { text: out.join('\n'), alias, aliasOf, passedUser };
 }
 
+function clip(text: string, max: number): string {
+  const ch = [...text.replace(/\s+/g, ' ')];
+  return ch.length > max ? `${ch.slice(0, max - 1).join('')}…` : ch.join('');
+}
+
 // ---- fallback for staged directives (M2-min-1b) ----
 
 const PROHIBITION_RULES = new Set(['dont', 'stop', 'biezai', 'buyao']);
@@ -237,7 +319,7 @@ export function directiveKind(text: string): 'directive' | 'boundary' {
   const d = detectDirective(text);
   if (!d) return 'directive';
   if (PROHIBITION_RULES.has(d.rule)) return 'boundary';
-  if (d.rule === 'yihou' && /以后(?:你)?(?:请|都|每次|记得|先)?(?:别|不要)/.test(text)) return 'boundary';
+  if (d.rule === 'yihou' && /以后(?:你)?(?:请|都|每次|记得|先)?(?:别|不要|不用)/.test(text)) return 'boundary';
   if (d.rule === 'from-now-on' && /\b(?:never|don't|do not)\b/i.test(text)) return 'boundary';
   return 'directive';
 }
@@ -267,6 +349,7 @@ function fallbackDirective(text: string, recordId: string): Candidate {
     negative: false,
     assistant_action_claim: false,
     sensitive: false,
+    claim_tool: null,
   };
 }
 
@@ -324,7 +407,9 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
   // candidate is kept as the assistant's inference, which starts tentative.
   const sourceType: SourceType =
     c.source === 'user_stated' && ev[0]!.source === 'user' && ev.some((r) => r.source === 'user' && sharesContent(r.content, c)) ? 'user_stated' : 'assistant_inferred';
-  const toolBacked = ev.some(successfulTool);
+  const toolBacked = c.assistant_action_claim && claimBacked(db, ev, c.claim_tool);
+  // The assistant's identity is the user's to set (05 §5.12): compile proposes it, never confirms it.
+  const identity = c.partition === 'self' || c.kind === 'persona';
 
   // Step 4: initial status.
   let status: Status;
@@ -332,6 +417,7 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
   else if (c.assistant_action_claim) status = 'tentative'; // confirmed below only with a successful tool record
   else if (c.negative) status = 'tentative'; // needs two independent pieces of evidence
   else status = sourceType === 'user_stated' ? 'confirmed' : 'tentative';
+  if (identity && status === 'confirmed') status = 'tentative';
 
   const input: CreateItemInput = {
     partition: c.partition,
@@ -339,12 +425,18 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
     gist: c.gist,
     ...(c.detail && { detail: c.detail }),
     ...(c.condition && { condition: c.condition }),
-    importance: c.importance,
+    importance: identity ? (Math.min(c.importance, 3) as 1 | 2 | 3) : c.importance,
     source_type: sourceType,
     status,
     ...(c.sensitive && { sensitivity: 'sensitive' as const }),
     evidence: ev.map((r) => r.record_id),
   };
+
+  // Retry after an aborted run (M-final F10): this candidate may already be in the store.
+  if (alreadyApplied(db, input.kind, [c.gist], input.evidence![0]!)) {
+    res.alreadyApplied++;
+    return;
+  }
 
   // Similar existing items via M1-2 recall (generous budget: this is a lookup, not an injection).
   const similar = allEntries(
@@ -372,11 +464,54 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
       applyDecision(db, decision, input, c, toolBacked, now, res);
     });
   } catch (err) {
+    if (err instanceof AlreadyApplied) {
+      res.alreadyApplied++;
+      return;
+    }
     if (err instanceof ForgottenDuringCompile) throw err;
-    // A store rule refused this candidate (e.g. trust or lock rules). Skip it, keep the run going.
     res.skipped++;
     audit(db, 'compiler', 'compile_skip', decision.target ?? 'candidate', undefined, { relation: decision.relation, error: (err as Error).name });
   }
+}
+
+function evidenceLinked(db: Db, itemId: string, recordId: string): boolean {
+  return !!db.prepare('SELECT 1 FROM item_evidence WHERE item_id = ? AND record_id = ?').get(itemId, recordId);
+}
+
+class AlreadyApplied extends Error {
+  override name = 'AlreadyApplied';
+}
+
+/** A merge may not touch the assistant's identity or a locked item (05 §5.12, M-final F7). */
+class ProtectedTarget extends Error {
+  override name = 'ProtectedTarget';
+}
+
+/** A live item of this kind with one of these gists already cites the record. */
+function alreadyApplied(db: Db, kind: string, gists: (string | null)[], recordId: string): boolean {
+  const g = gists.filter((x): x is string => !!x);
+  if (!g.length) return false;
+  return !!db
+    .prepare(
+      `SELECT 1 FROM items i JOIN item_evidence e ON e.item_id = i.item_id
+       WHERE e.record_id = ? AND i.kind = ? AND i.status NOT IN ('superseded', 'archived') AND i.gist IN (${g.map(() => '?').join(',')}) LIMIT 1`,
+    )
+    .get(recordId, kind, ...g);
+}
+
+/**
+ * An action claim is backed only by the tool record the model names (claim_tool): a successful tool call in
+ * the same turn as the claim, i.e. same logical session and no user message between the two (either order:
+ * tool records are logged before the assistant's final text). M-final F6.
+ */
+function claimBacked(db: Db, ev: RecRow[], claimTool: string | null): boolean {
+  if (!claimTool) return false;
+  const tool = evidenceRows(db, [claimTool])[0];
+  const claim = ev.find((r) => r.role === 'assistant') ?? ev[0];
+  if (!tool || !claim || !successfulTool(tool) || tool.session_id !== claim.session_id) return false;
+  const [lo, hi] = tool.rowid < claim.rowid ? [tool.rowid, claim.rowid] : [claim.rowid, tool.rowid];
+  const between = db.prepare("SELECT count(*) n FROM records WHERE session_id = ? AND source = 'user' AND rowid > ? AND rowid < ?").get(claim.session_id, lo, hi) as { n: number };
+  return between.n === 0;
 }
 
 function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Candidate, toolBacked: boolean, now: number, res: CompileResult): void {
@@ -391,6 +526,18 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
     return it;
   };
   const target = d.target ? getItem(db, d.target) : undefined;
+  if (target && d.relation !== 'unrelated' && (target.locked || target.partition === 'self' || target.kind === 'persona')) {
+    throw new ProtectedTarget(d.relation);
+  }
+  // Idempotent retry (F10): a create whose result already exists is a no-op; evidence links are INSERT OR IGNORE.
+  const origin = input.evidence![0]!;
+  const createGists = d.relation === 'unrelated' ? [input.gist] : [input.gist, d.gist];
+  if (['unrelated', 'time_update', 'exception'].includes(d.relation) && alreadyApplied(db, input.kind, createGists, origin)) {
+    throw new AlreadyApplied();
+  }
+  if (d.relation === 'supplement' && target && (input.evidence ?? []).every((id) => evidenceLinked(db, target.item_id, id))) {
+    throw new AlreadyApplied();
+  }
 
   switch (d.relation) {
     case 'unrelated': {

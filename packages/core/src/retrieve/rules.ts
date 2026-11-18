@@ -1,6 +1,6 @@
 import type { ItemRow } from '../store/items.ts';
 import type { RetrieveConfig } from './config.ts';
-import { localParts } from './time.ts';
+import { localDayNumber } from './time.ts';
 
 // `rule` items (04 §4.4, 05 §5.2): the memory stores a rule and an anchor, never the computed value.
 // The rule's machine-readable spec is JSON in `items.detail`; `gist` stays the human-readable text.
@@ -24,8 +24,7 @@ export function registerRuleShape(name: string, fn: RuleShape): void {
 
 /** Calendar date (UTC-based day number) of the local "program day" at `now`, honoring day_boundary_hour. */
 export function programDay(now: number, cfg: Pick<RetrieveConfig, 'timezone' | 'day_boundary_hour'>): number {
-  const p = localParts(now - cfg.day_boundary_hour * 3600, cfg.timezone);
-  return Date.UTC(p.year, p.month - 1, p.day) / 86_400_000;
+  return localDayNumber(now, cfg.timezone, cfg.day_boundary_hour);
 }
 
 function dayNumberOf(isoDate: string): number | null {

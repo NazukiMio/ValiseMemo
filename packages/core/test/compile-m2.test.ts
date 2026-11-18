@@ -279,7 +279,7 @@ describe('M2-min-1 compile mechanics', () => {
         assert.equal(req.task, 'extract');
         assert.match(req.user, /tool\/calendar_sync: \(ok\)/);
         assert.doesNotMatch(req.user, /synced 12 events/, 'tool output stays in the raw log');
-        return { candidates: [{ partition: 'relation', kind: 'event', gist: '助手为用户同步了日历', importance: 1, evidence: ['r3', 'r2'], source: 'assistant_inferred', assistant_action_claim: true }] };
+        return { candidates: [{ partition: 'relation', kind: 'event', gist: '助手为用户同步了日历', importance: 1, evidence: ['r3', 'r2'], source: 'assistant_inferred', assistant_action_claim: true, claim_tool: 'r2' }] };
       },
     };
     assert.ok(u && tool && said);

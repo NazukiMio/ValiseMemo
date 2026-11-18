@@ -23,6 +23,8 @@ export interface Candidate {
   negative: boolean;
   assistant_action_claim: boolean;
   sensitive: boolean;
+  /** For an action claim: the tool record the model says carried it out (alias, later a record id). */
+  claim_tool: string | null;
 }
 
 export type Relation = 'duplicate' | 'supplement' | 'time_update' | 'exception' | 'unsure' | 'unrelated';
@@ -56,36 +58,68 @@ function oneOf<T extends string>(v: unknown, allowed: readonly T[], where: strin
   return v as T;
 }
 
-/** Extraction reply. Candidates with an out-of-scope kind are dropped, not fatal. */
-export function parseExtract(reply: unknown, knownRecords: ReadonlySet<string>): Candidate[] {
+export interface ExtractReply {
+  candidates: Candidate[];
+  /** Candidates that failed validation: index and error class only (no text, M-final F5). */
+  dropped: { index: number; error: string }[];
+  /** Record aliases the model says are not directives after all (M-final F9a). */
+  notADirective: string[];
+}
+
+function parseCandidate(c0: unknown, w: string, knownRecords: ReadonlySet<string>): Candidate | null {
+  const c = obj(c0, w);
+  const kind = oneOf(c.kind, KINDS, `${w}.kind`);
+  if (!MIN_KINDS.includes(kind)) return null;
+  if (!Array.isArray(c.evidence) || c.evidence.length === 0) throw new SchemaError(`${w}.evidence: expected record ids`);
+  const evidence = c.evidence.map((e, j) => str(e, `${w}.evidence[${j}]`));
+  for (const e of evidence) if (!knownRecords.has(e)) throw new SchemaError(`${w}.evidence: unknown record`);
+  const importance = c.importance ?? 2;
+  if (![1, 2, 3, 4].includes(importance as number)) throw new SchemaError(`${w}.importance: expected 1-4`);
+  const claimTool = optStr(c.claim_tool, `${w}.claim_tool`);
+  if (claimTool !== null && !knownRecords.has(claimTool)) throw new SchemaError(`${w}.claim_tool: unknown record`);
+  return {
+    partition: oneOf(c.partition, PARTITIONS, `${w}.partition`),
+    kind,
+    gist: str(c.gist, `${w}.gist`, GIST_MAX_CHARS),
+    detail: optStr(c.detail, `${w}.detail`),
+    condition: optStr(c.condition, `${w}.condition`),
+    importance: importance as 1 | 2 | 3 | 4,
+    evidence: [...new Set(evidence)],
+    source: oneOf(c.source, ['user_stated', 'assistant_inferred'] as const, `${w}.source`),
+    negative: bool(c.negative, `${w}.negative`),
+    assistant_action_claim: bool(c.assistant_action_claim, `${w}.assistant_action_claim`),
+    sensitive: bool(c.sensitive, `${w}.sensitive`),
+    claim_tool: claimTool,
+  };
+}
+
+/**
+ * Extraction reply. The envelope must be valid; each candidate is validated on its own, so one bad candidate
+ * is dropped instead of failing the run (M-final F5). Out-of-scope kinds are dropped silently.
+ */
+export function parseExtractReply(reply: unknown, knownRecords: ReadonlySet<string>): ExtractReply {
   const r = obj(reply, 'extract');
   if (!Array.isArray(r.candidates)) throw new SchemaError('extract.candidates: expected an array');
-  const out: Candidate[] = [];
+  const out: ExtractReply = { candidates: [], dropped: [], notADirective: [] };
   r.candidates.forEach((c0, i) => {
-    const w = `extract.candidates[${i}]`;
-    const c = obj(c0, w);
-    const kind = oneOf(c.kind, KINDS, `${w}.kind`);
-    if (!MIN_KINDS.includes(kind)) return;
-    if (!Array.isArray(c.evidence) || c.evidence.length === 0) throw new SchemaError(`${w}.evidence: expected record ids`);
-    const evidence = c.evidence.map((e, j) => str(e, `${w}.evidence[${j}]`));
-    for (const e of evidence) if (!knownRecords.has(e)) throw new SchemaError(`${w}.evidence: unknown record ${e}`);
-    const importance = c.importance ?? 2;
-    if (![1, 2, 3, 4].includes(importance as number)) throw new SchemaError(`${w}.importance: expected 1-4`);
-    out.push({
-      partition: oneOf(c.partition, PARTITIONS, `${w}.partition`),
-      kind,
-      gist: str(c.gist, `${w}.gist`, GIST_MAX_CHARS),
-      detail: optStr(c.detail, `${w}.detail`),
-      condition: optStr(c.condition, `${w}.condition`),
-      importance: importance as 1 | 2 | 3 | 4,
-      evidence: [...new Set(evidence)],
-      source: oneOf(c.source, ['user_stated', 'assistant_inferred'] as const, `${w}.source`),
-      negative: bool(c.negative, `${w}.negative`),
-      assistant_action_claim: bool(c.assistant_action_claim, `${w}.assistant_action_claim`),
-      sensitive: bool(c.sensitive, `${w}.sensitive`),
-    });
+    try {
+      const c = parseCandidate(c0, `extract.candidates[${i}]`, knownRecords);
+      if (c) out.candidates.push(c);
+    } catch (err) {
+      if (!(err instanceof SchemaError)) throw err;
+      out.dropped.push({ index: i, error: err.name });
+    }
   });
+  if (r.not_a_directive !== undefined) {
+    if (!Array.isArray(r.not_a_directive)) throw new SchemaError('extract.not_a_directive: expected an array');
+    out.notADirective = r.not_a_directive.filter((a): a is string => typeof a === 'string' && knownRecords.has(a));
+  }
   return out;
+}
+
+/** Candidates only (kept for callers that do not need drops or vetoes). */
+export function parseExtract(reply: unknown, knownRecords: ReadonlySet<string>): Candidate[] {
+  return parseExtractReply(reply, knownRecords).candidates;
 }
 
 export function parseMerge(reply: unknown, knownItems: ReadonlySet<string>): MergeDecision {

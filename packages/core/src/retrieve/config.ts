@@ -28,6 +28,10 @@ export interface RetrieveConfig {
   standing_injections: number;
 }
 
+export class ConfigError extends Error {
+  override name = 'ConfigError';
+}
+
 export const DEFAULT_CONFIG: RetrieveConfig = {
   w_imp: 0.25,
   w_ev: 0.15,
@@ -46,6 +50,28 @@ export const DEFAULT_CONFIG: RetrieveConfig = {
   standing_injections: 5,
 };
 
+/** Throws ConfigError for a name Intl does not know, instead of a RangeError on every turn (M-final F11). */
+export function validateTimezone(tz: unknown): asserts tz is string {
+  let ok = typeof tz === 'string' && tz.length > 0;
+  if (ok) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: tz as string });
+    } catch {
+      ok = false;
+    }
+  }
+  if (!ok) throw new ConfigError(`timezone: ${JSON.stringify(tz)} is not an IANA time zone (e.g. "Europe/Madrid")`);
+}
+
+export function validateBoundaryHour(h: unknown, key = 'day_boundary_hour'): void {
+  if (!Number.isInteger(h) || (h as number) < 0 || (h as number) > 23) {
+    throw new ConfigError(`${key}: ${JSON.stringify(h)} must be an integer hour from 0 to 23`);
+  }
+}
+
 export function resolveConfig(partial?: Partial<RetrieveConfig>): RetrieveConfig {
-  return { ...DEFAULT_CONFIG, ...partial };
+  const cfg = { ...DEFAULT_CONFIG, ...partial };
+  validateTimezone(cfg.timezone);
+  validateBoundaryHour(cfg.day_boundary_hour);
+  return cfg;
 }

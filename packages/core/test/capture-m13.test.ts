@@ -1,8 +1,8 @@
 // M1-3: directive detection, host text, logical-session rollover (05 §5.1, §5.11), with a fake clock.
-import { test } from 'node:test';
+import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  detectDirective, detectNewSessionRequest, classifyIncoming, prefixRule, wrapperRule, checkRollover, rollover,
+  detectDirective, detectNewSessionRequest, directiveKind, classifyIncoming, prefixRule, wrapperRule, checkRollover, rollover,
   sessionStart, preTurn, postTurn, appendRecord, currentTick, openSession, type Db, type HostRule,
 } from '../src/index.ts';
 import { freshStore } from './helpers.ts';
@@ -289,4 +289,46 @@ test('after a rollover, the old session directives are not in the new session bl
   const back = turn(db, s.session_id, '在吗', T0 + 20_000);
   assert.equal(back.rolledOver?.reason, 'idle');
   assert.doesNotMatch(back.rendered, /<directives>/);
+});
+
+// ---- M-fix-6 F9 (b)/(c): the audit's false positives and misses (reviews/M-final.md) ----
+
+describe('F9b directive rules after M-final', () => {
+  const NOT_DIRECTIVES = [
+    '我更喜欢上一个版本的电影结局，你觉得呢', // gengxihuan: an opinion asked back, not an instruction
+    "I'd prefer if the weather were warmer", // prefer: a wish about the world
+    '不要用那个牌子的洗发水，它掉色', // buyao: advice about a product
+    '以后用不着了', // yihou: "won't need it"
+    '你记住我说的这些就行吗？', // jizhu: a question
+  ];
+  const DIRECTIVES: [string, string][] = [
+    ['以后别在早上提醒我开会', 'boundary'],
+    ['说话别那么啰嗦', 'boundary'],
+    ['以后不用叫我主人了', 'boundary'],
+    ['以后少用点英文', 'directive'],
+    ['能不能以后别加那么多标题', 'boundary'],
+  ];
+  for (const t of NOT_DIRECTIVES) test(`no directive: ${t}`, () => assert.equal(detectDirective(t), null));
+  for (const [t, kind] of DIRECTIVES) {
+    test(`directive (${kind}): ${t}`, () => {
+      assert.ok(detectDirective(t), t);
+      assert.equal(directiveKind(t), kind);
+    });
+  }
+  // The neighbours of each change keep their old behaviour.
+  for (const t of ['我更喜欢简短的回答', 'I prefer bullet points over long prose.', '不要用表情包', '以后都用中文回答', '记住，我不吃香菜', '你记住我周三有课']) {
+    test(`still a directive: ${t}`, () => assert.ok(detectDirective(t), t));
+  }
+  for (const t of ['以后再说吧', '你以后别熬夜', '不要哭了', '你记住了吗', '你更喜欢哪个']) {
+    test(`still not a directive: ${t}`, () => assert.equal(detectDirective(t), null));
+  }
+});
+
+describe('F9c new-topic requests are anchored', () => {
+  for (const t of ['我们换个话题吧', '换个话题', '咱们换一个话题', '开个新对话', '重新开始聊', "Let's start over.", 'New topic: travel plans']) {
+    test(`new session: ${t}`, () => assert.ok(detectNewSessionRequest(t), t));
+  }
+  for (const t of ['不想换个话题', '他总是换个话题回避我', '我不想重新开始聊', "Let's not change the topic", '她说要开个新对话']) {
+    test(`not a new session: ${t}`, () => assert.equal(detectNewSessionRequest(t), false, t));
+  }
 });

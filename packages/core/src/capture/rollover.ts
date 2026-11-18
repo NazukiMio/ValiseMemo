@@ -5,7 +5,8 @@
 
 import type { Db } from '../store/db.ts';
 import { closeSession, openSession, type EndReason } from '../store/records.ts';
-import { localParts } from '../retrieve/time.ts';
+import { localDayNumber } from '../retrieve/time.ts';
+import { validateBoundaryHour, validateTimezone } from '../retrieve/config.ts';
 
 export interface RolloverConfig {
   idle_rollover_seconds: number;
@@ -43,14 +44,15 @@ export interface RolloverContext {
 
 /** Local calendar day, shifted so that hours before day_boundary_hour belong to the previous day. */
 function dayKey(ts: number, tz: string, boundaryHour: number): string {
-  const p = localParts(ts - boundaryHour * 3600, tz);
-  return `${p.year}-${p.month}-${p.day}`;
+  return String(localDayNumber(ts, tz, boundaryHour));
 }
 
 /** Which trigger fires for the next user message of this session, or null. Read-only. */
 export function checkRollover(db: Db, sessionId: string, ctx: RolloverContext): EndReason | null {
   const cfg = { ...DEFAULT_ROLLOVER, ...ctx.rollover };
   const tz = ctx.config?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  validateTimezone(tz);
+  validateBoundaryHour(cfg.day_boundary_hour, 'rollover.day_boundary_hour');
   const stats = db
     .prepare(
       `SELECT max(CASE WHEN source = 'user' THEN ts END) AS last_user_ts,

@@ -41,6 +41,17 @@ export function localParts(ts: number, tz: string): LocalParts {
   };
 }
 
+/**
+ * The program day of `ts` (days since 1970-01-01): the local calendar date on the time zone's own wall
+ * clock, where hours before `boundaryHour` still belong to the previous date. Uses the local hour, not a
+ * fixed `ts - boundaryHour * 3600`, so DST changes do not move the boundary (M-final F11).
+ */
+export function localDayNumber(ts: number, tz: string, boundaryHour: number): number {
+  const p = localParts(ts, tz);
+  const day = Date.UTC(p.year, p.month - 1, p.day) / 86_400_000;
+  return p.hour < boundaryHour ? day - 1 : day;
+}
+
 const two = (n: number) => String(n).padStart(2, '0');
 
 /** `2026-11-17 21:30 Mon Europe/Madrid` (05 §5.2). */

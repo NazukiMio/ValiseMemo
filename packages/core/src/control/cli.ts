@@ -5,6 +5,8 @@ import { openStore, nowTs, type Db } from '../store/db.ts';
 import { exportAll, writeExport } from '../store/export.ts';
 import type { ForgetResult } from '../store/forget.ts';
 import { listItems, showItem, listInjections, getInjection, currentProfile, listQueue, type ItemSummary } from './inspect.ts';
+import { localParts } from '../retrieve/time.ts';
+import { validateTimezone } from '../retrieve/config.ts';
 import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
 
 // Minimal control plane CLI (06 §6.5): inspect, forget, export. Plain text, English labels, user content
@@ -22,7 +24,7 @@ export interface CliIo {
   env: Record<string, string | undefined>;
 }
 
-export const USAGE = `Usage: valise [--db <path>] <command>      (store path: --db or VALISE_DB)
+export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (store path: --db or VALISE_DB)
 
   inspect items [--partition P] [--kind K] [--status S] [--text T] [--limit N]
   inspect item <item_id>
@@ -35,7 +37,8 @@ export const USAGE = `Usage: valise [--db <path>] <command>      (store path: --
   forget range [--from TIME] [--to TIME] [--yes]     (from inclusive, to exclusive)
   export [<dir>]                                     (no dir: JSON to stdout)
 
-TIME is epoch seconds, YYYY-MM-DD (UTC midnight) or an ISO date-time.
+TIME is epoch seconds, YYYY-MM-DD (local midnight in --tz, else VALISE_TZ, else the system time zone)
+or an ISO date-time (with its own offset; none means UTC).
 Exit codes: 0 ok, 1 error or aborted, 2 nothing matched.
 `;
 
@@ -78,6 +81,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
         session: { type: 'string' },
         from: { type: 'string' },
         to: { type: 'string' },
+        tz: { type: 'string' },
         yes: { type: 'boolean', short: 'y' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -94,7 +98,15 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
     db = openStore(path);
 
     if (cmd === 'inspect') return inspect(db, io, sub, rest, values);
-    if (cmd === 'forget') return await forget(db, io, sub, rest, values);
+    if (cmd === 'forget') {
+      const tz = values.tz ?? io.env.VALISE_TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+      try {
+        validateTimezone(tz);
+      } catch (e) {
+        throw new UsageError((e as Error).message);
+      }
+      return await forget(db, io, sub, rest, values, tz);
+    }
     // export: `sub` is the optional directory
     if (rest.length) throw new UsageError('export takes at most one directory');
     if (!sub) {
@@ -214,7 +226,7 @@ function itemLine(it: ItemSummary): string {
 
 // ---- forget ----
 
-async function forget(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: Flags): Promise<number> {
+async function forget(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: Flags, tz: string): Promise<number> {
   let target: ForgetTarget;
   let what: string;
   switch (sub) {
@@ -238,8 +250,8 @@ async function forget(db: Db, io: CliIo, sub: string | undefined, rest: string[]
     case 'range': {
       if (rest.length) throw new UsageError('forget range takes --from / --to, not positional arguments');
       if (f.from === undefined && f.to === undefined) throw new UsageError('forget range needs --from and/or --to');
-      const fromTs = f.from === undefined ? 0 : parseTime(f.from, '--from');
-      const toTs = f.to === undefined ? nowTs() + 1 : parseTime(f.to, '--to');
+      const fromTs = f.from === undefined ? 0 : parseTime(f.from, '--from', tz);
+      const toTs = f.to === undefined ? nowTs() + 1 : parseTime(f.to, '--to', tz);
       if (toTs <= fromTs) throw new UsageError('--to must be after --from');
       target = { type: 'range', fromTs, toTs };
       what = `everything from ${fmtTs(fromTs)} up to (not including) ${f.to === undefined ? 'now' : fmtTs(toTs)}`;
@@ -323,11 +335,34 @@ function parseLimit(s: string | undefined): number | undefined {
   return n;
 }
 
-export function parseTime(s: string, flag = 'time'): number {
+/**
+ * Epoch seconds, `YYYY-MM-DD` as local midnight in `tz` (DST-correct, M-final F14), or an ISO date-time.
+ * `tz` defaults to the system time zone.
+ */
+export function parseTime(s: string, flag = 'time', tz: string = Intl.DateTimeFormat().resolvedOptions().timeZone): number {
   if (/^\d+$/.test(s)) return Number(s);
-  const ms = /^\d{4}-\d{2}-\d{2}$/.test(s) ? Date.parse(`${s}T00:00:00Z`) : Date.parse(s);
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (day) {
+    const utc = Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3])) / 1000;
+    if (Number.isNaN(utc) || new Date(utc * 1000).toISOString().slice(0, 10) !== s) throw new UsageError(`invalid ${flag}: ${s}`);
+    return localMidnight(utc, tz);
+  }
+  const ms = Date.parse(s);
   if (Number.isNaN(ms)) throw new UsageError(`invalid ${flag}: ${s}`);
   return Math.floor(ms / 1000);
+}
+
+/** Wall-clock offset of `tz` at `ts`, in seconds (local minus UTC). */
+function offsetAt(ts: number, tz: string): number {
+  const p = localParts(ts, tz);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) / 1000 - Math.floor(ts / 60) * 60;
+}
+
+/** The instant the local date `utcMidnight` (that date at 00:00 UTC) starts in `tz`. */
+function localMidnight(utcMidnight: number, tz: string): number {
+  let t = utcMidnight - offsetAt(utcMidnight, tz);
+  t = utcMidnight - offsetAt(t, tz); // the offset at the answer can differ across a DST change
+  return t;
 }
 
 function fmtTs(ts: number | null | undefined): string {

@@ -275,7 +275,8 @@ test('forget range accepts dates and an open end', async () => {
   const r = await cli(s.path, ['forget', 'range', '--from', '1970-01-01', '--yes']);
   assert.equal(r.code, 0);
   assert.equal(counts(s.path).records, 0);
-  assert.equal(parseTime('2026-11-18'), Date.parse('2026-11-18T00:00:00Z') / 1000);
+  // YYYY-MM-DD is local midnight in the given zone (M-fix-6 F14); UTC here keeps this test zone-independent.
+  assert.equal(parseTime('2026-11-18', 'time', 'UTC'), Date.parse('2026-11-18T00:00:00Z') / 1000);
   assert.equal(parseTime('1234'), 1234);
   assert.equal((await cli(s.path, ['forget', 'range', '--from', 'garbage', '--yes'])).code, 1);
   assert.equal((await cli(s.path, ['forget', 'range', '--yes'])).code, 1);
