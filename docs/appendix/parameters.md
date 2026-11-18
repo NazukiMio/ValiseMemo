@@ -62,7 +62,6 @@
 | `relation_budget_share` | 0–0.5 | 0.25 |
 | `inference_eagerness` | low / mid / high | mid |
 | `confirm_style` | direct / casual | casual |
-| `sensitive_ask_first` | true / false | true |
 | `intake_threshold` | low / mid / high | mid |
 
 ## 隐私
@@ -71,7 +70,9 @@
 |---|---|
 | `record_retention_days` | 跟随宿主；用户可设更短 |
 | `encrypt_at_rest` | false |
-| `sensitive_local_only` | true |
+| `privacy_mode` | balanced（local / balanced / strict） |
+| `model_location` | cloud（local / cloud；用户显式设置） |
+| `privacy.<category>` | 随预设（open / private / sealed / ask；类别：health、money、intimacy、trauma、others） |
 
 ## 与 v0 的对应
 

@@ -73,7 +73,7 @@ CREATE TABLE items (
     status         TEXT NOT NULL,    -- 见 4.5 状态机
     importance     INTEGER NOT NULL DEFAULT 2,  -- 1 低 | 2 普通 | 3 重要 | 4 核心
     source_type    TEXT NOT NULL,    -- user_stated | user_confirmed | assistant_inferred | subagent
-    sensitivity    TEXT NOT NULL DEFAULT 'normal',
+    visibility     TEXT NOT NULL DEFAULT 'open',  -- open | private | sealed（见 06 §6.2；sealed 后续实现）
     scope          TEXT NOT NULL DEFAULT 'global',  -- global | project:<id> | person:<代号>
     parent_id      TEXT REFERENCES items(item_id),  -- 非空：是父条目的例外
     condition      TEXT,             -- 例外成立的条件（自然语言）

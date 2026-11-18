@@ -187,7 +187,7 @@
 **下行（`capsule`）**：助理决定发什么，记忆层负责打包和过滤。
 
 - 默认可选内容：`procedural` 分区里与任务相关的 skill 索引和工程风格；`user` 分区里 `kind = style` 的条目；与任务相关的项目指针。
-- 默认排除：`relation`、`self`、`sensitive`、一切与任务无关的私人信息。"用户爱吃日料"不影响为日料店设计海报。
+- 默认排除：`relation`、`self`、`visibility` 为 `private` / `sealed` 的条目、一切与任务无关的私人信息。"用户爱吃日料"不影响为日料店设计海报。
 - 胶囊内容写入审计日志，事后可以查"给子代理发过什么"。
 
 **上行（`ingest_worker_result`）**：
@@ -207,7 +207,7 @@
 | `relation_budget_share` | 常驻画像中关系分区的占比 | 低 | 高 |
 | `inference_eagerness` | 从对话中推断偏好的积极程度 | 低 | 中 |
 | `confirm_style` | 存疑时是否主动确认 | 直接问 | 自然地顺口问 |
-| `sensitive_ask_first` | 敏感信息升级为长期记忆前是否先问 | 是 | 是 |
+| `privacy_mode` | 隐私预设：`local` / `balanced` / `strict`（06 §6.2） | `balanced` | `balanced` |
 | `intake_threshold` | 外部信息推荐给用户的门槛 | 高 | 中 |
 
 旋钮由用户设置，也可以在引导式问答中给出初始值。

@@ -18,6 +18,10 @@ Order: M0-audit-2 (done) → M0-fix-4 → M1-1 (Dev) ∥ M1-2 (Sonnet subagent, 
 
 Decisions 2026-11-18: Pi hook approved (03 §3.5, 08 §8.4 updated); compile uses the host's model via Pi (no key in ValiseMemo); if quota runs out the user adds a custom provider.
 
+## Milestone B (set 2026-11-18): privacy that never gets in the way
+
+User decisions: default preset `balanced` (store first, no prompts; health/money/intimacy/trauma as `private`), `sealed` later, `model_location` explicit. Order: M-fix-12 -> M-priv-1 -> M-priv-2 (CLI tier/approve/privacy) -> Test re-run in balanced and local modes -> weak-model run with a local model. Report to the user after the Test re-run; Audit only on the user's word.
+
 ## Current milestone
 
 **M0 data and storage**: implemented in `packages/core/` (uncommitted; 44 tests pass on 2026-11-18). The first audit (`reviews/M0.md`, 5 high / 6 medium / 8 low) found issues; M0 is accepted only after M0-fix-1..3 and a re-audit.
@@ -43,6 +47,8 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M-pi-1 | Pi adapter end to end + real-model smoke | dev | Opus, medium | M-fix-10 | accepted 2026-11-18 (466 tests, e2e PASS in real Pi with stub model; no real-model call yet) | handoff/reports/M-pi-1.md |
 | M-pi-2 | Compile diagnosable and patient (reason codes, call log, timeouts, retry cap) | dev | Opus, medium | M-pi-1 | accepted 2026-11-18 (476 tests) | handoff/reports/M-pi-2.md |
 | M-fix-11 | Smoke findings: stale profile, invented kinship detail, confidentiality flag, run.sh stdin, forget notice | dev | Opus, medium | M-pi-2 | accepted 2026-11-18 (499 tests) | handoff/reports/M-fix-11.md |
+| M-fix-12 | New session never gets a stale profile after forget (deterministic fallback) | dev | Opus, medium | — | task written 2026-11-18 | handoff/reports/M-fix-12.md |
+| M-priv-1 | Privacy presets and visibility tiers (open/private/sealed) | dev | Opus, medium | M-fix-12 | task written 2026-11-18 (design in 06 §6.2, decision in 08 §8.4) | handoff/reports/M-priv-1.md |
 | T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 done (protocol); Part 2 run 2 done 2026-11-18: 23 calls, 0 compile failures, forget 0 bytes in DB; memory findings 1-8 in report (stale profile, candidate items, Pi session files keep forgotten text) | handoff/reports/T-smoke-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |
 
