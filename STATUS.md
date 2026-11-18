@@ -25,9 +25,9 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M0-fix-1 | Redaction over-match, number rules, meta/injection redaction | dev | Opus, medium | — | accepted 2026-11-18 (follow-ups folded into fix-2 Part 0) | handoff/reports/M0-fix-1.md |
 | M0-fix-2 | Storage integrity (allowlist, source constraints, perms, export) | dev | Opus, medium | M0-fix-1 | accepted 2026-11-18 | handoff/reports/M0-fix-2.md |
 | M0-fix-3 | Forgetting (retention split, injection-log columns, residue) | dev | Opus, medium | M0-fix-2 | accepted 2026-11-18 (108 tests) | handoff/reports/M0-fix-3.md |
-| M0-audit-2 | Re-audit of fix-1..3 | audit | Opus, medium | M0-fix-3 | dispatched | reviews/M0-2.md |
-| M1-1 | Pi lab and extension skeleton, injection log | dev | Opus, medium | M0-fix-3 | open | — |
-| M1-2 | Retrieval, scoring, memory-block rendering | dev | Sonnet, high | M0-fix-2 | open (subagent, own worktree) | — |
+| M0-audit-2 | Re-audit of fix-1..3 | audit | Opus, medium | M0-fix-3 | in progress (sent 2026-11-18) | reviews/M0-2.md |
+| M1-1 | Pi lab and extension skeleton, injection log | dev | Opus, medium | M0-fix-3 | dispatched; awaiting plan (orchestrator approves) | — |
+| M1-2 | Retrieval, scoring, memory-block rendering | dev | Sonnet, high | M0-fix-2 | in progress (Sonnet subagent, own worktree) | — |
 | M1-3 | Directives, host text, logical-session rollover | dev | Opus, medium | M1-1 | open | — |
 | M1-4 | Synthetic smoke scenarios (M1 exit) | dev | Sonnet, high | M1-1..3 | open | — |
 | M2-min-1 | Minimal compile (extract, merge, profile rewrite) | dev | Opus, medium | M1-3 | open | — |
