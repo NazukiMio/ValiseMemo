@@ -1,6 +1,6 @@
 import { type Db, tx, nowTs, getFlag, setFlag, afterCommit, truncateWal, WAL_PENDING } from './db.ts';
 import { audit, type Actor } from './audit.ts';
-import { LockedItem } from './items.ts';
+import { LockedItem, PENDING_REWRITE } from './items.ts';
 
 // Two paths (04 §4.6, 05 §5.10):
 //
@@ -119,8 +119,10 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
   const recordIds = existing(db, 'records', 'record_id', recordIdsIn);
   const recSet = new Set(recordIds);
 
+  // Context links (words the model copied without citing) are not evidence: an item left with only those is
+  // deleted like an item left with none (M-fix-8).
   const independentEvidence = (itemId: string): number =>
-    (db.prepare('SELECT record_id FROM item_evidence WHERE item_id = ?').all(itemId) as { record_id: string }[]).filter(
+    (db.prepare("SELECT record_id FROM item_evidence WHERE item_id = ? AND relation != 'context'").all(itemId) as { record_id: string }[]).filter(
       (e) => !recSet.has(e.record_id),
     ).length;
   const isLocked = (itemId: string): boolean =>
@@ -192,7 +194,16 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
     `INSERT INTO rewrite_queue (item_id, reason, queued_ts) VALUES (?, ?, ?)
      ON CONFLICT(item_id) DO UPDATE SET reason = CASE WHEN excluded.reason = 'forget_locked' THEN excluded.reason ELSE reason END`,
   );
-  for (const [id, reason] of queue) q.run(id, reason, nowTs());
+  // Tombstone at once (04 §4.6, §4.14): a kept item must not hold the forgotten words while it waits for a
+  // compile. Evidence and metadata stay; the rewrite restores text from the remaining evidence only. The
+  // item's audit rows lose their text (update before/after images held the old gist).
+  const tomb = db.prepare('UPDATE items SET gist = ?, detail = NULL, condition = NULL, updated_ts = ?, version = version + 1 WHERE item_id = ?');
+  const scrub = db.prepare('UPDATE audit_log SET before = NULL, after = NULL WHERE target = ?');
+  for (const [id, reason] of queue) {
+    q.run(id, reason, nowTs());
+    tomb.run(PENDING_REWRITE, nowTs(), id);
+    scrub.run(id);
+  }
   if (snapshots.length || tainted.size) setFlag(db, 'profile_dirty', '1');
 
   // FTS5 deletes are markers until segments merge; merge so no old tokens remain on disk.

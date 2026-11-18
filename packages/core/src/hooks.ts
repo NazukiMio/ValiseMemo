@@ -227,6 +227,7 @@ function addStanding(db: Db, recalled: RecallResult, sessionId: string, now: num
       .prepare(
         `SELECT * FROM items WHERE kind IN ('directive', 'boundary') AND status = 'confirmed' AND importance >= 3
            AND sensitivity = 'normal' AND suppressed = 0 AND scope = 'global' AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
+           AND item_id NOT IN (SELECT item_id FROM rewrite_queue)
          ORDER BY updated_ts DESC, created_tick DESC`,
       )
       .all(now) as unknown as ItemRow[]

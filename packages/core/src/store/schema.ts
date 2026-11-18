@@ -186,4 +186,16 @@ CREATE TABLE flags (
 ALTER TABLE injections ADD COLUMN staging_ids TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE injections ADD COLUMN handoff_from TEXT;
 `,
+  /* v3: context evidence (04 §4.6, M-final-3 H1). SQLite cannot widen a CHECK in place: rebuild the table. */ `
+CREATE TABLE item_evidence_v3 (
+    item_id    TEXT NOT NULL REFERENCES items(item_id) ON DELETE CASCADE,
+    record_id  TEXT NOT NULL REFERENCES records(record_id) ON DELETE CASCADE,
+    relation   TEXT NOT NULL CHECK (relation IN ('origin','supports','contradicts','context')),
+    PRIMARY KEY (item_id, record_id)
+);
+INSERT INTO item_evidence_v3 (item_id, record_id, relation) SELECT item_id, record_id, relation FROM item_evidence;
+DROP TABLE item_evidence;
+ALTER TABLE item_evidence_v3 RENAME TO item_evidence;
+CREATE INDEX item_evidence_record ON item_evidence(record_id);
+`,
 ];

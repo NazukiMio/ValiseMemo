@@ -9,7 +9,7 @@
 import { type Db, tx, nowTs, getFlag, setFlag, truncateWal } from '../store/db.ts';
 import { audit } from '../store/audit.ts';
 import {
-  addEvidence, canTransition, createItem, getItem, setStatus, supersede, updateItem,
+  addEvidence, canTransition, createItem, evidenceOf, getItem, setStatus, supersede, updateItem,
   type CreateItemInput, type ItemRow, type SourceType, type Status,
 } from '../store/items.ts';
 import { latestSnapshot, saveSnapshot } from '../store/injections.ts';
@@ -36,6 +36,8 @@ export class ForgottenDuringCompile extends Error {
  */
 interface RunCtx {
   gen: number;
+  /** What the extract request showed of each record (text, tool input summary, nothing for hidden content). */
+  shown: Map<string, string>;
   records: Set<string>;
   items: Map<string, { gist: string; condition: string | null; queued: boolean }>;
 }
@@ -119,6 +121,8 @@ export interface CompileResult {
   alreadyApplied: number;
   /** True when the retry cap stopped this run before any model call. */
   capped: boolean;
+  /** Context-evidence links written this run (records whose words an item copied without citing them). */
+  contextLinks: number;
   skipped: number;
   rewritten: number;
   profileWritten: boolean;
@@ -184,6 +188,15 @@ function failures(db: Db, from: number): Failures | null {
 }
 
 export async function compile(db: Db, client: ModelClient, opts: CompileOptions = {}): Promise<CompileResult> {
+  // Pending forgets first, and outside the caps: a tombstone must not wait on an unrelated stuck range (M-fix-8).
+  const rewritten = await drainRewriteQueue(db, client);
+  const res = await compileRange(db, client, opts);
+  res.rewritten = rewritten;
+  res.noop = res.noop && rewritten === 0;
+  return res;
+}
+
+async function compileRange(db: Db, client: ModelClient, opts: CompileOptions): Promise<CompileResult> {
   const from = compiledThrough(db);
   const tick = currentTick(db);
   const f = failures(db, from);
@@ -235,7 +248,7 @@ function skipOldestTurn(db: Db, from: number): void {
 function emptyResult(watermark: number): CompileResult {
   return {
     noop: false, capped: false, records: 0, passed: 0, candidates: 0, created: 0, merged: 0, supplemented: 0, superseded: 0,
-    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, vetoed: 0, dropped: 0, alreadyApplied: 0, skipped: 0, rewritten: 0,
+    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, vetoed: 0, dropped: 0, alreadyApplied: 0, contextLinks: 0, skipped: 0, rewritten: 0,
     profileWritten: false, watermark,
   };
 }
@@ -245,8 +258,7 @@ async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {
   const config = resolveConfig(opts.config);
   const res = emptyResult(compiledThrough(db));
 
-  const run: RunCtx = { gen: forgetGeneration(db), records: new Set(), items: new Map() };
-  res.rewritten = await drainRewriteQueue(db, client, run);
+  const run: RunCtx = { gen: forgetGeneration(db), shown: new Map(), records: new Set(), items: new Map() };
 
   const from = compiledThrough(db);
   const rows = db
@@ -257,6 +269,7 @@ async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {
 
   if (rows.length) {
     const lines = filterRecords(db, rows);
+    run.shown = lines.shown;
     res.passed = lines.passedUser;
     const to = rows[rows.length - 1]!.rowid;
     // Every uncompiled staged directive up to this range, including earlier ones a store rule refused.
@@ -344,7 +357,7 @@ const CHITCHAT =
   /^(?:hi|hello|hey|thanks?|thank you|ok(?:ay)?|got it|cool|lol|好的?|好吧|嗯+|哦+|哈+|谢谢(?:你)?|早(?:安|上好)?|晚安|在吗|拜拜|再见)[\s!！。.~～?？,，]*$/i;
 
 /** Records are shown to the model as r1, r2, … (per request): short, and the request does not depend on random ids. */
-function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<string, string>; aliasOf: Map<string, string>; passedUser: number } {
+function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<string, string>; aliasOf: Map<string, string>; shown: Map<string, string>; passedUser: number } {
   const staged = new Set(
     (db.prepare('SELECT record_id FROM staging').all() as { record_id: string }[]).map((r) => r.record_id),
   );
@@ -359,6 +372,7 @@ function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<strin
     return a;
   };
   let passedUser = 0;
+  const shown = new Map<string, string>();
   for (const r of rows) {
     if (r.source === 'host') continue; // host text is not the user's
     const flat = r.content.replace(/\s+/g, ' ').trim();
@@ -369,6 +383,7 @@ function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<strin
       // Name and a short, redacted input summary, so the model can name the tool behind a claim (M-final F6).
       const input = meta.input == null ? '' : ` input: ${clip(redact(JSON.stringify(meta.input)).text, 80)}`;
       out.push(`[${name(r.record_id)}] tool/${r.source.slice(5)}: (${meta.is_error ? 'error' : 'ok'})${input}`);
+      shown.set(r.record_id, input);
       continue;
     }
     if (r.role === 'external' || r.role === 'subagent') {
@@ -384,9 +399,10 @@ function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<strin
     seen.add(key);
     const text = r.role === 'assistant' && [...flat].length > 300 ? `${[...flat].slice(0, 300).join('')}…` : flat;
     out.push(`[${name(r.record_id)}] ${r.role}/${r.source}: ${text}`);
+    shown.set(r.record_id, text);
     if (r.source === 'user') passedUser++;
   }
-  return { text: out.join('\n'), alias, aliasOf, passedUser };
+  return { text: out.join('\n'), alias, aliasOf, shown, passedUser };
 }
 
 function clip(text: string, max: number): string {
@@ -546,7 +562,8 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
       // Every cited record and the merge target must still exist at write time.
       if (evidenceRows(db, input.evidence ?? []).length !== (input.evidence ?? []).length) throw new ForgottenDuringCompile('cited record gone');
       if (decision.target && !getItem(db, decision.target)) throw new ForgottenDuringCompile('merge target gone');
-      applyDecision(db, decision, input, c, toolBacked, now, res);
+      const written = applyDecision(db, decision, input, c, toolBacked, now, res);
+      if (written) res.contextLinks += linkContext(db, run, written);
     });
   } catch (err) {
     if (err instanceof AlreadyApplied) {
@@ -617,7 +634,8 @@ function claimBacked(db: Db, ev: RecRow[], claimTool: string | null): boolean {
   return between.n === 0;
 }
 
-function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Candidate, toolBacked: boolean, now: number, res: CompileResult): void {
+/** Applies one merge decision; returns the item whose text was written (for context lineage), if any. */
+function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Candidate, toolBacked: boolean, now: number, res: CompileResult): string | null {
   const markDirty = (importance: number) => {
     if (importance >= 3 || !latestSnapshot(db)) setFlag(db, PROFILE_DIRTY, '1');
   };
@@ -644,9 +662,9 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
 
   switch (d.relation) {
     case 'unrelated': {
-      create();
+      const it = create();
       res.created++;
-      return;
+      return it.item_id;
     }
     case 'duplicate': {
       for (const id of input.evidence ?? []) addEvidence(db, target!.item_id, id, 'supports', 'compiler');
@@ -658,7 +676,7 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
       if (promote) setStatus(db, t.item_id, 'confirmed', 'compiler');
       markDirty(t.importance);
       res.merged++;
-      return;
+      return null;
     }
     case 'supplement': {
       for (const id of input.evidence ?? []) addEvidence(db, target!.item_id, id, 'supports', 'compiler');
@@ -666,27 +684,67 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
       if (!t.locked) updateItem(db, t.item_id, t.version, { gist: d.gist!, ...(d.detail && { detail: d.detail }) }, 'compiler');
       markDirty(t.importance);
       res.supplemented++;
-      return;
+      return t.item_id;
     }
     case 'time_update': {
       const it = supersede(db, target!.item_id, { ...input, gist: d.gist!, ...(d.detail && { detail: d.detail }) }, 'compiler', now);
       markDirty(Math.max(it.importance, target!.importance));
       res.superseded++;
-      return;
+      return it.item_id;
     }
     case 'exception': {
-      create({ parent_id: target!.item_id, condition: d.condition!, ...(d.gist && { gist: d.gist }), partition: target!.partition });
+      const it = create({ parent_id: target!.item_id, condition: d.condition!, ...(d.gist && { gist: d.gist }), partition: target!.partition });
       res.exceptions++;
-      return;
+      return it.item_id;
     }
     case 'unsure': {
       for (const id of input.evidence ?? []) addEvidence(db, target!.item_id, id, 'contradicts', 'compiler');
       if (canTransition(target!.status, 'contested')) setStatus(db, target!.item_id, 'contested', 'compiler');
       markDirty(target!.importance);
       res.contested++;
-      return;
+      return null;
     }
   }
+}
+
+// ---- context lineage (04 §4.6, M-final-3 H1) ----
+
+/**
+ * Did an item's text copy words from a record the model was shown? Either a verbatim window shared with the
+ * record (whitespace removed, case-folded): 4 characters when the window has a non-ASCII character, 8 when it
+ * is pure ASCII ("user", "the " would otherwise link almost every English line); or the F4 keyword overlap
+ * (`sharesContent`). Paraphrase without either is not caught (documented limit).
+ */
+export function copiedFrom(source: string, c: Pick<Candidate, 'gist' | 'detail' | 'condition'>): boolean {
+  const norm = (t: string) => [...t.toLowerCase().replace(/\s+/g, '')];
+  const src = norm(source).join('');
+  const txt = norm([c.gist, c.detail, c.condition].filter(Boolean).join(' '));
+  for (let i = 0; i + 4 <= txt.length; i++) {
+    const w4 = txt.slice(i, i + 4).join('');
+    if (/[^\x00-\x7f]/.test(w4)) {
+      if (src.includes(w4)) return true;
+    } else if (i + 8 <= txt.length) {
+      const w8 = txt.slice(i, i + 8).join('');
+      if (/^[\x00-\x7f]+$/.test(w8) && src.includes(w8)) return true;
+    }
+  }
+  return sharesContent(source, c);
+}
+
+/** Links every shown, uncited record whose words the item's text copied, as `context` evidence. */
+function linkContext(db: Db, run: RunCtx, itemId: string): number {
+  const it = getItem(db, itemId);
+  if (!it) return 0;
+  const linked = new Set(evidenceOf(db, itemId).map((e) => e.record_id));
+  let n = 0;
+  for (const [rid, shown] of run.shown) {
+    if (linked.has(rid) || !shown) continue;
+    if (copiedFrom(shown, it)) {
+      addEvidence(db, itemId, rid, 'context', 'compiler');
+      n++;
+    }
+  }
+  return n;
 }
 
 // ---- step 5: profile rewrite ----
@@ -695,7 +753,7 @@ async function rewriteProfile(db: Db, client: ModelClient, budget: number, run: 
   const items = db
     .prepare(
       `SELECT * FROM items WHERE status = 'confirmed' AND sensitivity = 'normal' AND suppressed = 0 AND parent_id IS NULL
-         AND (valid_to_ts IS NULL OR valid_to_ts > ?)
+         AND (valid_to_ts IS NULL OR valid_to_ts > ?) AND item_id NOT IN (SELECT item_id FROM rewrite_queue)
        ORDER BY (partition = 'self' AND locked = 1) DESC, importance DESC, evidence_count DESC, created_tick ASC`,
     )
     .all(nowTs()) as unknown as ItemRow[];
@@ -726,14 +784,29 @@ async function rewriteProfile(db: Db, client: ModelClient, budget: number, run: 
 
 // ---- forget rewrite queue (04 §4.14, audit N12) ----
 
-async function drainRewriteQueue(db: Db, client: ModelClient, run: RunCtx): Promise<number> {
+/**
+ * Rewrites items tombstoned by forgetting, from their remaining origin/supports evidence only. A failure is
+ * audited and stops draining for this call; it never blocks the rest of compile, and never counts toward
+ * the range caps.
+ */
+async function drainRewriteQueue(db: Db, client: ModelClient): Promise<number> {
+  try {
+    return await drainOnce(db, client);
+  } catch (err) {
+    if (!(err instanceof ForgottenDuringCompile)) recordCompileError(db, Object.assign({ name: (err as Error)?.name ?? 'Error' }, { task: 'rewrite' }));
+    return 0;
+  }
+}
+
+async function drainOnce(db: Db, client: ModelClient): Promise<number> {
+  const run: RunCtx = { gen: forgetGeneration(db), shown: new Map(), records: new Set(), items: new Map() };
   const queued = db.prepare("SELECT item_id FROM rewrite_queue WHERE reason = 'forget' ORDER BY queued_ts, rowid").all() as { item_id: string }[];
   let n = 0;
   for (const { item_id } of queued) {
     const item = getItem(db, item_id);
     if (!item) continue;
     const recs = db
-      .prepare(`SELECT r.record_id, r.role, r.source, r.content FROM item_evidence e JOIN records r ON r.record_id = e.record_id WHERE e.item_id = ? AND e.relation != 'contradicts' ORDER BY r.rowid`)
+      .prepare(`SELECT r.record_id, r.role, r.source, r.content FROM item_evidence e JOIN records r ON r.record_id = e.record_id WHERE e.item_id = ? AND e.relation IN ('origin', 'supports') ORDER BY r.rowid`)
       .all(item_id) as { record_id: string; role: string; source: string; content: string }[];
     readItems(db, run, [item]);
     for (const r of recs) run.records.add(r.record_id);

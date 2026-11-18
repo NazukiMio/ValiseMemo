@@ -53,6 +53,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     .prepare(
       `SELECT * FROM items
        WHERE status IN ('tentative', 'confirmed', 'contested')
+         AND item_id NOT IN (SELECT item_id FROM rewrite_queue)
          AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
          AND (scope = 'global'${scopes.length ? ` OR scope IN (${scopes.map(() => '?').join(',')})` : ''})`,
     )

@@ -9,7 +9,14 @@ export type Kind =
   | 'style' | 'procedure' | 'commitment' | 'rule' | 'environment' | 'pointer';
 export type Status = 'candidate' | 'tentative' | 'confirmed' | 'contested' | 'superseded' | 'archived';
 export type SourceType = 'user_stated' | 'user_confirmed' | 'assistant_inferred' | 'subagent';
-export type EvidenceRelation = 'origin' | 'supports' | 'contradicts';
+/**
+ * `context`: a record the model saw and copied words from without citing it (04 §4.6). It exists only so
+ * forgetting reaches the item; it never counts as evidence (evidence_count, status rules, origin checks).
+ */
+export type EvidenceRelation = 'origin' | 'supports' | 'contradicts' | 'context';
+
+/** Placeholder text of an item whose forgotten words were removed and that waits for a rewrite (04 §4.6). */
+export const PENDING_REWRITE = '[pending rewrite]';
 
 export const KINDS: readonly Kind[] = [
   'preference', 'fact', 'directive', 'boundary', 'plan', 'event', 'persona',
@@ -295,7 +302,7 @@ export function addEvidence(db: Db, itemId: string, recordId: string, relation: 
       .prepare('INSERT OR IGNORE INTO item_evidence (item_id, record_id, relation) VALUES (?, ?, ?)')
       .run(itemId, recordId, relation);
     if (r.changes === 0) return;
-    if (relation !== 'contradicts') {
+    if (relation === 'origin' || relation === 'supports') {
       db.prepare(
         'UPDATE items SET evidence_count = evidence_count + 1, last_evidence_tick = ?, updated_ts = ?, version = version + 1 WHERE item_id = ?',
       ).run(currentTick(db), nowTs(), itemId);
@@ -321,7 +328,9 @@ function countsForConfirm(db: Db, r: { trust: string; source: string; record_id:
 
 function onlyLowTrustEvidence(db: Db, itemId: string): boolean {
   const rows = db
-    .prepare('SELECT r.trust, r.source, r.record_id FROM item_evidence e JOIN records r ON r.record_id = e.record_id WHERE e.item_id = ?')
+    .prepare(
+      "SELECT r.trust, r.source, r.record_id FROM item_evidence e JOIN records r ON r.record_id = e.record_id WHERE e.item_id = ? AND e.relation != 'context'",
+    )
     .all(itemId) as { trust: string; source: string; record_id: string }[];
   return rows.length > 0 && !rows.some((r) => countsForConfirm(db, r));
 }

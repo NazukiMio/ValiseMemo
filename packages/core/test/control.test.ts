@@ -180,8 +180,10 @@ test('inspect injections, one injection, profile and queue', async () => {
   const q = await cli(s.path, ['inspect', 'queue']);
   assert.equal(q.code, 0);
   const lines = q.out.split('\n');
-  assert.match(lines[0]!, /NEEDS YOU.*forget_locked.*\[locked\].*canon persona/);
-  assert.match(lines[1]!, /rewrite.*forget.*keep answers short/);
+  // Queued items are tombstoned at forget time (04 §4.6, M-fix-8): the queue shows the placeholder, not the old text.
+  assert.match(lines[0]!, /NEEDS YOU.*forget_locked.*\[locked\].*\[pending rewrite\]/);
+  assert.match(lines[1]!, /rewrite.*forget.*\[pending rewrite\]/);
+  assert.doesNotMatch(q.out, /canon persona|keep answers short/);
   const profAfter = await cli(s.path, ['inspect', 'profile']);
   assert.equal(profAfter.code, 2, 'snapshot built from a tainted item is dropped');
   assert.match(profAfter.out, /profile_dirty/);
