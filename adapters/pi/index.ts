@@ -1,0 +1,174 @@
+// ValiseMemo extension for Pi (@earendil-works/pi-coding-agent 1.5.2). Hook layout (docs/03 §3.5):
+//   - session_start: startSession (close + compile the previous logical session, freeze the profile);
+//   - before_agent_start: turn() (record the user message, roll over and compile if due, render + log the
+//     block) and the frozen <memory-profile> and static instructions as system-prompt sections. A message
+//     returned here would be persisted and re-sent every turn, so the per-turn block is not returned here;
+//   - context: append the current <memory now="…"> block as the last message (not persisted, once per call);
+//   - agent_end: post_turn (assistant text and tool events);
+//   - session_shutdown: endSession (close + best-effort compile, bounded), then close the store.
+// Compile runs on Pi's active model through ctx.modelRegistry (adapters/pi/model.ts); Pi resolves auth.
+//
+// Env: VALISE_DB, VALISE_TZ, VALISE_CHEAP_MODEL ("provider/id"), VALISE_COMPILE_TIMEOUT_MS (60000),
+// VALISE_SHUTDOWN_COMPILE_MS (20000).
+
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { Box, Text } from '@earendil-works/pi-tui';
+import {
+  openStore, startSession, turn, endSession, postTurn, sessionInjections, STATIC_INSTRUCTIONS, type Db, type HandleMap, type ToolEvent,
+} from '../../packages/core/src/index.ts';
+import { PiModelClient, type PiModelContext } from './model.ts';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const VIEW_ENTRY = 'valisememo-injection';
+const BLOCK_TYPE = 'valisememo-memory';
+// Pi wraps each section in <name>…</name>, so pass the guide without its own outer tag.
+const GUIDE_BODY = STATIC_INSTRUCTIONS.replace(/^<memory-guide>\n/, '').replace(/\n<\/memory-guide>$/, '');
+
+interface ViewData {
+  turn: number;
+  tick: number;
+  trigger: string;
+  rendered: string;
+}
+
+export default function valisememo(pi: ExtensionAPI): void {
+  const dbPath = process.env.VALISE_DB || join(homedir(), '.valisememo', 'pi-lab.db');
+  const timeZone = process.env.VALISE_TZ || undefined;
+  let db: Db | undefined;
+  let session: { session_id: string; profile: string; snapshot_id: string | null; profileItemIds: string[]; handles: HandleMap } | undefined;
+  let currentBlock: string | undefined;
+  // The latest ctx Pi handed us; the compiler reads it at call time, so a background compile never uses a
+  // ctx from an earlier event.
+  let lastCtx: PiModelContext | undefined;
+  let compiler: PiModelClient | undefined;
+  let background: Promise<void> | null = null;
+  const timeoutMs = num(process.env.VALISE_COMPILE_TIMEOUT_MS, 60_000);
+  const shutdownMs = num(process.env.VALISE_SHUTDOWN_COMPILE_MS, 20_000);
+
+  const store = (): Db => (db ??= openStore(dbPath));
+  const track = (ctx: unknown) => void (lastCtx = ctx as PiModelContext);
+
+  pi.on('session_start', async (_event, ctx) => {
+    track(ctx);
+    compiler = new PiModelClient(() => lastCtx, { timeoutMs, ...(process.env.VALISE_CHEAP_MODEL && { cheapModel: process.env.VALISE_CHEAP_MODEL }) });
+    const s = await startSession(store(), { hostSessionId: ctx.sessionManager.getSessionId() }, { compiler });
+    session = { session_id: s.session_id, profile: s.profile, snapshot_id: s.snapshot_id, profileItemIds: s.profileItemIds, handles: s.handles };
+    currentBlock = undefined;
+  });
+
+  pi.on('before_agent_start', async (event, ctx) => {
+    track(ctx);
+    if (event.messageType !== 'user' || !session) return;
+    const r = await turn(
+      store(),
+      {
+        session_id: session.session_id,
+        text: event.prompt,
+        snapshot_id: session.snapshot_id,
+        profileItemIds: session.profileItemIds,
+        handles: session.handles,
+        ...(timeZone && { config: { timezone: timeZone } }),
+      },
+      { ...(compiler && { compiler }), ...(timeZone && { compileOptions: { config: { timezone: timeZone } } }) },
+    );
+    // Rollover inside the turn: a new logical session with its own handles and frozen profile.
+    session.session_id = r.session_id;
+    session.handles = r.handles;
+    if (r.profile) Object.assign(session, r.profile);
+    if (r.background) background = r.background;
+    currentBlock = r.rendered;
+    // Static instructions and the frozen profile: unchanged sections keep the prompt cache.
+    event.systemPromptOptions.sections['memory-guide'] = GUIDE_BODY;
+    event.systemPromptOptions.sections['memory-profile'] = session.profile;
+  });
+
+  pi.on('context', async (event) => {
+    if (!currentBlock) return;
+    return {
+      messages: [
+        ...event.messages,
+        { role: 'custom', customType: BLOCK_TYPE, content: currentBlock, display: false, timestamp: Date.now() },
+      ],
+    };
+  });
+
+  pi.on('agent_end', async (event, ctx) => {
+    track(ctx);
+    if (!session) return;
+    let assistantText = '';
+    const toolEvents: ToolEvent[] = [];
+    const calls = new Map<string, { name: string; input: unknown }>();
+    for (const m of event.messages as Array<Record<string, any>>) {
+      if (m.role === 'assistant') {
+        for (const c of m.content ?? []) {
+          if (c.type === 'text') assistantText += c.text;
+          if (c.type === 'toolCall') calls.set(c.id, { name: c.name, input: c.arguments });
+        }
+      } else if (m.role === 'toolResult') {
+        const call = calls.get(m.toolCallId);
+        const output = (m.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
+        toolEvents.push({ name: m.toolName ?? call?.name ?? 'unknown', input: call?.input, output, isError: !!m.isError });
+      }
+    }
+    postTurn(store(), { session_id: session.session_id, assistantText, toolEvents });
+  });
+
+  // Close and compile the open session, so tomorrow's start needs no catch-up. Bounded: on timeout the
+  // compiler is closed (its call aborts, the failure is audited) and the next startSession compiles instead.
+  pi.on('session_shutdown', async (_event, ctx) => {
+    track(ctx);
+    if (db && compiler) {
+      const c = compiler;
+      const store = db;
+      const work = (async () => {
+        await background;
+        await endSession(store, {}, { compiler: c });
+      })();
+      await within(work, shutdownMs);
+      // On timeout the call is aborted; the compile then fails, is audited, and must finish before the store closes.
+      c.close();
+      await within(work, 2_000);
+    }
+    db?.close();
+    db = undefined;
+    session = undefined;
+    compiler = undefined;
+    background = null;
+    lastCtx = undefined;
+  });
+
+  // Viewer: /memory last | /memory turn <n>. TUI-only entries, never sent to the model.
+  pi.registerEntryRenderer<ViewData>(VIEW_ENTRY, (entry, _opts, theme) => {
+    const d = entry.data;
+    const box = new Box(1, 1, (t) => theme.bg('customMessageBg', t));
+    if (!d) return new Text(theme.fg('warning', '[memory] no data'), 0, 0);
+    box.addChild(new Text(`${theme.fg('accent', `[memory] turn ${d.turn} · tick ${d.tick}`)}  trigger: ${d.trigger}`, 0, 0));
+    box.addChild(new Text(d.rendered, 0, 0));
+    return box;
+  });
+
+  pi.registerCommand('memory', {
+    description: 'Show what ValiseMemo injected: /memory last | /memory turn <n>',
+    handler: async (args, ctx) => {
+      if (!session) return ctx.ui.notify('[memory] no session yet', 'warning');
+      const views = sessionInjections(store(), session.session_id);
+      const [cmd = 'last', n] = args.trim().split(/\s+/);
+      const v = cmd === 'turn' ? views.find((x) => x.turn === Number(n)) : views.at(-1);
+      if (!v) return ctx.ui.notify(`[memory] nothing for "${args.trim() || 'last'}" (${views.length} turns logged)`, 'warning');
+      pi.appendEntry<ViewData>(VIEW_ENTRY, { turn: v.turn, tick: v.tick, trigger: v.trigger, rendered: v.rendered });
+    },
+  });
+}
+
+function num(v: string | undefined, dflt: number): number {
+  const n = Number(v);
+  return v && Number.isFinite(n) && n > 0 ? n : dflt;
+}
+
+/** Waits for p, at most ms. Never rejects (endSession and background compiles never reject). */
+async function within(p: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([p, new Promise((r) => (timer = setTimeout(r, ms)))]);
+  clearTimeout(timer);
+}

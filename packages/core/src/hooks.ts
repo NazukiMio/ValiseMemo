@@ -80,7 +80,8 @@ export async function startSession(
 ): Promise<SessionStartResult> {
   const now = input.now ?? nowTs();
   const closed = tx(db, () => closeOpenSessions(db, now));
-  if (opts.compiler && closed.length) {
+  // Also a session closed earlier without a compile (a host shutdown whose compile failed, M-pi-1).
+  if (opts.compiler && (closed.length || closedUncompiled(db))) {
     await inflight.get(db);
     await safeCompile(db, opts.compiler, { now, ...opts.compileOptions });
   }
@@ -317,9 +318,20 @@ export interface TurnOptions {
   compileEveryTurns?: number;
 }
 
+export interface FrozenProfile {
+  profile: string;
+  snapshot_id: string | null;
+  profileItemIds: string[];
+}
+
 export interface TurnResult extends PreTurnResult {
   /** The compile that ran on rollover, before the new session's first injection. */
   compiled: CompileResult | null;
+  /**
+   * Set when this turn rolled the logical session over: the new session's frozen profile (read after the
+   * rollover compile). The adapter puts it in the system prompt; null means keep the current one.
+   */
+  profile: FrozenProfile | null;
   /** A background incremental compile started after this turn, or null. It never rejects. */
   background: Promise<void> | null;
 }
@@ -394,7 +406,25 @@ export async function turn(db: Db, input: PreTurnInput, opts: TurnOptions = {}):
     compiled = await safeCompile(db, opts.compiler, { now, ...opts.compileOptions });
   }
 
-  const res = preTurn(db, { ...input, now, session_id: sessionId, ...(handles && { handles }), skipRolloverCheck: true });
+  // A new logical session freezes the profile as it stands after the rollover compile (05 §5.11).
+  let profile: FrozenProfile | null = null;
+  if (rolledOver) {
+    const snap = latestSnapshot(db);
+    profile = { profile: snap?.content ?? '', snapshot_id: snap?.snapshot_id ?? null, profileItemIds: snap?.item_ids ?? [] };
+  }
+  const res = preTurn(db, {
+    ...input,
+    now,
+    session_id: sessionId,
+    ...(handles && { handles }),
+    // Recall skips only items in both the old and the new profile: whichever one the host shows on this turn,
+    // nothing goes missing from it (an item may appear twice for one turn).
+    ...(profile && {
+      snapshot_id: profile.snapshot_id,
+      profileItemIds: (input.profileItemIds ?? []).filter((id) => profile!.profileItemIds.includes(id)),
+    }),
+    skipRolloverCheck: true,
+  });
 
   let background: Promise<void> | null = null;
   if (opts.compiler && !inflight.has(db) && uncompiledUserTurns(db) >= (opts.compileEveryTurns ?? 20)) {
@@ -404,5 +434,22 @@ export async function turn(db: Db, input: PreTurnInput, opts: TurnOptions = {}):
     })().finally(() => inflight.delete(db));
     inflight.set(db, background);
   }
-  return { ...res, rolledOver, compiled, background };
+  return { ...res, rolledOver, compiled, profile, background };
+}
+
+/**
+ * Host shutdown (Pi session_shutdown): close the open logical sessions and, with a compiler, compile them now,
+ * after any background compile, so the next start needs no catch-up. Best effort: a failure is audited
+ * like any compile failure, and the next startSession / turn() compiles instead.
+ */
+export async function endSession(
+  db: Db,
+  input: { now?: number } = {},
+  opts: { compiler?: ModelClient; compileOptions?: CompileOptions } = {},
+): Promise<CompileResult | null> {
+  const now = input.now ?? nowTs();
+  await inflight.get(db);
+  const closed = tx(db, () => closeOpenSessions(db, now));
+  if (!opts.compiler || !closed.length) return null;
+  return safeCompile(db, opts.compiler, { now, ...opts.compileOptions });
 }
