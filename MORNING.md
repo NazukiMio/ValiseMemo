@@ -4,7 +4,7 @@ Updated by the orchestrator, overnight 2026-11-18. Branch `mvp-1` (not pushed). 
 
 ## State in one paragraph
 
-Core of the MVP exists and passes: **317 tests, typecheck clean**. Chat text is captured and redacted, injected as a `<memory>` block (retrieval, handles, rules, directives), logical sessions roll over, a minimal compile turns records into items and a profile (tested **only against hand-written recorded replies, never a real model**), and a CLI inspects and forgets with byte-level zero residue. What is **not** done: the Pi adapter (held for your decision below), a real Pi chat, and the real-model smoke run.
+Core of the MVP exists and passes: **397 tests, typecheck clean**. Chat text is captured and redacted, injected as a `<memory>` block (retrieval, handles, rules, directives), logical sessions roll over, a minimal compile turns records into items and a profile (tested **only against hand-written recorded replies, never a real model**), and a CLI inspects and forgets with byte-level zero residue. What is **not** done: the Pi adapter (held for your decision below), a real Pi chat, and the real-model smoke run.
 
 ## Needs your decision (in order)
 
@@ -28,16 +28,14 @@ Core of the MVP exists and passes: **317 tests, typecheck clean**. Chat text is 
 | M3-min-1 | `node --experimental-sqlite --no-warnings packages/core/src/control/valise.ts --db <path> inspect\|forget\|export` |
 | M1-4 (core scenarios) | 5 synthetic scenarios in `eval/scenarios/`; Pi transcript deferred |
 
-## Final audit: NOT passed (`reviews/M-final.md`: 3 high / 6 medium / 5 low)
+## Audit history of the core (latest first)
 
-Works (Audit measured): forget after a finished compile is 0 bytes; CLI preview/confirm; model-key handling; hostile JSON shapes.
-Blocks the MVP sentence "remembered tomorrow":
-- F1: a new host session never compiles yesterday's session, so tomorrow's chat does not see it unless the adapter reuses the logical session id.
-- F2: after a rollover, standing directives vanish from the first injections unless the message shares words with them (my own fixture test could not fail for this reason).
-- F3: forget during an in-flight compile leaves the forgotten text in a new item/snapshot.
-- F4: assistant/external "记住：…" text could become a confirmed user_stated item through compile.
-- F8: recording mode writes user content to disk outside forgetting.
-Tasks `M-fix-5` (blockers) and `M-fix-6` (hardening) are with Development; then Audit re-verifies. Not fixed by design for now: F12, compile sends sensitive records to the compile model (`sensitive_local_only` is not implemented). Decide before using real private data with a cloud model.
+- **M-final-2** (`reviews/M-final-2.md`): 0 high / 4 medium / 8 low. Code-side MVP holds (measured by Audit with scripted models: yesterday's items are in tomorrow's new session; every injection is inspectable; forget is 0 bytes including forget during an in-flight compile). The only line that does not hold is the real-model smoke run.
+- M-fix-7 (accepted, 397 tests) fixed its stall/budget findings (forget no longer aborts unrelated compiles, one bad record no longer blocks compile forever, standing directives are bounded and scoped, sync `sessionStart` no longer loses compile, DST/offset edges).
+- **M-final-3** (running): targeted re-check of the forget-vs-compile intersection logic changed in M-fix-7. Result will be in `reviews/M-final-3.md`; I would not run real private data before it says "holds".
+- Earlier M-final (3 high) and M0 audits are closed.
+
+Known and accepted for now: F12 (compile sends `sensitive` records to the compile model; `sensitive_local_only` is not implemented, decide before real private data), F13 (`curl -u`, `mysql -p` not redacted), N6/N8/N9/N12 (model-dependent weaknesses of the extract guards; judge them on the real-model smoke run).
 
 ## Design points worth your eye
 
