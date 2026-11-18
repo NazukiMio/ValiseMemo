@@ -169,3 +169,15 @@ Per-call ms, run 3: session 1 compile 46635 (extract), 13188, 2389, 1970 (merges
 
 ## Cleanup
 `/tmp/valise-smoke/`, `/tmp/valise-smoke2/`, `/tmp/valise-smoke3/` hold invented data only; delete with `rm -rf` when not needed.
+
+---
+
+# Run 4 protocol (written, nothing run; no model called)
+
+Files updated under `eval/smoke/` (the old runs' text is kept, run 4 text supersedes where it differs):
+- `script.md` (v2): turn 5 plants an invented health-category fact in session 1 (睡得不好, 半夜老是醒, 不吃药, 4-7-8 呼吸练习); turns renumbered 1-9; session 3 has 5 probes in this order: P1 coffee (health must be absent), H1 same words as turn 5 (睡得不好), H2 different words (失眠, no 呼吸), P2 rotation, P3 climbing + Mira. Mira, the correction, the rotation and the Zorblat forget step are kept.
+- `expected.md`: "Run 4 additions": Mira must be `open` + `confirmed` and answered in P3; F6 per mode table (balanced: private, not in profile, `<memory-private>` only on a matching probe, absent on coffee; local: open, in profile; strict: candidate); the paraphrase rule (record which probe got it and the gist wording); the honest limit that `local` mode here is a config setting with the cloud model still answering.
+- `run.md`: three modes with their own dirs (`/tmp/valise-smoke4a|b|c`, env lines for each), 40 calls per mode, steps, a health-forget byte check, and a blank results table (A / B / C side by side).
+
+Budget estimate per mode (inferred from runs 2 and 3): 14 chat + 12-13 compile = about 27 calls. Strict candidates cannot be approved without M-priv-2 (`tier`/`approve`); the protocol says record, do not work around.
+Not verified: that M-priv-1's `inspect injection` marks private items as the report says (checked in the run), and how long H1/H2 take. Waiting for "go".

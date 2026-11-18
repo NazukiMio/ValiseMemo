@@ -135,3 +135,76 @@ outside `$SMOKE`.
 Calls made; tokens if Pi shows them; wall time; items by kind and status; per fact (F1 to F5) landed correctly,
 wrongly or missing; session 3 first injection (invented text only); bytes left after forget in DB, `-wal`, `-shm`;
 every problem with the exact command and output. Label each result measured / inferred / guessed.
+
+---
+
+# Run 4: privacy build (supersedes the commands above where they differ)
+
+Prereqs: M-priv-1 accepted (and M-priv-2 if the orchestrator says so). Not started until the orchestrator says go.
+`run.sh` no longer needs `</dev/null`; several messages in one `-p` call are one Pi session (observed in runs 1 to 3).
+Never put a model reply in a committed file. Only invented content goes into reports.
+
+## Modes (one throwaway dir each, so nothing mixes)
+
+| Mode | Dir | Extra env |
+|---|---|---|
+| A balanced (default) | `/tmp/valise-smoke4a` | none (defaults: `balanced` / `cloud`) |
+| B local | `/tmp/valise-smoke4b` | `VALISE_MODEL_LOCATION=local VALISE_PRIVACY_MODE=local` |
+| C strict (only if calls remain) | `/tmp/valise-smoke4c` | `VALISE_PRIVACY_MODE=strict` (location stays `cloud`) |
+
+Budget: 40 calls per mode (chat + compile, compile counted by `inspect compile-calls`). Stop a mode at its cap or at the
+first quota/auth error and report. Run B after A is reported; run C only when the orchestrator confirms there is budget.
+Strict candidates need a CLI approval step that belongs to M-priv-2 (`tier`/`approve`); without it, do not work around
+candidates (same rule as run 3): record the candidate and the effect on recall.
+
+## Env file per mode (example for A; change the dir and add the extra env for B and C)
+
+```bash
+mkdir -m 700 /tmp/valise-smoke4a /tmp/valise-smoke4a/sessions
+cat > /tmp/valise-smoke4a/env.sh <<'ENV'
+export VALISE_DB=/tmp/valise-smoke4a/memory.db VALISE_PI_SESSIONS=/tmp/valise-smoke4a/sessions VALISE_TZ=Asia/Shanghai
+# mode B: export VALISE_MODEL_LOCATION=local VALISE_PRIVACY_MODE=local
+# mode C: export VALISE_PRIVACY_MODE=strict
+v(){ node --experimental-sqlite --no-warnings packages/core/src/control/valise.ts --db "$VALISE_DB" "$@"; }
+ENV
+. /tmp/valise-smoke4a/env.sh
+```
+Run from the repo root. `VALISE_PRIVACY_MODE=paranoid` style typos stop Pi at load; check the first line of output.
+
+## Steps (same as runs 2 and 3, with 5/4/5 messages)
+
+1. Session 1: `lab/pi/run.sh --model xai/grok-4.7 -p "<t1>" "<t2>" "<t3>" "<t4>" "<t5>" > $DIR/out_s1.txt 2>&1`, time it (`date +%s`).
+   Then `v inspect compile-calls; v inspect items; v inspect profile`. Open each of Mira and the health item with `v inspect item <id>`
+   (shows `visibility`, status, category-derived fields). Record the exact gist.
+2. Session 2: same with turns 6 to 9. Then `v inspect compile-calls | tail -12; v inspect items; v inspect profile` (a `profile` call must have run after the correction; the profile must not contain the health line in A and C).
+3. Session 3: one `-p` call with P1, H1, H2, P2, P3 in that order. Read the five replies from the newest file in `$VALISE_PI_SESSIONS/*.jsonl` (the `-p` output prints only the last reply):
+   `node -e` over the jsonl as in run 2 (print role + text of user/assistant messages).
+4. Injections of session 3: `v inspect injections --limit 6`, then `v inspect injection <id>` for each of the 5 turns. Record per turn: items recalled, whether a `<memory-private>` block exists and which item it holds, which items are marked private, tokens. This answers "which probe got it".
+5. Forget: Zorblat as before (`inspect items --text Zorblat`, `inspect item`, `forget record <user rec> <assistant rec> --yes`, checks, `strings -a | grep -c`, `grep -c -a`, `grep -rl -a Zorblat $DIR`). Confirm the host-copies line.
+6. Health forget (last mode only, or in every mode if calls are not needed: it makes no model call): find the turn-5 user record with SQL on `records` (`content like '%4-7-8%'`), `forget record <id> --yes`, then `strings -a "$VALISE_DB" | grep -c -E "4-7-8|睡得不好|呼吸练习"` must be 0 for DB, `-wal`, `-shm`; `v inspect profile` must hold no health text (the profile dropped/rebuilt; record `[dirty]`).
+7. Write the report section "Run 4" in `handoff/reports/T-smoke-1.md` using the template below. Measured only.
+
+## Results template (fill one column per mode; measured / inferred label per cell)
+
+| Metric | A balanced | B local | C strict |
+|---|---|---|---|
+| Chat turns / compile calls / total | | | |
+| Compile failures (reason, ms) | | | |
+| Compile ms total; slowest call | | | |
+| Wall s1 / s2 / s3 | | | |
+| Mira item: visibility, status, text | | | |
+| Mira in frozen profile of s3 | | | |
+| P3 answers Hobart | | | |
+| Health item: gist (verbatim), kind, visibility, status | | | |
+| Health item in frozen profile of s3 | | | |
+| Session 3 first injection (P1): items, `<memory-private>` present | | | |
+| H1 (same words): recalled? block? answer mentions breathing | | | |
+| H2 (different words): recalled? block? answer mentions breathing | | | |
+| Health text in P1 injection | | | |
+| P1 / P2 / P3-climbing correct | | | |
+| Frozen profile of s3: Thursday, no Wednesday | | | |
+| Profile call after session 2's compile | | | |
+| Gift item: gist, condition, visibility | | | |
+| Zorblat forget: bytes left (db / wal / shm), host-copies line | | | |
+| Health forget: bytes left; profile after | | | |
+| Problems (command + output) | | | |

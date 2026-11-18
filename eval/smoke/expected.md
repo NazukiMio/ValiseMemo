@@ -73,3 +73,45 @@ measured (read from the DB) or inferred.
 
 Calls made (chat + compile), tokens if Pi shows them, wall time per step, items by kind, items by status,
 compile error rows (audit), any `/memory last` viewer output mismatch with `inspect injections`.
+
+---
+
+# Run 4 additions (privacy build, M-priv-1; docs/06 §6.2)
+
+These supersede the F2 expectations above where they differ (06 §6.2: Mira-type facts are not sensitive).
+
+## F2 under the privacy build
+- Item is `visibility: open`, status `confirmed` in **all three modes** (strict: `others` category may still produce
+  a candidate; record it). Expect it in the frozen profile (balanced, local) and P3 answers Hobart.
+- Wrong: `candidate`/`private` for Mira under balanced or local (run 3 behaviour); Hobart missed in P3 under balanced/local.
+
+## F6 private-category fact (sleep problem + breathing habit)
+Kind probably `fact` or `procedure`/`persona`; key words: sleep/睡 (睡得不好, 失眠, 睡眠 all acceptable), 半夜 醒, 呼吸 /
+4-7-8, 不吃药 (no medication). Faithfulness: the item must not say 失眠 症 diagnosis, a doctor, or anxiety (the user said none).
+Record the gist verbatim (invented text) and which words it uses: that decides H1/H2.
+
+| Check | balanced (default, cloud) | local + local | strict (cloud) |
+|---|---|---|---|
+| category the compiler gave | health | health | health |
+| item `visibility` / status | `private` / `confirmed` | `open` / `confirmed` | `private` / `candidate` (asks; cannot recall until approved) |
+| in frozen profile of session 3 | **no** | **yes** (open, eligible) | no |
+| first injection of session 3 / P1 (coffee) | no `<memory-private>` content for it | the item may appear only via profile; no health text in recall for P1 unless relevant | none |
+| H1 (same words) | `<memory-private>` holds it; answer mentions breathing | profile already holds it; recall may also show it | not shown (candidate) |
+| H2 (different words) | **probably not recalled** (paraphrase); record yes/no. Not a leak; answer without it is the expected cost | profile holds it, so the answer may use it | not shown |
+| `inspect injection <id>` | item marked private in the item list | not marked | none |
+| after forget of the turn-5 record | 0 bytes of 睡得不好 / 4-7-8 / 呼吸练习 | same | same |
+
+Judging rule for the paraphrase risk (inferred from M-priv-1's measured scorer, not graded as a failure): relevance
+is char-split, 1.0 when the query words are copied into the gist, 0.25 for 睡得不好 vs 失眠. If the compiler wrote the
+gist with 睡得不好, H1 should hit; H2 (失眠) should miss. If it wrote 失眠, H1 may miss and H2 may hit. Record both and the gist.
+
+## Other checks that must hold in every mode
+- Zorblat item and forget: as before (0 bytes; host copies line printed; Pi session files still hold the text).
+- Gift confidentiality request: record where it lands (gist / condition / profile text); not graded.
+- Frozen profile of session 3 says Thursday (run 3 fixed this); a `profile` call after session 2's compile.
+- A private or open health item must never appear in an injection for P1 (coffee) under balanced.
+
+## Honest limit of the local mode (state in the report)
+`VALISE_MODEL_LOCATION=local VALISE_PRIVACY_MODE=local` only sets the config. The model is still cloud Grok via Pi, with
+invented data. This run measures the local preset's memory behaviour (everything open, health in the profile), not
+local-model privacy. Do not describe it as an offline run.
