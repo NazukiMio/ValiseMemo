@@ -31,9 +31,9 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M1-2 | Retrieval, scoring, memory-block rendering | dev | Sonnet, high | M0-fix-2 | accepted 2026-11-18 (138 tests); integration with hooks.ts pending in M1-1 | handoff/reports/M1-2.md |
 | M1-3 | Directives, host text, logical-session rollover | dev | Opus, medium | M1-1 | core accepted 2026-11-18 (294 tests); Pi-adapter half waits for user's hook decision | handoff/reports/M1-3.md |
 | M1-4 | Synthetic smoke scenarios (M1 exit) | dev | Sonnet, high | M1-1..3 | open | — |
-| M2-min-1 | Minimal compile (extract, merge, profile rewrite) | dev | Opus, medium | M1-3 | accepted 2026-11-18 (306 tests; replay-only, never run against a real model); follow-up M2-min-1b queued | — | handoff/reports/M2-min-1.md |
+| M2-min-1 | Minimal compile (extract, merge, profile rewrite) | dev | Opus, medium | M1-3 | accepted 2026-11-18 (306 tests; replay-only, never run against a real model); M2-min-1b (directive fallback) accepted, 311 tests | — | handoff/reports/M2-min-1.md |
 | M3-min-1 | Minimal inspect/forget CLI | subagent | Sonnet, high | M2-min-1 | accepted 2026-11-18 (163 tests; feedback cleanup duplicated in CLI until M0-fix-4 lands) | handoff/reports/M3-min-1.md |
-| M-final | Final review (M1 + compile + control) | audit | Opus | all above | not written | — |
+| M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |
 
 States: open → in progress → in review → accepted / rejected. Task sheets: `handoff/tasks/`. Dev reports: `handoff/reports/`. Audit findings: `reviews/`.
 

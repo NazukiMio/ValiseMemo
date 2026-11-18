@@ -18,6 +18,8 @@ import { allEntries } from '../retrieve/types.ts';
 import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
 import type { ModelClient } from './model.ts';
+import { detectDirective } from '../capture/directives.ts';
+import { GIST_MAX_CHARS } from '../store/items.ts';
 import { buildRequest } from './prompts.ts';
 import { parseExtract, parseMerge, parseProfile, parseRewrite, type Candidate, type MergeDecision } from './schema.ts';
 
@@ -46,6 +48,8 @@ export interface CompileResult {
   contested: number;
   /** Sensitive candidates kept as `candidate` until the user consents (06 §6.2). */
   pendingConsent: number;
+  /** Staged directives no extracted candidate cited, added deterministically (M2-min-1b). */
+  fallbacks: number;
   skipped: number;
   rewritten: number;
   profileWritten: boolean;
@@ -87,7 +91,7 @@ export async function compile(db: Db, client: ModelClient, opts: CompileOptions 
   const config = resolveConfig(opts.config);
   const res: CompileResult = {
     noop: false, records: 0, passed: 0, candidates: 0, created: 0, merged: 0, supplemented: 0, superseded: 0,
-    exceptions: 0, contested: 0, pendingConsent: 0, skipped: 0, rewritten: 0, profileWritten: false, watermark: compiledThrough(db),
+    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, skipped: 0, rewritten: 0, profileWritten: false, watermark: compiledThrough(db),
   };
 
   res.rewritten = await drainRewriteQueue(db, client);
@@ -101,24 +105,41 @@ export async function compile(db: Db, client: ModelClient, opts: CompileOptions 
   if (rows.length) {
     const lines = filterRecords(db, rows);
     res.passed = lines.passedUser;
+    const to = rows[rows.length - 1]!.rowid;
+    // Every uncompiled staged directive up to this range, including earlier ones a store rule refused.
+    const pending = db
+      .prepare(`SELECT s.directive, s.record_id, r.rowid FROM staging s JOIN records r ON r.record_id = s.record_id WHERE r.rowid <= ? AND s.compiled = 0 ORDER BY r.rowid`)
+      .all(to) as { directive: string; record_id: string; rowid: number }[];
+    let candidates: Candidate[] = [];
     if (lines.passedUser > 0) {
-      const directives = db
-        .prepare(`SELECT s.directive, s.record_id FROM staging s JOIN records r ON r.record_id = s.record_id WHERE r.rowid > ? AND s.compiled = 0 ORDER BY r.rowid`)
-        .all(from) as { directive: string; record_id: string }[];
+      const directives = pending.filter((d) => d.rowid > from);
       const req = buildRequest('extract', {
         directives: directives.length ? directives.map((d) => `- [${lines.aliasOf.get(d.record_id) ?? 'earlier'}] ${d.directive}`).join('\n') : '(none)',
         records: lines.text,
       });
-      const candidates = parseExtract(await client.complete(req), new Set(lines.alias.keys())).map((c) => ({
+      candidates = parseExtract(await client.complete(req), new Set(lines.alias.keys())).map((c) => ({
         ...c,
         evidence: c.evidence.map((a) => lines.alias.get(a)!),
       }));
-      res.candidates = candidates.length;
-      for (const c of candidates) await applyCandidate(db, client, c, now, config, res);
     }
-    const to = rows[rows.length - 1]!.rowid;
+    // An explicit directive must never depend on the model's recall (M2-min-1b): any staged directive no
+    // candidate cites gets a deterministic candidate from its stored (redacted) text.
+    const cited = new Set(candidates.flatMap((c) => c.evidence));
+    for (const d of pending) {
+      if (cited.has(d.record_id)) continue;
+      candidates.push(fallbackDirective(d.directive, d.record_id));
+      res.fallbacks++;
+    }
+    res.candidates = candidates.length;
+    for (const c of candidates) await applyCandidate(db, client, c, now, config, res);
     tx(db, () => {
-      db.prepare(`UPDATE staging SET compiled = 1 WHERE compiled = 0 AND record_id IN (SELECT record_id FROM records WHERE rowid <= ?)`).run(to);
+      // Compiled only once covered: some item now cites the directive's record. A directive a store rule
+      // refused stays uncompiled and is tried again with the next range.
+      db.prepare(
+        `UPDATE staging SET compiled = 1 WHERE compiled = 0
+           AND record_id IN (SELECT record_id FROM records WHERE rowid <= ?)
+           AND record_id IN (SELECT record_id FROM item_evidence)`,
+      ).run(to);
       db.prepare(
         `UPDATE sessions SET compiled = 1 WHERE compiled = 0 AND end_ts IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM records r WHERE r.session_id = sessions.session_id AND r.rowid > ?)`,
@@ -180,6 +201,48 @@ function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<strin
     if (r.source === 'user') passedUser++;
   }
   return { text: out.join('\n'), alias, aliasOf, passedUser };
+}
+
+// ---- fallback for staged directives (M2-min-1b) ----
+
+const PROHIBITION_RULES = new Set(['dont', 'stop', 'biezai', 'buyao']);
+
+/** Directive vs boundary, by the same rule that staged it: a prohibition is a boundary. */
+export function directiveKind(text: string): 'directive' | 'boundary' {
+  const d = detectDirective(text);
+  if (!d) return 'directive';
+  if (PROHIBITION_RULES.has(d.rule)) return 'boundary';
+  if (d.rule === 'yihou' && /以后(?:你)?(?:请|都|每次|记得|先)?(?:别|不要)/.test(text)) return 'boundary';
+  if (d.rule === 'from-now-on' && /\b(?:never|don't|do not)\b/i.test(text)) return 'boundary';
+  return 'directive';
+}
+
+/** Cuts to `max` chars at the last clause boundary inside the limit; hard cut with an ellipsis if there is none. */
+export function clipAtClause(text: string, max = GIST_MAX_CHARS): string {
+  const chars = [...text];
+  if (chars.length <= max) return text;
+  const head = chars.slice(0, max);
+  for (let i = head.length - 1; i >= Math.floor(max / 3); i--) {
+    if (/[，。；！？、,.;!?：:]/.test(head[i]!)) return head.slice(0, i).join('').trim();
+  }
+  return `${chars.slice(0, max - 1).join('')}…`;
+}
+
+function fallbackDirective(text: string, recordId: string): Candidate {
+  const gist = clipAtClause(text);
+  return {
+    partition: 'user',
+    kind: directiveKind(text),
+    gist,
+    detail: gist === text ? null : text,
+    condition: null,
+    importance: 3,
+    evidence: [recordId],
+    source: 'user_stated',
+    negative: false,
+    assistant_action_claim: false,
+    sensitive: false,
+  };
 }
 
 // ---- steps 3-4: merge and initial status ----

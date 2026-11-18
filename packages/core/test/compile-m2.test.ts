@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import {
   appendRecord, compile, compiledThrough, forgetRecords, getItem, latestSnapshot, openSession, postTurn,
-  sessionStart, turn, ReplayClient, FIXTURES_DIR, HandleMap, WATERMARK, getFlag,
+  sessionStart, turn, preTurn, addStaging, clipAtClause, directiveKind, ReplayClient, FIXTURES_DIR, HandleMap, WATERMARK, getFlag,
   type Db, type ItemRow, type ModelClient, type ModelRequest,
 } from '../src/index.ts';
 import { freshStore } from './helpers.ts';
@@ -283,5 +283,111 @@ describe('M2-min-1 compile mechanics', () => {
     assert.ok(u && tool && said);
     await compile(db, client);
     assert.equal(one(db, '日历').status, 'confirmed');
+  });
+});
+
+describe('M2-min-1b: a staged directive is never lost to a model omission', () => {
+  /** Extract drops everything; merge says unrelated; profile writes a line. */
+  function forgetfulClient() {
+    const calls: ModelRequest[] = [];
+    const client: ModelClient = {
+      async complete(req) {
+        calls.push(req);
+        if (req.task === 'extract') return { candidates: [] };
+        if (req.task === 'merge') return { relation: 'unrelated', target: null };
+        if (req.task === 'profile') return { profile: '回答用户时先给结论。' };
+        throw new Error(`unexpected ${req.task}`);
+      },
+    };
+    return { client, calls };
+  }
+
+  function stageTwo(db: Db, session: string) {
+    preTurn(db, { session_id: session, text: '以后回答先给结论' });
+    preTurn(db, { session_id: session, text: '别再叫我宝贝了' });
+    preTurn(db, { session_id: session, text: '今天下雨了' });
+    assert.equal((db.prepare('SELECT count(*) n FROM staging WHERE compiled = 0').get() as { n: number }).n, 2);
+  }
+
+  test('extract returns nothing: both directives still become items, with the right kinds', async () => {
+    const { db, session } = freshStore();
+    stageTwo(db, session);
+    const { client, calls } = forgetfulClient();
+    const r = await compile(db, client);
+    assert.equal(r.fallbacks, 2);
+    assert.ok(calls.some((c) => c.task === 'extract'), 'the model was asked first');
+
+    const d = one(db, '先给结论');
+    assert.equal(d.kind, 'directive');
+    const b = one(db, '宝贝');
+    assert.equal(b.kind, 'boundary');
+    for (const it of [d, b]) {
+      assert.equal(it.partition, 'user');
+      assert.equal(it.source_type, 'user_stated');
+      assert.equal(it.status, 'confirmed');
+      assert.equal(it.evidence_count, 1);
+    }
+    assert.equal((db.prepare('SELECT count(*) n FROM staging WHERE compiled = 0').get() as { n: number }).n, 0);
+
+    const counts = rowCounts(db);
+    const again = await compile(db, client);
+    assert.equal(again.noop, true);
+    assert.deepEqual(rowCounts(db), counts, 'compiling twice adds nothing');
+  });
+
+  test('a directive the model did cite gets no fallback', async () => {
+    const { db, session } = freshStore();
+    stageTwo(db, session);
+    const client: ModelClient = {
+      async complete(req) {
+        if (req.task === 'extract') {
+          return { candidates: [{ partition: 'user', kind: 'directive', gist: '回答用户时先给结论', importance: 3, evidence: ['r1'], source: 'user_stated' }] };
+        }
+        if (req.task === 'merge') return { relation: 'unrelated', target: null };
+        return { profile: 'x' };
+      },
+    };
+    const r = await compile(db, client);
+    assert.equal(r.fallbacks, 1, 'only the omitted prohibition');
+    assert.equal(byGist(db, '结论').length, 1, 'no second item for the cited directive');
+    assert.equal(one(db, '宝贝').kind, 'boundary');
+  });
+
+  test('a failed compile leaves staged directives uncompiled; the next run covers them', async () => {
+    const { db, session } = freshStore();
+    stageTwo(db, session);
+    const failing: ModelClient = { complete: async () => { throw new Error('down'); } };
+    await assert.rejects(compile(db, failing));
+    assert.equal((db.prepare('SELECT count(*) n FROM staging WHERE compiled = 0').get() as { n: number }).n, 2);
+    assert.equal(getFlag(db, WATERMARK), undefined);
+    const r = await compile(db, forgetfulClient().client);
+    assert.equal(r.fallbacks, 2);
+    assert.equal((db.prepare('SELECT count(*) n FROM staging WHERE compiled = 0').get() as { n: number }).n, 0);
+  });
+
+  test('a long directive: gist cut at a clause boundary within 120 chars, full text in detail', async () => {
+    const { db, session } = freshStore();
+    const rec = appendRecord(db, { session_id: session, role: 'user', source: 'user', content: 'x' });
+    const long = `以后回答先给结论，${'然后再按重要程度列出理由和依据，'.repeat(8)}最后用一句话总结。`;
+    assert.ok([...long].length > 120);
+    addStaging(db, rec.record_id, long);
+    await compile(db, forgetfulClient().client);
+    const it = one(db, '先给结论');
+    assert.ok([...it.gist].length <= 120);
+    assert.ok(long.startsWith(it.gist));
+    assert.match(long.slice([...it.gist].length), /^[，。；！？、,.;!?：:]/, 'cut right before a clause mark');
+    assert.equal(it.detail, long);
+  });
+
+  test('clipAtClause and directiveKind', () => {
+    assert.equal(clipAtClause('短句'), '短句');
+    assert.equal(clipAtClause('a'.repeat(130)), `${'a'.repeat(119)}…`);
+    assert.equal(clipAtClause('Always reply briefly, ' + 'and keep it friendly '.repeat(6), 60), 'Always reply briefly');
+    for (const t of ['别再叫我宝贝了', '不要用表情包', '以后别叫我老板', "Don't call me sir.", 'Stop calling me buddy.', 'From now on, never use emojis.']) {
+      assert.equal(directiveKind(t), 'boundary', t);
+    }
+    for (const t of ['以后回答先给结论', '你以后叫我小林就行', '记住，我不吃香菜', 'Always reply in short paragraphs.', 'From now on, call me Mio.', 'I prefer bullet points over long prose.']) {
+      assert.equal(directiveKind(t), 'directive', t);
+    }
   });
 });
