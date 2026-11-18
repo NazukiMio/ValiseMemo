@@ -18,7 +18,7 @@ Order: M0-audit-2 (done) → M0-fix-4 → M1-1 (Dev) ∥ M1-2 (Sonnet subagent, 
 
 Decisions 2026-11-18: Pi hook approved (03 §3.5, 08 §8.4 updated); compile uses the host's model via Pi (no key in ValiseMemo); if quota runs out the user adds a custom provider.
 
-## Milestone B (set 2026-11-18): privacy that never gets in the way
+## Milestone B (set 2026-11-18): privacy that never gets in the way. ENDED 2026-11-18, run 4 reported to the user (findings: private recall 0/5, sweep over-reach, slow compile)
 
 User decisions: default preset `balanced` (store first, no prompts; health/money/intimacy/trauma as `private`), `sealed` later, `model_location` explicit. Order: M-fix-12 -> M-priv-1 -> M-priv-2 (CLI tier/approve/privacy) -> Test re-run in balanced and local modes -> weak-model run with a local model. Report to the user after the Test re-run; Audit only on the user's word.
 

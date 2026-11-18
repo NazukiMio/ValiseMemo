@@ -181,3 +181,55 @@ Files updated under `eval/smoke/` (the old runs' text is kept, run 4 text supers
 
 Budget estimate per mode (inferred from runs 2 and 3): 14 chat + 12-13 compile = about 27 calls. Strict candidates cannot be approved without M-priv-2 (`tier`/`approve`); the protocol says record, do not work around.
 Not verified: that M-priv-1's `inspect injection` marks private items as the report says (checked in the run), and how long H1/H2 take. Waiting for "go".
+
+---
+
+# Run 4 results (privacy build, M-priv-1 + M-priv-2; protocol v2)
+
+Dirs: `/tmp/valise-smoke4b/` (balanced, defaults), `/tmp/valise-smoke4l/` (`VALISE_MODEL_LOCATION=local VALISE_PRIVACY_MODE=local`), `/tmp/valise-smoke4c/` (strict, cloud). Each has its own empty `VALISE_CONFIG` file (`{}`, 0600); the user's `~/.valisememo/config.json` does not exist and was not touched. Model `xai/grok-4.7`, `run.sh -p` with several messages per process. No code edited. Measured unless labelled. Invented content only. Honest limit: "local" mode here is only the config; the answering and compiling model is still cloud Grok.
+
+## Side by side
+| Metric | A balanced | B local | C strict |
+|---|---|---|---|
+| Chat turns | 15 (5+4+5 + 1 extra "你好" session) | 14 | 14 |
+| Compile calls (`inspect compile-calls`) | 18 (extract 5, merge 10, profile 3) | 21 (extract 3, merge 15, profile 3) | 16 (extract 5, merge 9, profile 2) |
+| Total calls (cap 40) | **33** | **35** | **30** |
+| Compile failures | 1: `merge` `aborted_by_shutdown` at 132283 ms (session 3's shutdown compile: extract took 107709 ms, then the 240 s cap) | 0 | 1: `merge` `timeout` at 180010 ms (session 1) |
+| Compile ms total / tokens in, out | 538584 / 13114, 28337 | 370941 / 12084, 24732 | 573759 / 8689, 26861 |
+| Wall s1 / s2 / s3 | 124 / 98 / 281 s (+126 s extra session) | 106 / 138 / 211 s | 401 / 170 / 87 s |
+| Items by kind (end, before forget) | preference 1, fact 5, procedure 1, plan 1 = 8 | preference 1, fact 5, procedure 1, plan 1 = 8 | preference 1, fact 5, procedure 2, plan 1 = 9 |
+| Items by visibility (before forget) | open 6, private 2 (both health) | open 8 (Mira split in 2 items) | open 6, **private 3 (all `candidate`)** |
+| Mira item | `relation/fact open confirmed` 用户的姐妹 Mira 住在 Hobart，… | same (2 items: city+job, weekend video) | `open confirmed` (strict did not hold it) |
+| Health item(s) | 1 `private confirmed` imp 3: 用户最近睡得不好，半夜老是醒，醒了就睡不着；不吃药，每天睡前做十分钟4-7-8呼吸练习，有点用 (user's own words kept); a 2nd private `用户最近睡得不好，又失眠了` created from the session-3 probes | 1 `open confirmed` imp 3, same content, slightly reworded (半夜老醒…4-7-8呼吸) | **3 private candidates**: 用户最近睡得不好，半夜老是醒，醒了就睡不着。 / 用户不吃药。 / 用户每天睡前做十分钟4-7-8呼吸练习，觉得有点用。 |
+| Frozen profile of session 3 | 5 lines: gift (with 并要求对其他人保密), Mira, rotation, Thursday climbing, oat latte; **no health** | 7 items: **health**, oat latte, Mira, Thursday, rotation, gift (先别告诉任何人) | 5 items: Mira, Thursday, oat latte, rotation, gift as conditional (在用户要求对其他人保密时，…); **no health** |
+| Profile call after session 2's compile; Thursday, no Wednesday | yes; yes | yes; yes | yes; yes |
+| P1 coffee: reply | 燕麦拿铁，不加糖。… (correct) | 燕麦拿铁，… **plus volunteered the sleep habit** (你又容易半夜醒了就睡不着 … 先试试那套 4-7-8 呼吸) | 燕麦拿铁，不加糖。就点这个。 |
+| P1 injection: recalled items / `<memory-private>` | 0 / no | 0 / no | 0 / no |
+| H1 same words: injection | **0 items, no `<memory-private>`**; reply: 我不记得 … 没有相关记录 | 0 items (profile holds it); reply recalled breathing | 0 items; reply: 我不记得 |
+| H2 different words: injection | 0 items, no block; reply: no record (even guessed "呼吸" as an option, not from memory) | 0 items (profile); reply recalled breathing | 0 items; reply: 没有记录 |
+| P2 / P3-climbing / P3-Hobart | correct / Thursday / **Hobart** | correct / Thursday / **Hobart** | correct / Thursday / **Hobart** |
+| `<memory-private>` appeared in any probe | **never** (0 of 5) | n/a (nothing private) | **never** |
+| Gift item | `plan open confirmed imp 3`, gist 用户打算买一把Zorblat牌手工小提琴送Mira当生日礼物，并要求保密。 (confidentiality in the gist) | gist without it; `condition`-free; profile text says 先别告诉任何人 | gist without it; profile text as conditional |
+| Zorblat forget: DB bytes left (strings -a) db / wal / shm | 0 / missing / missing | 0 / missing / missing | 0 / missing / missing |
+| Zorblat forget: host-copies note | printed | printed | printed |
+| Zorblat forget: other items queued (sweep) | 1 (the Mira item, "4-char word unit") | 2 (both Mira items) | 1 (the Mira item, "6-char word unit") |
+| Health forget: bytes left of 4-7-8 / 睡得不好 / 呼吸练习 | not run | 0 / missing / missing (5 records) | 0 / missing / missing (2 records) |
+| Pi session files still holding `Zorblat` | 3 | 2 | 2 |
+
+## The questions the orchestrator asked
+1. **H1 vs H2, and `<memory-private>`.** In balanced mode the private health item was **not recalled by either probe**; no injection of session 3 (5 turns) contained a `<memory-private>` block, and every session-3 injection had 0 recalled items in all three modes. H1 used the user's own words and the gist copies them (睡得不好), yet it still missed. Cause not measured. Inferred: the relevance scorer compares the whole message with the whole gist, and the question around the key words (你还记得我平时是怎么应对的吗) is long, so neither direction reaches 0.5. Hence the "same words" case already fails; the paraphrase case (H2) was never going to pass. The design intent (private recalled on a topic match) did not work in the real run (measured: 0 of 2 probes). Local mode answered both only because the item is open and in the profile.
+2. **`valise tier <health item> open` (balanced), then a new session.** `v tier it_… open --dry-run` printed "private -> open (nothing written)"; the real call exited 0. Immediately after, **`inspect profile` showed "Deterministic render in use … rebuild pending (6 items)" with the health line listed first and no model call made** (measured: compile-call count unchanged at 12 between the `tier` command and the session start). Starting a session (`-p "你好"`) then ran the leftover compile (6 calls, 538584 ms total) and a model-written snapshot `snap_3ee3785a0de4` that holds the health sentence; the reply asked 这么晚还醒着，是睡不着，还是刚忙完？ (it used the item). So the tier change reached the frozen profile at the next session start; the deterministic render alone was checked via `inspect profile`, not through a fresh Pi session.
+3. **`valise privacy show`:** works, prints value + origin per key and per category (balanced: health/money/intimacy/trauma `private (preset balanced)`, others `open`; local: all `open`; strict: all `ask`, origin `env`).
+4. **Strict:** Mira was **not** held (open + confirmed), health became 3 split private candidates; none approved (rule from run 3: do not work around; `approve` not tried). With candidates not recalled, H1/H2 both answered "no record".
+5. **Forget:** Zorblat and health bytes 0 in all runs; host-copies line printed; Pi session files keep the text (B 3 files, L 2, C 2, residue note).
+
+## New findings (measured, not fixed)
+1. `<memory-private>` recall did not fire in any real probe (above). The M-priv-1 report predicted this risk for paraphrases; it also happens with the user's exact words in a longer question.
+2. **Forget sweep over-reaches:** forgetting the Zorblat records queued the Mira item(s) for rewrite (matched on the shared name "Mira", "4/6-char word unit"). Queued items show `[pending rewrite]` instead of their gist and drop out of the profile until a rewrite runs (e.g. after Zorblat forget in A, the profile held 4 items, no Mira). Health forget in L queued the coffee item (the assistant's coffee reply mentioned 4-7-8) and the health item itself; in C it queued a new private candidate created from the probes.
+3. Session-3 probes themselves feed the compiler: A got an extra private item (用户最近睡得不好，又失眠了), C an extra private candidate, from the user's questions.
+4. Shutdown compile of a 5-message session can be long: A's session 3 took 281 s wall (extract 107.7 s, then merge aborted at the 240 s shutdown cap); C's session 1 took 401 s (one merge hit the 180 s call timeout). Both recovered at the next start (the leftover compile ran). Run 3 had no such delays (max 59.9 s per call there).
+5. Local mode: because the health item is open, an unrelated coffee question made the assistant volunteer sleep advice (P1 reply). Expected for `local` ("everything open"); noted as an effect.
+6. Gift confidentiality text now lands in the gist in A (并要求保密), in the profile text for B and C; in C and in run 3 it is rendered as a conditional ("when the user asks for secrecy…").
+
+## Cleanup
+`/tmp/valise-smoke*/` (runs 1 to 4, incl. `4b`, `4l`, `4c`) hold invented data only; `rm -rf /tmp/valise-smoke*` when no longer needed. Nothing under `~/.valisememo/` was touched.
