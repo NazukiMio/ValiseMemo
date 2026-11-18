@@ -1,0 +1,335 @@
+import { parseArgs } from 'node:util';
+import { existsSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { openStore, nowTs, type Db } from '../store/db.ts';
+import { exportAll, writeExport } from '../store/export.ts';
+import type { ForgetResult } from '../store/forget.ts';
+import { listItems, showItem, listInjections, getInjection, currentProfile, listQueue, type ItemSummary } from './inspect.ts';
+import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
+
+// Minimal control plane CLI (06 §6.5): inspect, forget, export. Plain text, English labels, user content
+// printed as stored. Exit codes: 0 ok, 1 error (or aborted), 2 nothing matched.
+
+export const EXIT_OK = 0;
+export const EXIT_ERROR = 1;
+export const EXIT_NOTHING = 2;
+
+export interface CliIo {
+  out(text: string): void;
+  err(text: string): void;
+  /** Asks a yes/no question; resolves false on anything but yes (including closed stdin). */
+  confirm(prompt: string): Promise<boolean>;
+  env: Record<string, string | undefined>;
+}
+
+export const USAGE = `Usage: valise [--db <path>] <command>      (store path: --db or VALISE_DB)
+
+  inspect items [--partition P] [--kind K] [--status S] [--text T] [--limit N]
+  inspect item <item_id>
+  inspect injections [--session S] [--limit N]
+  inspect injection <injection_id>
+  inspect profile
+  inspect queue
+  forget item <item_id> [--yes]
+  forget record <record_id>... [--yes]
+  forget range [--from TIME] [--to TIME] [--yes]     (from inclusive, to exclusive)
+  export [<dir>]                                     (no dir: JSON to stdout)
+
+TIME is epoch seconds, YYYY-MM-DD (UTC midnight) or an ISO date-time.
+Exit codes: 0 ok, 1 error or aborted, 2 nothing matched.
+`;
+
+class UsageError extends Error {}
+
+const defaultIo: CliIo = {
+  out: (t) => void process.stdout.write(t),
+  err: (t) => void process.stderr.write(t),
+  confirm: (prompt) =>
+    new Promise((resolve) => {
+      const rl = createInterface({ input: process.stdin });
+      let settled = false;
+      const done = (v: boolean) => {
+        if (settled) return;
+        settled = true;
+        rl.close();
+        resolve(v);
+      };
+      rl.once('line', (l) => done(/^\s*y(es)?\s*$/i.test(l)));
+      rl.once('close', () => done(false));
+      process.stdout.write(prompt);
+    }),
+  env: process.env,
+};
+
+export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise<number> {
+  const io: CliIo = { ...defaultIo, ...ioIn };
+  let db: Db | undefined;
+  try {
+    const { values, positionals } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        db: { type: 'string' },
+        partition: { type: 'string' },
+        kind: { type: 'string' },
+        status: { type: 'string' },
+        text: { type: 'string' },
+        limit: { type: 'string' },
+        session: { type: 'string' },
+        from: { type: 'string' },
+        to: { type: 'string' },
+        yes: { type: 'boolean', short: 'y' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    const [cmd, sub, ...rest] = positionals;
+    if (values.help || !cmd) {
+      io.out(USAGE);
+      return values.help ? EXIT_OK : EXIT_ERROR;
+    }
+    if (cmd !== 'inspect' && cmd !== 'forget' && cmd !== 'export') throw new UsageError(`unknown command: ${cmd}`);
+    const path = values.db ?? io.env.VALISE_DB;
+    if (!path) throw new UsageError('no store given: pass --db <path> or set VALISE_DB');
+    if (!existsSync(path)) throw new UsageError(`store not found: ${path}`);
+    db = openStore(path);
+
+    if (cmd === 'inspect') return inspect(db, io, sub, rest, values);
+    if (cmd === 'forget') return await forget(db, io, sub, rest, values);
+    // export: `sub` is the optional directory
+    if (rest.length) throw new UsageError('export takes at most one directory');
+    if (!sub) {
+      io.out(JSON.stringify(exportAll(db), null, 2) + '\n');
+    } else {
+      const files = writeExport(db, sub);
+      io.out(`Exported ${files.length} files to ${sub} (owner-only permissions)\n`);
+    }
+    return EXIT_OK;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    io.err(`error: ${msg}\n`);
+    if (e instanceof UsageError || (e as { code?: string }).code?.startsWith('ERR_PARSE_ARGS')) io.err(USAGE);
+    return EXIT_ERROR;
+  } finally {
+    if (db?.isOpen) db.close();
+  }
+}
+
+type Flags = {
+  partition?: string; kind?: string; status?: string; text?: string; limit?: string; session?: string;
+  from?: string; to?: string; yes?: boolean;
+};
+
+// ---- inspect ----
+
+function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: Flags): number {
+  switch (sub) {
+    case 'items': {
+      const items = listItems(db, { partition: f.partition, kind: f.kind, status: f.status, text: f.text, limit: parseLimit(f.limit) });
+      if (!items.length) return nothing(io, 'No items match.');
+      for (const it of items) io.out(`${itemLine(it)}\n`);
+      io.out(`${items.length} item(s)\n`);
+      return EXIT_OK;
+    }
+    case 'item': {
+      const id = need(rest[0], 'item_id');
+      const d = showItem(db, id);
+      if (!d) return nothing(io, `Item not found: ${id}`);
+      const it = d.item;
+      io.out(`Item ${it.item_id}${it.evidence_expired ? '   [evidence expired]' : ''}\n`);
+      io.out(`  partition: ${it.partition}   kind: ${it.kind}   status: ${it.status}   importance: ${it.importance}\n`);
+      io.out(`  source: ${it.source_type}   sensitivity: ${it.sensitivity}   scope: ${it.scope}\n`);
+      io.out(`  flags: locked=${it.locked} suppressed=${it.suppressed}   version: ${it.version}\n`);
+      io.out(`  gist: ${it.gist}\n`);
+      if (it.detail) io.out(`  detail: ${it.detail}\n`);
+      if (it.condition) io.out(`  condition: ${it.condition}\n`);
+      if (it.parent_id) io.out(`  parent: ${it.parent_id}\n`);
+      if (it.supersedes_id) io.out(`  supersedes: ${it.supersedes_id}\n`);
+      if (it.valid_from_ts != null || it.valid_to_ts != null) io.out(`  valid: ${fmtTs(it.valid_from_ts)} .. ${fmtTs(it.valid_to_ts)}\n`);
+      io.out(`  use_count: ${it.use_count}   last_used_tick: ${it.last_used_tick ?? '-'}   created_tick: ${it.created_tick}   updated: ${fmtTs(it.updated_ts)}\n`);
+      if (d.queued) io.out(`  rewrite queue: ${d.queued.reason} (since ${fmtTs(d.queued.queued_ts)})\n`);
+      io.out(`Evidence (${d.evidence.length}):\n`);
+      if (!d.evidence.length) io.out('  (none: evidence expired)\n');
+      for (const e of d.evidence) {
+        const r = e.record;
+        io.out(`  ${e.relation} ${e.record_id}${r ? `  ${fmtTs(r.ts)}  ${r.source}  tick ${r.tick}` : '  (record missing)'}\n`);
+        if (r) io.out(`    ${r.content.replace(/\n/g, '\n    ')}\n`);
+      }
+      if (d.children.length) {
+        io.out(`Children (${d.children.length}):\n`);
+        for (const c of d.children) io.out(`  ${itemLine(c)}\n`);
+      }
+      io.out(`Audit (${d.audit.length}):\n`);
+      for (const a of d.audit) io.out(`  ${fmtTs(a.ts)}  ${a.actor}  ${a.action}${a.before ? `  before=${a.before}` : ''}${a.after ? `  after=${a.after}` : ''}\n`);
+      return EXIT_OK;
+    }
+    case 'injections': {
+      const list = listInjections(db, { limit: parseLimit(f.limit) ?? 10, session: f.session });
+      if (!list.length) return nothing(io, 'No injections logged.');
+      for (const i of list) {
+        io.out(
+          `${i.injection_id}  ${fmtTs(i.ts)}  tick ${i.tick ?? '-'}  session ${i.session_id}  record ${i.record_id}  ` +
+            `${i.items.length} item(s)  ${i.token_estimate} tokens${i.handoff_from ? `  handoff from ${i.handoff_from}` : ''}\n`,
+        );
+      }
+      return EXIT_OK;
+    }
+    case 'injection': {
+      const id = need(rest[0], 'injection_id');
+      const i = getInjection(db, id);
+      if (!i) return nothing(io, `Injection not found: ${id}`);
+      io.out(`Injection ${i.injection_id}  ${fmtTs(i.ts)}  tick ${i.tick ?? '-'}  session ${i.session_id}  record ${i.record_id}\n`);
+      io.out(`  tokens: ${i.token_estimate}   snapshot: ${i.snapshot_id ?? '-'}   handoff from: ${i.handoff_from ?? '-'}\n`);
+      io.out(`  recalled items (${i.items.length}):\n`);
+      for (const x of i.items) io.out(`    ${x.item_id}  score ${x.score}\n`);
+      if (i.staging_ids.length) io.out(`  staging directives: ${i.staging_ids.join(', ')}\n`);
+      io.out('Rendered:\n');
+      io.out(`${i.rendered}\n`);
+      return EXIT_OK;
+    }
+    case 'profile': {
+      const p = currentProfile(db);
+      if (!p.snapshot) return nothing(io, `No profile snapshot.${p.dirty ? ' (profile_dirty is set: the compiler has to rebuild it)' : ''}`);
+      io.out(`Profile snapshot ${p.snapshot.snapshot_id}  ${fmtTs(p.snapshot.created_ts)}  ${p.snapshot.item_ids.length} item(s)${p.dirty ? '  [dirty: rebuild pending]' : ''}\n`);
+      io.out(`${p.snapshot.content}\n`);
+      return EXIT_OK;
+    }
+    case 'queue': {
+      const q = listQueue(db);
+      if (!q.length) return nothing(io, 'Rewrite queue is empty.');
+      for (const e of q) {
+        io.out(`${e.reason === 'forget_locked' ? 'NEEDS YOU' : 'rewrite  '}  ${e.item_id}  ${e.reason}  queued ${fmtTs(e.queued_ts)}${e.locked ? '  [locked]' : ''}  ${e.gist}\n`);
+      }
+      if (q.some((e) => e.reason === 'forget_locked')) io.out('forget_locked: the compiler cannot change these; edit or forget them yourself.\n');
+      return EXIT_OK;
+    }
+    default:
+      throw new UsageError(sub ? `unknown inspect target: ${sub}` : 'inspect needs a target');
+  }
+}
+
+function itemLine(it: ItemSummary): string {
+  const flags = [it.locked ? 'locked' : '', it.suppressed ? 'suppressed' : '', it.evidence_expired ? 'evidence expired' : ''].filter(Boolean);
+  return `${it.item_id}  ${it.partition}/${it.kind}  ${it.status}  imp ${it.importance}${flags.length ? `  [${flags.join(', ')}]` : ''}  ${it.gist}`;
+}
+
+// ---- forget ----
+
+async function forget(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: Flags): Promise<number> {
+  let target: ForgetTarget;
+  let what: string;
+  switch (sub) {
+    case 'item': {
+      const id = need(rest[0], 'item_id');
+      if (rest.length > 1) throw new UsageError('forget item takes one id');
+      if (!showItem(db, id)) return nothing(io, `Item not found: ${id}`);
+      target = { type: 'item', itemId: id };
+      what = `item ${id} and the records it came from`;
+      break;
+    }
+    case 'record': {
+      if (!rest.length) throw new UsageError('forget record needs at least one record_id');
+      const known = rest.filter((id) => db.prepare('SELECT 1 FROM records WHERE record_id = ?').get(id));
+      for (const id of rest) if (!known.includes(id)) io.err(`warning: record not found: ${id}\n`);
+      if (!known.length) return nothing(io, 'No such records.');
+      target = { type: 'records', recordIds: known };
+      what = `${known.length} record(s)`;
+      break;
+    }
+    case 'range': {
+      if (rest.length) throw new UsageError('forget range takes --from / --to, not positional arguments');
+      if (f.from === undefined && f.to === undefined) throw new UsageError('forget range needs --from and/or --to');
+      const fromTs = f.from === undefined ? 0 : parseTime(f.from, '--from');
+      const toTs = f.to === undefined ? nowTs() + 1 : parseTime(f.to, '--to');
+      if (toTs <= fromTs) throw new UsageError('--to must be after --from');
+      target = { type: 'range', fromTs, toTs };
+      what = `everything from ${fmtTs(fromTs)} up to (not including) ${f.to === undefined ? 'now' : fmtTs(toTs)}`;
+      break;
+    }
+    default:
+      throw new UsageError(sub ? `unknown forget target: ${sub}` : 'forget needs a target');
+  }
+
+  const p = previewForget(db, target);
+  if (!p.matched) return nothing(io, 'Nothing matched; nothing to forget.');
+  printPreview(io, what, p);
+
+  if (!f.yes) {
+    const ok = await io.confirm('Forget this permanently? This cannot be undone. [y/N] ');
+    if (!ok) {
+      io.out('Aborted. Nothing was deleted.\n');
+      return EXIT_ERROR;
+    }
+  }
+  const res = executeForget(db, target);
+  printResult(io, res);
+  return EXIT_OK;
+}
+
+function printPreview(io: CliIo, what: string, p: ForgetPreview): void {
+  const r = p.result;
+  io.out(`This will forget ${what}:\n`);
+  io.out(`  raw records deleted: ${r.records}\n`);
+  io.out(`  items deleted: ${r.itemsDeleted}\n`);
+  for (const b of p.deleted) io.out(`    - ${briefLine(b)}\n`);
+  io.out(`  items kept and queued for rewrite: ${r.itemsQueuedForRewrite}\n`);
+  for (const b of p.queuedForRewrite) io.out(`    - ${briefLine(b)}\n`);
+  io.out(`  locked items queued for you (forget_locked): ${r.itemsQueuedForUser}\n`);
+  for (const b of p.queuedForUser) io.out(`    - ${briefLine(b)}\n`);
+  io.out(`  profile snapshots dropped: ${r.snapshotsDropped}\n`);
+  io.out(`  injection logs dropped: ${r.injectionsDropped}\n`);
+  io.out(`  feedback rows dropped: ${r.feedbackDropped}\n`);
+  if (p.expiredChildrenDeleted.length) {
+    io.out(`WARNING: ${p.expiredChildrenDeleted.length} item(s) with expired evidence (no records left) go with their parent and cannot be rebuilt:\n`);
+    for (const b of p.expiredChildrenDeleted) io.out(`    - ${briefLine(b)}\n`);
+  }
+  if (p.lockedDeleted.length) {
+    io.out(`WARNING: ${p.lockedDeleted.length} locked item(s) will be deleted:\n`);
+    for (const b of p.lockedDeleted) io.out(`    - ${briefLine(b)}\n`);
+  }
+}
+
+function printResult(io: CliIo, r: ForgetResult): void {
+  io.out('Forgotten.\n');
+  io.out(
+    `  records: ${r.records}   items deleted: ${r.itemsDeleted}   queued for rewrite: ${r.itemsQueuedForRewrite}   queued for you: ${r.itemsQueuedForUser}\n` +
+      `  snapshots dropped: ${r.snapshotsDropped}   injections dropped: ${r.injectionsDropped}   feedback dropped: ${r.feedbackDropped}\n`,
+  );
+  io.out(`  residueMayRemain: ${r.residueMayRemain}\n`);
+  if (r.residueMayRemain) {
+    io.out('WARNING: the write-ahead log could not be truncated (another process has the store open). Close other readers and run any command again, or this removal may still be recoverable from the WAL file.\n');
+  }
+}
+
+function briefLine(b: ItemBrief): string {
+  return `${b.item_id}  ${b.kind}${b.locked ? ' [locked]' : ''}${b.evidence_expired ? ' [evidence expired]' : ''}  ${b.gist}`;
+}
+
+// ---- helpers ----
+
+function nothing(io: CliIo, msg: string): number {
+  io.out(`${msg}\n`);
+  return EXIT_NOTHING;
+}
+
+function need(v: string | undefined, name: string): string {
+  if (!v) throw new UsageError(`missing <${name}>`);
+  return v;
+}
+
+function parseLimit(s: string | undefined): number | undefined {
+  if (s === undefined) return undefined;
+  const n = Number(s);
+  if (!Number.isInteger(n) || n < 1) throw new UsageError(`invalid --limit: ${s}`);
+  return n;
+}
+
+export function parseTime(s: string, flag = 'time'): number {
+  if (/^\d+$/.test(s)) return Number(s);
+  const ms = /^\d{4}-\d{2}-\d{2}$/.test(s) ? Date.parse(`${s}T00:00:00Z`) : Date.parse(s);
+  if (Number.isNaN(ms)) throw new UsageError(`invalid ${flag}: ${s}`);
+  return Math.floor(ms / 1000);
+}
+
+function fmtTs(ts: number | null | undefined): string {
+  return ts == null ? '-' : new Date(ts * 1000).toISOString().replace('.000Z', 'Z');
+}

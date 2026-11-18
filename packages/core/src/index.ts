@@ -9,3 +9,4 @@ export * from './store/export.ts';
 export * from './capture/redact.ts';
 export * from './hooks.ts';
 export * from './retrieve/index.ts';
+export * from './control/index.ts';

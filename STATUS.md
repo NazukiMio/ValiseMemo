@@ -32,7 +32,7 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M1-3 | Directives, host text, logical-session rollover | dev | Opus, medium | M1-1 | open | — |
 | M1-4 | Synthetic smoke scenarios (M1 exit) | dev | Sonnet, high | M1-1..3 | open | — |
 | M2-min-1 | Minimal compile (extract, merge, profile rewrite) | dev | Opus, medium | M1-3 | open | — |
-| M3-min-1 | Minimal inspect/forget CLI | subagent | Sonnet, high | M2-min-1 | open | — |
+| M3-min-1 | Minimal inspect/forget CLI | subagent | Sonnet, high | M2-min-1 | accepted 2026-11-18 (163 tests; feedback cleanup duplicated in CLI until M0-fix-4 lands) | handoff/reports/M3-min-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | not written | — |
 
 States: open → in progress → in review → accepted / rejected. Task sheets: `handoff/tasks/`. Dev reports: `handoff/reports/`. Audit findings: `reviews/`.
