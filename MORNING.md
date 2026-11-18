@@ -15,6 +15,7 @@ Updated by the orchestrator during the overnight run. Newest first.
 - M0-audit-2 done: all 19 old M0 items closed; new 1 high (env/JSON-quoted secrets not redacted) / 5 medium / 6 low. Docs updated, task M0-fix-4 queued for Development, commit `audit-2 accepted…` on `mvp-1`.
 
 - M1-2 accepted and committed (`b73b1ea`, 138 tests, measured by me). Tokenizer: character split beat trigram on a synthetic set (hit@1 24/24 vs 11/24; small set, optimistic). Integration with Development's hooks is pending.
+- M3-min-1 (inspect/forget/export CLI) accepted and committed (`bcea598`); run: `node --experimental-sqlite --no-warnings packages/core/src/control/valise.ts --db <path> <command>`. Its 18 tests and my re-run of its worktree (163/163) pass. In the main tree the suite currently shows 10 failures, all new M0-fix-4 tests that Development wrote first (N2, N3, N5, N6, feedback, residue); not a regression.
 - Baseline committed on branch `mvp-1` (`d7f5cb1`), not pushed.
 - Running: Audit (M0-audit-2), Development (M1-1, partial approval), Sonnet subagent (M1-2, own worktree).
 - Not verifiable tonight: chat with a real model (needs your provider key; Pi is not installed or configured on this machine).
