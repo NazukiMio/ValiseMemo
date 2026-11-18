@@ -608,7 +608,7 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
 
   // Similar existing items via M1-2 recall (generous budget: this is a lookup, not an injection).
   const similar = allEntries(
-    recall(db, { query: c.gist, trigger: 'other', now, config: { ...config, retrieval_budget_tokens: 100_000 } }),
+    recall(db, { query: lookupQuery(c.gist), trigger: 'other', now, config: { ...config, retrieval_budget_tokens: 100_000 } }),
   )
     // Ties come back in no fixed order; the request must not depend on that (replay, prompt caching).
     .sort((a, b) => b.score - a.score || (a.item.gist < b.item.gist ? -1 : a.item.gist > b.item.gist ? 1 : 0))
@@ -651,6 +651,16 @@ function evidenceLinked(db: Db, itemId: string, recordId: string): boolean {
 
 class AlreadyApplied extends Error {
   override name = 'AlreadyApplied';
+}
+
+/**
+ * The merge lookup's query (M-perf-2): the candidate's gist without the subject marker. Every gist names its
+ * subject (用户…, "The user …"), so on its own the marker matched every item and caused a merge call each time.
+ * Removed as a substring (用户) and as whole words (user, users, user's), which also drops the bigrams across its
+ * edges (户每, 户的). Recall for injection and the items' index text keep it.
+ */
+export function lookupQuery(gist: string): string {
+  return gist.replace(/用户/g, ' ').replace(/\buser(?:s|['’]s)?\b/gi, ' ');
 }
 
 /** A merge may not touch the assistant's identity or a locked item (05 §5.12, M-final F7). */

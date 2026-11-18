@@ -82,7 +82,8 @@ describe('N3: only a forget that touches what the run read aborts it', () => {
     const victims = ['一', '二', '三', '四', '五'].map((n) => user(db, other, `无关的第${n}条`));
     // Compiled without items: forgetting them later touches nothing this run reads or shows the model.
     await compile(db, { complete: async (req) => (req.task === 'extract' ? { candidates: [] } : { profile: 'x' }) });
-    for (const t of ['我住在里斯本', '我在做插画', '我养了一只狗', '我周末爬山', '我喜欢乌龙茶', '我在学葡萄牙语']) user(db, session, t);
+    // Every line mentions 咖啡, so each later candidate makes a merge call (M-perf-2: 用户 alone no longer does).
+    for (const t of ['我住在里斯本，楼下有咖啡馆', '我在做插画，边画边喝咖啡', '我养了一只狗，名字叫咖啡', '我周末爬山，带一壶咖啡', '我喜欢乌龙茶，不太喝咖啡', '我在学葡萄牙语，在咖啡馆上课']) user(db, session, t);
     let k = 0;
     const res = await compile(db, interleave(echo(), 'merge', () => forgetRecords(db, [victims[k++]!.record_id]), 5));
     assert.equal(res.noop, false);
@@ -227,7 +228,7 @@ describe('N10: a retry with a reworded gist does not duplicate; two facts from o
   }
 
   test("the audit's case: 用户：我喜欢蓝色 then 该用户：我喜欢蓝色", async () => {
-    const { db, afterAbort } = await abortedThenRetry(echo({ gistPrefix: '用户：' }), echo({ gistPrefix: '该用户：' }), ['我喜欢蓝色', '我养了一只狗']);
+    const { db, afterAbort } = await abortedThenRetry(echo({ gistPrefix: '用户：' }), echo({ gistPrefix: '该用户：' }), ['我喜欢蓝色', '我喜欢养狗']);
     assert.equal(afterAbort, 1);
     const gists = items(db).map((i) => i.gist);
     assert.equal(gists.filter((g) => g.includes('蓝色')).length, 1, JSON.stringify(gists));
@@ -240,7 +241,8 @@ describe('N10: a retry with a reworded gist does not duplicate; two facts from o
         if (req.task === 'extract') {
           return {
             candidates: [
-              { partition: 'user', kind: 'fact', gist: '用户叫阿澄', importance: 3, evidence: ['r1'], source: 'user_stated' },
+              // Both share 马德里, so the second makes the merge call the abort happens in (M-perf-2).
+              { partition: 'user', kind: 'fact', gist: '用户叫阿澄，住在马德里', importance: 3, evidence: ['r1'], source: 'user_stated' },
               { partition: 'user', kind: 'fact', gist: '用户在马德里做UI设计', importance: 3, evidence: ['r1'], source: 'user_stated' },
             ],
           };
@@ -251,7 +253,7 @@ describe('N10: a retry with a reworded gist does not duplicate; two facts from o
     };
     const { db, afterAbort } = await abortedThenRetry(two, two, ['我叫阿澄，在马德里做UI设计。']);
     assert.equal(afterAbort, 1);
-    assert.deepEqual(items(db).map((i) => i.gist).sort(), ['用户叫阿澄', '用户在马德里做UI设计'].sort());
+    assert.deepEqual(items(db).map((i) => i.gist).sort(), ['用户叫阿澄，住在马德里', '用户在马德里做UI设计'].sort());
   });
 });
 

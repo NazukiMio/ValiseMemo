@@ -187,7 +187,9 @@ describe('F10: a retry after an aborted run does not duplicate items', () => {
       const cands = [];
       for (const l of lines) {
         if (l[2]!.includes('里斯本')) cands.push(cand({ gist: '用户住在里斯本', evidence: [l[1]], importance: 3 }));
-        if (l[2]!.includes('插画')) cands.push(cand({ gist: '用户在做插画', evidence: [l[1]], importance: 3 }));
+        // Shares a real term (里斯本) with the first item, so the second candidate makes a merge call to pause in
+        // (M-perf-2: 用户 alone no longer does).
+        if (l[2]!.includes('插画')) cands.push(cand({ gist: '用户在里斯本做插画', evidence: [l[1]], importance: 3 }));
       }
       return { candidates: cands };
     };
