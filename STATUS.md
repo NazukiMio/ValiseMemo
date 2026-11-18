@@ -14,7 +14,7 @@ Order: M0-audit-2 (done) → M0-fix-4 → M1-1 (Dev) ∥ M1-2 (Sonnet subagent, 
 
 ## Milestone A (set 2026-11-18, user: report at each milestone end, no free-running Dev/Audit loop)
 
-**A = Pi end to end with the real model.** Tasks: M-fix-10 (forget-time sweep) then M-pi-1 (adapter wiring, compile through Pi's model, smoke run with the user's Grok login, quota stop at 15 calls). Audit M-final-5 is NOT dispatched inside A. At the end of A I stop and give the user a metrics report; Audit and the next milestone wait for the user's word.
+**A = Pi end to end with the real model. ENDED 2026-11-18: report given to the user; next steps wait for the user's decisions.** Tasks: M-fix-10 (forget-time sweep) then M-pi-1 (adapter wiring, compile through Pi's model, smoke run with the user's Grok login, quota stop at 15 calls). Audit M-final-5 is NOT dispatched inside A. At the end of A I stop and give the user a metrics report; Audit and the next milestone wait for the user's word.
 
 Decisions 2026-11-18: Pi hook approved (03 §3.5, 08 §8.4 updated); compile uses the host's model via Pi (no key in ValiseMemo); if quota runs out the user adds a custom provider.
 
@@ -42,7 +42,7 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M-fix-10 | Forget-time sweep for short verbatim copies | dev | Opus, medium | M-fix-9 | accepted 2026-11-18 (454 tests; cost: chatty forget may tombstone many items, see report) | handoff/reports/M-fix-10.md |
 | M-pi-1 | Pi adapter end to end + real-model smoke | dev | Opus, medium | M-fix-10 | accepted 2026-11-18 (466 tests, e2e PASS in real Pi with stub model; no real-model call yet) | handoff/reports/M-pi-1.md |
 | M-pi-2 | Compile diagnosable and patient (reason codes, call log, timeouts, retry cap) | dev | Opus, medium | M-pi-1 | accepted 2026-11-18 (476 tests) | handoff/reports/M-pi-2.md |
-| T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 done (protocol); Part 2 interim 2026-11-18: sessions 1-2 run with real Grok, stopped before session 3 (budget); shutdown compile failed, see report | handoff/reports/T-smoke-1.md |
+| T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 done (protocol); Part 2 run 2 done 2026-11-18: 23 calls, 0 compile failures, forget 0 bytes in DB; memory findings 1-8 in report (stale profile, candidate items, Pi session files keep forgotten text) | handoff/reports/T-smoke-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |
 
 States: open → in progress → in review → accepted / rejected. Task sheets: `handoff/tasks/`. Dev reports: `handoff/reports/`. Audit findings: `reviews/`.

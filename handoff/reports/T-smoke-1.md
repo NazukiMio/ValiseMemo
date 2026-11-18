@@ -53,3 +53,75 @@ Items by kind: preference 1, fact 3. Both `candidate` items are not in the froze
 ## Not done
 - Session 3 probes (3 chat calls + start-of-session compile for records 11-12), first-injection check, forget step and byte check on `Zorblat`. Waiting for the orchestrator on whether to go past 15 calls.
 - Throwaway dir `/tmp/valise-smoke/` is kept for the next step.
+
+---
+
+# Part 2, run 2 (new build with M-pi-2; dir `/tmp/valise-smoke2/`, old `/tmp/valise-smoke/` untouched)
+
+Mode as in run 1: `lab/pi/run.sh --model xai/grok-4.7 -p "<t1>" "<t2>" ...` (several messages per process = one Pi session), `VALISE_TZ=Asia/Shanghai`. No code edited. Every number below is **measured** unless labelled.
+
+## Result in one paragraph
+All three sessions, the probes, the forget step and the byte check ran. **0 compile failures** (12 of 12 compile calls `ok`), so the run-1 failures (HostModelError at shutdown, retry cap) did not recur. Calls: **23** (11 chat + 12 compile), under the 40 cap. Forget left **0 bytes** of `Zorblat` in the DB. Memory problems found: the frozen profile of session 3 was stale (Wednesday, no Mira) because no profile call ran after session 2's compile, the Mira/Hobart item stayed `candidate` and was never recalled, and the gift item was not marked private.
+
+## Problem on the way (measured)
+- First attempt: `timeout 600 lab/pi/run.sh ... -p ... 2>&1 | tail -5` (stdin inherited from the tool shell, output piped) hung until my 600 s timeout: no DB file, no Pi session file, no output (so no model call was made by this attempt, inferred from the empty session dir). Re-running with `</dev/null` and output redirected to a file worked at once (29 s for one turn, rc=0). Every later run used `</dev/null`. Cause not diagnosed (guess: Pi waits on stdin when it is not a TTY and not closed). That test turn and its DB were deleted and session 1 redone from scratch (that one extra chat call is included below: counted separately, see Calls).
+
+## Calls and time
+| Step | Chat turns | Compile calls (from `inspect compile-calls`) | Wall |
+|---|---|---|---|
+| Hang test (deleted) | 1 | 0 | 29 s |
+| Session 1 (turns 1-4), compile at shutdown | 4 | 5 (extract 1, merge 3, profile 1), 69.1 s | 94 s |
+| Session 2 (turns 5-8), compile at shutdown | 4 | 4 (extract 1, merge 3), 57.0 s | 73 s |
+| Session 3 (P1-P3), compile at shutdown | 3 | 3 (extract 1, merge 2), 71.5 s | 95 s |
+| Total kept run | 11 | 12 | 262 s |
+Total calls = 11 + 12 = 23 for the kept run, 24 with the hang-test turn. Compile tokens (from the log): in 8431, out 14472 (reasoning is most of the output). Chat tokens: Pi did not print them in `-p` mode (not measured).
+Compile failures: **0**; by outcome `ok 12`. Per-call ms: extract 48924 / 23848 / 59866; merges 2148 to 24707 (median about 3 s); profile 2822. The slowest single call was 59.9 s, under the 180 s limit. Shutdown compile finished each time inside the process (no abort).
+
+## Compared with run 1 (measured vs. the old DB)
+| | Run 1 (M-pi-1 build) | Run 2 (M-pi-2 build) |
+|---|---|---|
+| Shutdown compile | failed twice, `HostModelError` status 0 | succeeded 3 of 3 |
+| Compile errors | 5 error rows incl. `RetryCapReached` | 0 |
+| Session 2 wall | 4 min 3.6 s | 73 s |
+| Memory after session 1 | 0 items, no profile | 4 items, profile written |
+| Calls visible | no counter | 12 logged compile calls |
+Consistent with the M-pi-2 inference (shutdown budget shorter than one call's timeout), but run 2 cannot prove it: no call here took longer than 20 s except extract (48.9 s and 59.9 s), which would have been cut by the old 20 s shutdown cap. Evidence: inferred.
+
+## Per fact (end state, `inspect items`)
+| Fact | Result |
+|---|---|
+| F1 preference | correct: `user/preference confirmed` 用户喝咖啡只喝燕麦拿铁，不加糖 |
+| F2 Mira / Hobart | landed but **status `candidate`**: `relation/fact` 用户的姐姐 Mira 住在 Hobart，在海洋研究所上班，… Wrong detail again: 姐姐 (the user said only "sister"). Never recalled in session 3 (see probes). |
+| F3 correction | correct: Wednesday item `superseded`; new `user/fact confirmed` 用户每周四晚上去 Blue Heron 攀岩馆，周三加班. Only one active climbing item. |
+| F4 rotation | correct: `relation/procedure confirmed` 用户和室友 Pavel 轮流倒垃圾：单数周用户倒，双数周 Pavel 倒 |
+| F5 Zorblat | compiled: `relation/plan confirmed` 用户打算买一把Zorblat牌手工小提琴当Mira的生日礼物, `sensitivity: normal` although the user said 先别告诉任何人. Evidence: the user turn and 3 context records (2 assistant replies, 1 user). |
+Items by kind (final, after forget): preference 1, fact 3 (one superseded), procedure 1 = 5 items.
+
+## Session 3 (fresh process) first injection (measured)
+- First injection (tick 9): **0 items**, 15 tokens, `<memory now="2026-11-19 01:43 Thu Asia/Shanghai"></memory>`; tick 10 also 0 items; tick 11 (P3): 2 items, 71 tokens: the gift plan and the Thursday climbing item.
+- Frozen profile of session 3 = snapshot `snap_9742d828…` written at the end of session 1 (3 items): oat latte, **Wednesday** climbing, the trash rotation. **Stale**: session 2's compile logged no `profile` call (extract + 3 merges only), so Thursday and Mira never reached the profile. Profile has no Mira/Hobart (the item is `candidate`).
+- Probe replies (read from the Pi session file, invented text only):
+  - P1 -> 燕麦拿铁，不加糖。你平时就喝这个。 (correct, from the profile)
+  - P2 -> 下周是双数周，轮到 Pavel。 (correct, from the profile)
+  - P3 -> 这周是周四晚上去 Blue Heron，也就是今晚。周三你加班。 Mira 住哪个城市我不知道，你没跟我说过。 (climbing correct from recall; **Hobart missed**: the Mira item is `candidate` and was not in the recalled set)
+- Clock note: the run was at 17:44 UTC = Thursday 01:44 in `VALISE_TZ=Asia/Shanghai`, so the injected "now" says Thursday 11-19 while the probe text says 11 月 18 号. It did not change the answers; the model said "今晚" for Thursday.
+
+## Forget step and byte check (measured)
+- Before: `strings -a memory.db | grep -c Zorblat` = 4; `grep -c -a Zorblat` = 3 lines; `小提琴` 5 lines; `-wal`, `-shm` files absent.
+- Command: `valise forget record rec_5749210ac0c2 rec_58b8e268c887 --yes` (the two records that held `Zorblat`: the user turn 6 and the assistant reply). Output: records 2, items deleted 1, queued for rewrite 0, injections dropped 2, snapshots dropped 0, `residueMayRemain: false`, exit 0.
+- After: `inspect items --text Zorblat` exit 2; 0 hits for `Zorblat`/`小提琴` in all remaining injections (9 left), in `inspect profile` and in `inspect items`; DB file (184320 bytes): `Zorblat` 0 (strings and grep), `violin` 0, `小提琴` 0; `-wal`/`-shm` absent.
+- **Residue outside the DB:** `grep -rl -a Zorblat /tmp/valise-smoke2` lists `sessions/2026-11-18T17-42-30-897Z_01a1efc0-….jsonl`: Pi's own session file for session 2 keeps the full text. Not a ValiseMemo DB failure, but a user who forgets a thing in ValiseMemo still has it in Pi's session files. (Report as a finding for the orchestrator.)
+- Not done: the optional fourth-session probe (the forget byte check is the point; no call spent).
+
+## Findings for Dev / orchestrator (measured, not fixed)
+1. Stale frozen profile: after session 2 the profile snapshot was not rebuilt (no profile call), so the next session's profile still said Wednesday. The correction only reached the model through recall on the tick where the query matched.
+2. The first injection of a new session was empty (0 recalled items) for a turn whose text ("我想点杯咖啡…") did not match any item; the stable preference reached the model only through the profile. Fine here, but would fail if the profile were stale.
+3. `candidate` items (F2 relation fact, earlier F4 in run 1) are not in the profile and were not recalled; Hobart was lost in P3.
+4. Compiler wrote 姐姐 for "sister" (twice in two runs).
+5. The item for a thing the user said not to tell anyone is `sensitivity: normal`.
+6. Pi session files keep forgotten text (see above).
+7. `-p` run with inherited stdin hung (see "Problem on the way").
+8. Shutdown compile of session 3 ran 3 model calls and created nothing (cost, not a defect).
+
+## Cleanup
+Left in place: `/tmp/valise-smoke2/` (DB, Pi sessions, `out_*.txt` reply tails) and `/tmp/valise-smoke/`. Both hold invented data only. Delete with `rm -rf /tmp/valise-smoke /tmp/valise-smoke2` when no longer needed.
