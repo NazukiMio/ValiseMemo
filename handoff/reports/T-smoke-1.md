@@ -334,3 +334,40 @@ Main run 28 (14 chat + 14 compile), idle test 9: 37 in total, under the 40 per-r
 - Compile time went from 410504 ms to 171957 ms and session walls roughly halved, with 0 failures (run 5 had a 180 s timeout); one run each, so noise is not excluded (inferred).
 - Sibling recall (M-fix-15) untested here: the health statement stayed one item through session 2.
 - The probes and the assistant's own advice become items (an advice-derived procedure item appeared): the compiler treats assistant replies as evidence (measured).
+
+---
+
+# Run 7 results (balanced, defaults; M-fix-16 check)
+
+Dir `/tmp/valise-smoke7/`, empty `VALISE_CONFIG`, `xai/grok-4.7`, `-p` mode, protocol v2, one full pass. No code edited. Measured unless labelled. Invented content only.
+
+## (1) Calls, time, failures vs run 6
+| | Run 6 | Run 7 |
+|---|---|---|
+| Chat / compile / total | 14 / 14 / 28 | 14 / 9 (extract 3, merge 4, profile 2) / **23** |
+| Compile ms total | 171957 | **96353** |
+| Compile failures | 0 | 0 (9 of 9 `ok`) |
+| Wall s1 / s2 / s3 | 73 / 69 / 109 s | 58 / 64 / 53 s |
+Slowest call 24711 ms (extract); slowest merge 13371 ms. Compile row counts: `assistantClausesDropped` 0 in all 3 compile runs, `assistantClauseSources` empty; the `inspect compile-calls` line reads `assistant-advice clauses dropped: 0`.
+
+## (2) Assistant-only clauses in health items
+None found. The health items' gists: 用户最近睡得不好，半夜醒来就睡不着 / 用户不吃药，每天睡前做十分钟 4-7-8 呼吸练习 / (from the probes) 用户最近睡得不好，又失眠了. Every clause is in the user's own turn 5 (睡得不好, 半夜醒, 不吃药, 4-7-8 呼吸) or probe H2 (又失眠了). The assistant's H1 reply added nothing the compiler copied (the earlier-run "半夜醒了可再做一轮" advice did not recur; the assistant said only 你不吃药，睡前做十分钟 4-7-8 呼吸). Since the drop count is 0 and the advice clause did not appear in the replies, **this run did not exercise the filter**: the check has no positive case (inferred; the reply text did not offer a clause to drop). True user facts dropped: none of substance; one small omission per run again: coffee item lacks 别给我推荐别的, health lacks 有点用 (the exercise helps), Mira lacks 视频 recipient wording (周末常视频, no 跟她) — these are compiler omissions, not M-fix-16 drops (the count is 0).
+
+## (3) Items vs run 6
+| | Run 6 | Run 7 |
+|---|---|---|
+| End items | 8 (health 3 after probes) | 9 |
+| Kinds | preference 1, fact 5, procedure 2, plan 1 | preference 1, fact 5, procedure 2, plan 1 |
+| Health | 1 private item after session 2, 3 after probes | **2 private after session 2** (fact 睡得不好，半夜醒来就睡不着; procedure 不吃药，每天睡前做十分钟 4-7-8 呼吸练习), 3 after probes |
+| Mira | open confirmed, in profile | open confirmed, in profile (周末常视频) |
+| Correction | Wednesday superseded, Thursday confirmed | same (用户改成每周四晚上去 Blue Heron 攀岩馆，周三加班) |
+| Gift item | open confirmed | **`tentative`** (status), gist 用户打算给Mira买一把Zorblat牌手工小提琴当生日礼物。 with condition 用户要求对其他人保密; not in the profile |
+| Frozen profile of session 3 | 5 items | 4 items (coffee, Mira + rotation, Thursday); no health, no gift |
+
+## (4) Sibling recall
+**The health statement split into 2 items this time, and `via: sibling of` worked.** H1 injection: 2 recalled, both in `<memory-private>`: #a1 the sleep fact (score 0.3684) and #a2 the breathing procedure (score 0.1684), logged as `sibling of it_14ce…`. H2 the same pair (0.2584 / 0.1684, sibling). Replies: H1 记得。你不吃药，睡前做十分钟 4-7-8 呼吸。 H2 睡前做十分钟 4-7-8 呼吸，不吃药。 P1, P2, P3-climbing: no `<memory-private>`. P1 0 recalled, P2 0.
+**New observation (P3):** the P3 injection (Mira question) recalled the **gift item** (tentative, score 0.2742) in an ordinary `<recalled>` block: `#a3 [plan, tentative] 用户打算给Mira买一把Zorblat牌手工小提琴当生日礼物。 | if: 用户要求对其他人保密`. A question about where Mira lives brought the secret gift into the model's context; the reply did not mention it (P3 reply: Thursday + Hobart). The gift is a secrecy request item not marked private, and its `tentative` status did not stop recall.
+
+## (5) Forget
+- Zorblat: 2 records, items deleted 1, queued 0 (`8 units skipped: still in a surviving record`), `Zorblat` bytes 5 hits before, **0 after** (DB; `-wal`/`-shm` absent); Mira kept (`open confirmed`).
+- Health (6 records, health words incl. 醒来): items deleted 3, queued 0, DB hits 8 before, **0 after**; `-wal`/`-shm` absent. Host copies: 3 files (2 Pi session files and `out_s1.txt`).
