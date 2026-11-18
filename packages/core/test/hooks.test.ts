@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  sessionStart, preTurn, postTurn, renderProfile, sessionInjections, currentTick, saveSnapshot, createItem, recall,
+  sessionStart, preTurn, postTurn, renderProfile, sessionInjections, currentTick, saveSnapshot, createItem,
   STATIC_INSTRUCTIONS, estimateTokens, type Db,
 } from '../src/index.ts';
 import { freshStore } from './helpers.ts';
@@ -16,7 +16,7 @@ const NOW = Math.floor(Date.parse('2026-11-17T20:30:00Z') / 1000);
 test('M1-1 block shape: time only; M1-2 renderer leaves the empty <recalled> out', () => {
   const { db } = freshStore();
   const s = sessionStart(db);
-  const r = preTurn(db, { session_id: s.session_id, text: 'hi', now: NOW, timeZone: 'Europe/Madrid' });
+  const r = preTurn(db, { session_id: s.session_id, text: 'hi', now: NOW, config: { timezone: 'Europe/Madrid' } });
   assert.equal(r.rendered, '<memory now="2026-11-17 21:30 Tue Europe/Madrid">\n</memory>');
 });
 
@@ -43,7 +43,7 @@ test('preTurn: one user record (redacted), tick +1, one injection row with the r
   const { db } = freshStore();
   const s = sessionStart(db);
   const before = currentTick(db);
-  const r = preTurn(db, { session_id: s.session_id, text: '我的新密码是 Tr0ub4dor&3，帮我记一下', now: NOW, timeZone: 'Europe/Madrid' });
+  const r = preTurn(db, { session_id: s.session_id, text: '我的新密码是 Tr0ub4dor&3，帮我记一下', now: NOW, config: { timezone: 'Europe/Madrid' } });
   assert.equal(currentTick(db), before + 1);
   assert.equal(r.record.tick, before + 1);
   assert.equal(r.record.source, 'user');
@@ -57,19 +57,44 @@ test('preTurn: one user record (redacted), tick +1, one injection row with the r
   assert.equal(row.token_estimate, estimateTokens(r.rendered));
 });
 
-test('preTurn renders a recall result through M1-2 and logs its items', () => {
+test('preTurn recalls with the user text, renders through M1-2, logs items and counts topic use', () => {
   const { db } = freshStore();
-  const s = sessionStart(db);
-  const u = preTurn(db, { session_id: s.session_id, text: '我周末喜欢去爬山', now: NOW });
+  const s0 = sessionStart(db);
+  const u = preTurn(db, { session_id: s0.session_id, text: '我周末喜欢去爬山', now: NOW });
   const it = createItem(db, { partition: 'user', kind: 'preference', gist: '周末喜欢爬山', source_type: 'user_stated', evidence: [u.record.record_id] });
-  const rec = recall(db, { query: '周末去哪爬山', trigger: 'user_message', now: NOW, config: { timezone: 'Europe/Madrid' } });
-  const r = preTurn(db, { session_id: s.session_id, text: '周末去哪爬山', now: NOW, timeZone: 'Europe/Madrid', handles: s.handles, recalled: rec });
+  const s = sessionStart(db);
+  const r = preTurn(db, { session_id: s.session_id, text: '周末去哪爬山', now: NOW, config: { timezone: 'Europe/Madrid' }, handles: s.handles });
   assert.match(r.rendered, /<recalled>\n- #a1 \[preference\] 周末喜欢爬山\n<\/recalled>/);
   const row = db.prepare('SELECT item_ids FROM injections WHERE injection_id = ?').get(r.injection_id) as { item_ids: string };
   const logged = JSON.parse(row.item_ids) as { item_id: string; score: number }[];
   assert.deepEqual(logged.map((x) => x.item_id), [it.item_id]);
   assert.ok(logged[0]!.score > 0);
   assert.equal(s.handles.resolve('#a1'), it.item_id);
+  const used = db.prepare('SELECT use_count, last_used_tick FROM items WHERE item_id = ?').get(it.item_id) as { use_count: number; last_used_tick: number };
+  assert.equal(used.use_count, 1, 'topic raised by the user counts as used (05 §5.3 step 5)');
+  assert.equal(used.last_used_tick, r.record.tick);
+});
+
+test('preTurn leaves profile items out of recall', () => {
+  const { db } = freshStore();
+  const s0 = sessionStart(db);
+  const u = preTurn(db, { session_id: s0.session_id, text: '我周末喜欢去爬山', now: NOW });
+  const it = createItem(db, { partition: 'user', kind: 'preference', gist: '周末喜欢爬山', source_type: 'user_stated', evidence: [u.record.record_id] });
+  saveSnapshot(db, '用户周末喜欢爬山。', [it.item_id], 10);
+  const s = sessionStart(db);
+  assert.deepEqual(s.profileItemIds, [it.item_id]);
+  const r = preTurn(db, { session_id: s.session_id, text: '周末去哪爬山', now: NOW, profileItemIds: s.profileItemIds });
+  assert.doesNotMatch(r.rendered, /<recalled>/);
+});
+
+test('preTurn never searches with a secret: recall runs on the redacted text', () => {
+  const { db } = freshStore();
+  const s = sessionStart(db);
+  const u = preTurn(db, { session_id: s.session_id, text: 'remember Tr0ub4dor', now: NOW });
+  createItem(db, { partition: 'user', kind: 'fact', gist: 'mentions Tr0ub4dor', source_type: 'user_stated', evidence: [u.record.record_id] });
+  const r = preTurn(db, { session_id: s.session_id, text: 'my password is Tr0ub4dor&3', now: NOW });
+  assert.match(r.record.content, /\[REDACTED:secret-phrase\]/);
+  assert.doesNotMatch(r.rendered, /<recalled>/);
 });
 
 test('postTurn records assistant and tool events, redacted, without moving the tick', () => {

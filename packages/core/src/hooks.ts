@@ -1,21 +1,25 @@
 // Host-agnostic turn hooks (03 §3.4): session_start, pre_turn, post_turn.
 // Adapters (adapters/pi, later others) call these; they never write SQL themselves.
-// Rendering is M1-2's (retrieve/render.ts). M1-1 scope: pre_turn records the message, renders the block
-// with whatever recall result the caller passes (none yet), and logs the injection. Profile snapshots come
-// from compile (M2); handoff and directives from M1-3 / M2.
+// Retrieval and rendering are M1-2's (retrieve/). pre_turn records the message, recalls with the user's text,
+// counts topic use (05 §5.3 step 5), renders the block and logs the injection. Profile snapshots come from
+// compile (M2); handoff and directives from M1-3 / M2.
 
 import { type Db, tx, nowTs } from './store/db.ts';
 import { appendRecord, openSession, type RecordRow } from './store/records.ts';
 import { latestSnapshot, logInjection } from './store/injections.ts';
 import { HandleMap, renderMemoryBlock } from './retrieve/render.ts';
-import { DEFAULT_CONFIG } from './retrieve/config.ts';
-import { allEntries, type RecallResult } from './retrieve/types.ts';
+import { resolveConfig, type RetrieveConfig } from './retrieve/config.ts';
+import { recall } from './retrieve/recall.ts';
+import { countUserTopicUse } from './retrieve/use.ts';
+import { allEntries } from './retrieve/types.ts';
 
 export interface SessionStartResult {
   session_id: string;
   /** Frozen for the whole session (05 §5.2 slot 2). Empty string until compile writes a snapshot. */
   profile: string;
   snapshot_id: string | null;
+  /** Items the profile was built from; recall leaves them out (they are already in the prompt). */
+  profileItemIds: string[];
   /** Handoff card from the previous logical session; always null until M2. */
   handoff: string | null;
   /** Short handles (#a3) for this logical session. */
@@ -25,7 +29,14 @@ export interface SessionStartResult {
 export function sessionStart(db: Db, opts: { hostSessionId?: string } = {}): SessionStartResult {
   const session_id = openSession(db, opts.hostSessionId);
   const snap = latestSnapshot(db);
-  return { session_id, profile: snap?.content ?? '', snapshot_id: snap?.snapshot_id ?? null, handoff: null, handles: new HandleMap() };
+  return {
+    session_id,
+    profile: snap?.content ?? '',
+    snapshot_id: snap?.snapshot_id ?? null,
+    profileItemIds: snap?.item_ids ?? [],
+    handoff: null,
+    handles: new HandleMap(),
+  };
 }
 
 /** Body of the frozen system-prompt section. Hosts that wrap sections themselves use the body only. */
@@ -38,13 +49,13 @@ export interface PreTurnInput {
   text: string;
   /** Unix seconds; defaults to now. */
   now?: number;
-  /** IANA zone for <memory now="…">; defaults to the process zone. */
-  timeZone?: string;
+  /** Retrieval parameters (timezone, budget, weights); defaults from parameters.md. */
+  config?: Partial<RetrieveConfig>;
   /** Snapshot the session's profile came from, for the injection log. */
   snapshot_id?: string | null;
+  /** Items already in the frozen profile; excluded from recall. */
+  profileItemIds?: string[];
   handles?: HandleMap;
-  /** Recall result from retrieve/recall (M1-2); none in M1-1. */
-  recalled?: RecallResult | null;
 }
 
 export interface PreTurnResult {
@@ -57,13 +68,20 @@ export interface PreTurnResult {
 export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
   return tx(db, () => {
     const record = appendRecord(db, { session_id: input.session_id, role: 'user', source: 'user', content: input.text });
-    const block = renderMemoryBlock({
-      now: input.now ?? nowTs(),
-      config: { timezone: input.timeZone ?? DEFAULT_CONFIG.timezone },
-      handles: input.handles ?? new HandleMap(),
-      recalled: input.recalled ?? null,
+    const now = input.now ?? nowTs();
+    const config = resolveConfig(input.config);
+    // Recall on the stored (redacted) text, so a secret in the message is never a search term.
+    const recalled = recall(db, {
+      query: record.content,
+      trigger: 'user_message',
+      now,
+      tick: record.tick,
+      config,
+      exclude: input.profileItemIds ?? [],
     });
-    const scores = new Map(input.recalled ? allEntries(input.recalled).map((e) => [e.item.item_id, e.score]) : []);
+    countUserTopicUse(db, recalled, config);
+    const block = renderMemoryBlock({ now, config, handles: input.handles ?? new HandleMap(), recalled });
+    const scores = new Map(allEntries(recalled).map((e) => [e.item.item_id, e.score]));
     const injection_id = logInjection(db, {
       session_id: input.session_id,
       record_id: record.record_id,

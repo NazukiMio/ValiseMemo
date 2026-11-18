@@ -115,12 +115,15 @@ export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compi
       if (!r) throw new Error(`evidence record not found: ${id}`);
       return r;
     });
-    if (input.source_type === 'user_stated' && actor !== 'user' && !evidence.some((r) => r.source === 'user')) {
-      throw new Error('user_stated items need evidence from a source=user record');
+    if (input.source_type === 'user_stated' && actor !== 'user' && evidence[0]?.source !== 'user') {
+      throw new Error('user_stated items need their origin evidence (the first record) to be a source=user record');
     }
     const status = input.status ?? initialStatus(input.source_type);
-    if (status === 'confirmed' && actor !== 'user' && evidence.length > 0 && evidence.every((r) => r.trust === 'low')) {
-      throw new Error('an item whose evidence is all trust=low cannot be confirmed');
+    if (status === 'confirmed' && actor !== 'user' && evidence.length > 0 && !evidence.some((r) => countsForConfirm(db, r))) {
+      throw new Error('an item whose evidence is all trust=low (host records ignored) cannot be confirmed');
+    }
+    if (input.source_type === 'user_confirmed' && actor !== 'user' && !evidence.some((r) => r.source === 'user' || acceptedIntake(db, r.record_id))) {
+      throw new Error('user_confirmed items need a source=user record or an accepted intake row as evidence (06 §6.4)');
     }
     const tick = currentTick(db);
     const row: ItemRow = {
@@ -200,6 +203,10 @@ export function updateItem(db: Db, itemId: string, expectedVersion: number, patc
     if (before.version !== expectedVersion) throw new VersionConflict(`${itemId}: expected v${expectedVersion}, have v${before.version}`);
     if (before.locked && actor !== 'user') throw new LockedItem(`${itemId} is locked`);
     if ('locked' in patch && actor !== 'user') throw new LockedItem('only the user can lock or unlock');
+    // 06 §6.2: sensitive items need the user's consent; only the user can lift that (N6).
+    if (patch.sensitivity === 'normal' && before.sensitivity === 'sensitive' && actor !== 'user') {
+      throw new Error('only the user can downgrade sensitivity (sensitive -> normal)');
+    }
     const clean: ItemPatch = { ...patch };
     for (const k of ['gist', 'detail', 'condition'] as const) {
       const v = clean[k];
@@ -303,11 +310,24 @@ export function markUsed(db: Db, itemId: string): void {
   if (r.changes === 0) throw new Error(`item not found: ${itemId}`);
 }
 
+/**
+ * Evidence that can carry a non-user confirmation: not low trust and not host text (cron prompts and
+ * system notices inserted as role=user are the impersonation case in 06 §6.3). A low-trust external record
+ * the user accepted through intake counts: the acceptance is the user's confirmation (06 §6.4).
+ */
+function countsForConfirm(db: Db, r: { trust: string; source: string; record_id: string }): boolean {
+  return (r.trust !== 'low' && r.source !== 'host') || acceptedIntake(db, r.record_id);
+}
+
 function onlyLowTrustEvidence(db: Db, itemId: string): boolean {
   const rows = db
-    .prepare('SELECT r.trust FROM item_evidence e JOIN records r ON r.record_id = e.record_id WHERE e.item_id = ?')
-    .all(itemId) as { trust: string }[];
-  return rows.length > 0 && rows.every((r) => r.trust === 'low');
+    .prepare('SELECT r.trust, r.source, r.record_id FROM item_evidence e JOIN records r ON r.record_id = e.record_id WHERE e.item_id = ?')
+    .all(itemId) as { trust: string; source: string; record_id: string }[];
+  return rows.length > 0 && !rows.some((r) => countsForConfirm(db, r));
+}
+
+function acceptedIntake(db: Db, recordId: string): boolean {
+  return !!db.prepare("SELECT 1 FROM intake WHERE record_id = ? AND status = 'accepted'").get(recordId);
 }
 
 export function evidenceOf(db: Db, itemId: string): { record_id: string; relation: EvidenceRelation }[] {

@@ -67,7 +67,7 @@ export function expireRecords(db: Db, beforeTs: number, actor: Actor = 'compiler
   return withTruncate(db, () => {
     const recordIds = (db.prepare('SELECT record_id FROM records WHERE ts < ?').all(beforeTs) as { record_id: string }[]).map((r) => r.record_id);
     const evidenceDetached = countIn(db, 'SELECT count(*) n FROM item_evidence WHERE record_id IN', recordIds);
-    const { injectionsDropped } = dropRawCopies(db, recordIds, new Set());
+    const { injectionsDropped } = dropRawCopies(db, recordIds, new Set(), 'expire');
     if (recordIds.length) db.exec("INSERT INTO records_fts(records_fts) VALUES ('optimize')");
     const res = { records: recordIds.length, evidenceDetached, injectionsDropped, residueMayRemain: false };
     audit(db, actor, 'expire', 'records', undefined, { records: res.records, evidence_detached: evidenceDetached });
@@ -151,7 +151,9 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
   }
 
   // 4. raw-text copies and injection logs, then snapshots and items
-  const { injectionsDropped } = dropRawCopies(db, recordIds, tainted);
+  const raw = dropRawCopies(db, recordIds, tainted, 'forget');
+  const injectionsDropped = raw.injectionsDropped;
+  feedbackDropped += raw.feedbackDropped;
   runIn(db, 'UPDATE injections SET snapshot_id = NULL WHERE snapshot_id IN', snapshots);
   runIn(db, 'DELETE FROM profile_snapshots WHERE snapshot_id IN', snapshots);
 
@@ -194,7 +196,12 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
  * Shared by forgetting and retention. Injections that only used a dropped snapshot keep their row; the
  * caller clears the link.
  */
-function dropRawCopies(db: Db, recordIds: string[], taintedItems: Set<string>): { injectionsDropped: number } {
+function dropRawCopies(
+  db: Db,
+  recordIds: string[],
+  taintedItems: Set<string>,
+  mode: 'forget' | 'expire',
+): { injectionsDropped: number; feedbackDropped: number } {
   const recSet = new Set(recordIds);
   const stagingIds = new Set(
     selectIn<{ staging_id: string }>(db, 'SELECT staging_id FROM staging WHERE record_id IN', recordIds).map((r) => r.staging_id),
@@ -220,13 +227,17 @@ function dropRawCopies(db: Db, recordIds: string[], taintedItems: Set<string>): 
     )
     .map((i) => i.injection_id);
 
-  runIn(db, 'UPDATE feedback SET injection_id = NULL WHERE injection_id IN', injIds);
+  // 04 §4.13: user forgetting deletes feedback on a dropped injection (it may quote the forgotten content);
+  // retention keeps the feedback and only unlinks it.
+  const feedbackDropped = mode === 'forget' ? countIn(db, 'SELECT count(*) n FROM feedback WHERE injection_id IN', injIds) : 0;
+  runIn(db, mode === 'forget' ? 'DELETE FROM feedback WHERE injection_id IN' : 'UPDATE feedback SET injection_id = NULL WHERE injection_id IN', injIds);
   runIn(db, 'DELETE FROM injections WHERE injection_id IN', injIds);
   runIn(db, 'DELETE FROM staging WHERE record_id IN', recordIds);
   runIn(db, 'DELETE FROM intake WHERE record_id IN', recordIds);
-  runIn(db, 'UPDATE sessions SET handoff = NULL, handoff_expired = 1 WHERE session_id IN', [...sessions]);
+  // Only closed sessions have a card; an open session's future card must not be born expired (N3).
+  runIn(db, 'UPDATE sessions SET handoff = NULL, handoff_expired = 1 WHERE end_ts IS NOT NULL AND session_id IN', [...sessions]);
   runIn(db, 'DELETE FROM records WHERE record_id IN', recordIds);
-  return { injectionsDropped: injIds.length };
+  return { injectionsDropped: injIds.length, feedbackDropped };
 }
 
 const CHUNK = 500;

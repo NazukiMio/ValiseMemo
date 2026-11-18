@@ -62,7 +62,8 @@ test('M3: a locked item with remaining evidence is queued as forget_locked and t
   const b = userSays(db, session, '你说话要简洁');
   const canon = createItem(db, { partition: 'self', kind: 'style', gist: '说话温柔简洁', source_type: 'user_stated', locked: true, evidence: [a.record_id, b.record_id] }, 'user');
   forgetRecords(db, [a.record_id]);
-  assert.equal(count(db, "SELECT reason AS n FROM rewrite_queue WHERE item_id = ?", canon.item_id) as unknown, 'forget_locked' as unknown);
+  const q = db.prepare('SELECT reason FROM rewrite_queue WHERE item_id = ?').get(canon.item_id) as { reason: string } | undefined;
+  assert.equal(q?.reason, 'forget_locked');
   assert.throws(() => updateItem(db, canon.item_id, getItem(db, canon.item_id)!.version, { gist: 'x' }, 'compiler'), /locked/);
 });
 
@@ -121,11 +122,20 @@ test('H2: migration v2 adds staging_ids / handoff_from to an existing v1 store',
   const raw = new DatabaseSync(p);
   raw.exec(MIGRATIONS[0]!);
   raw.exec('PRAGMA user_version = 1');
+  // an M0-shaped store with history: a session, a record, an injection row
+  raw.exec("INSERT INTO sessions (session_id, start_ts, start_tick) VALUES ('ses_v1', 1, 0)");
+  raw.exec("INSERT INTO records (record_id, session_id, ts, tick, role, source, trust, content) VALUES ('rec_v1', 'ses_v1', 1, 1, 'user', 'user', 'high', '旧库里的一句话 OLDMARK')");
+  raw.exec("INSERT INTO injections (injection_id, session_id, record_id, rendered, item_ids, token_estimate) VALUES ('inj_v1', 'ses_v1', 'rec_v1', '<memory now=\"x\">\n</memory>', '[]', 1)");
   raw.close();
   const db = openStore(p);
   const cols = (db.prepare('PRAGMA table_info(injections)').all() as { name: string }[]).map((c) => c.name);
   assert.ok(cols.includes('staging_ids') && cols.includes('handoff_from'), cols.join(','));
   assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, MIGRATIONS.length);
+  const row = db.prepare("SELECT staging_ids, handoff_from FROM injections WHERE injection_id = 'inj_v1'").get() as { staging_ids: string; handoff_from: string | null };
+  assert.deepEqual({ ...row }, { staging_ids: '[]', handoff_from: null });
+  // the migrated row is still found and dropped by forgetting its trigger record
+  const res = forgetRecords(db, ['rec_v1']);
+  assert.equal(res.injectionsDropped, 1);
   db.close();
 });
 
@@ -204,50 +214,71 @@ test('M4: a rolled-back outer tx keeps everything', () => {
   assert.equal(count(db, 'SELECT count(*) n FROM records WHERE record_id = ?', r.record_id), 1);
 });
 
-// ---- zero residue on every entry point ----
+// ---- zero residue on every entry point (Chinese markers, byte-level, no helper checkpoint) ----
 
-type Entry = 'forgetRecords' | 'forgetRange' | 'forgetItem';
+function diskHits(path: string, marker: string): number {
+  const needle = Buffer.from(marker, 'utf8');
+  let n = 0;
+  for (const f of [path, `${path}-wal`, `${path}-shm`]) {
+    if (!existsSync(f)) continue;
+    const buf = readFileSync(f);
+    for (let i = buf.indexOf(needle); i !== -1; i = buf.indexOf(needle, i + 1)) n++;
+  }
+  return n;
+}
 
-function seedEverywhere(db: Db, MARK: string) {
+type Entry = 'forgetRecords' | 'forgetRange' | 'forgetItem' | 'expireRecords';
+
+/** RAW lives only in raw-text copies; ITEM in the derived item and snapshot; FB in the user's feedback. */
+function seedEverywhere(db: Db, RAW: string, ITEM: string, FB: string, toolCarriesRaw: boolean) {
   const a = openSession(db);
   filler(db, a);
-  const u1 = appendRecord(db, { session_id: a, role: 'user', source: 'user', content: `my story about ${MARK}`, ts: 1000, meta: { note: `meta ${MARK}` } });
-  const stg = addStaging(db, u1.record_id, `remember ${MARK}`);
-  const it = createItem(db, { partition: 'user', kind: 'event', gist: `story ${MARK}`, detail: `detail ${MARK}`, source_type: 'user_stated', evidence: [u1.record_id] });
-  const cand = createItem(db, { partition: 'user', kind: 'fact', gist: `cand ${MARK}`, source_type: 'user_stated', status: 'candidate', evidence: [u1.record_id] });
+  const u1 = appendRecord(db, { session_id: a, role: 'user', source: 'user', content: `我跟你说个秘密：${RAW}`, ts: 1000, meta: { note: `元数据${RAW}` } });
+  // A separate tool record: only the time-range paths (forgetRange, expireRecords) reach it.
+  appendRecord(db, { session_id: a, role: 'tool', source: 'tool:notes', content: toolCarriesRaw ? `工具输出${RAW}` : '工具输出（无关）', ts: 1000, meta: { args: toolCarriesRaw ? `--note ${RAW}` : '--note x' } });
+  const stg = addStaging(db, u1.record_id, `记住${RAW}`);
+  const it = createItem(db, { partition: 'user', kind: 'event', gist: `说过${ITEM}`, detail: `细节${ITEM}`, condition: `条件${ITEM}`, source_type: 'user_stated', evidence: [u1.record_id] });
+  const cand = createItem(db, { partition: 'user', kind: 'fact', gist: `候选${RAW}`, source_type: 'user_stated', status: 'candidate', evidence: [u1.record_id] });
   discardCandidate(db, cand.item_id);
-  const snap = saveSnapshot(db, `profile ${MARK}`, [it.item_id], 3);
-  const u2 = userSays(db, a, 'next turn');
-  logInjection(db, { session_id: a, record_id: u2.record_id, snapshot_id: snap, rendered: `- ${MARK}`, staging_ids: [stg], items: [{ item_id: it.item_id, score: 1 }], token_estimate: 2 });
-  recordFeedback(db, { session_id: a, text: `you forgot ${MARK}`, ts: 1000 });
-  closeSession(db, a, 'idle', `handoff ${MARK}`);
+  const snap = saveSnapshot(db, `画像${ITEM}`, [it.item_id], 3);
+  const u2 = userSays(db, a, '下一句');
+  logInjection(db, { session_id: a, record_id: u2.record_id, snapshot_id: snap, rendered: `<memory now="x">\n<directives>\n- this session: 记住${RAW}\n</directives>\n</memory>`, staging_ids: [stg], items: [{ item_id: it.item_id, score: 1 }], token_estimate: 2 });
+  recordFeedback(db, { session_id: a, text: `你忘了${FB}`, ts: 1000 });
+  closeSession(db, a, 'idle', `进行中：${RAW}`);
   const b = openSession(db);
-  const ub = userSays(db, b, 'continue');
-  logInjection(db, { session_id: b, record_id: ub.record_id, rendered: `<handoff>${MARK}</handoff>`, handoff_from: a, items: [], token_estimate: 2 });
-  const keep = userSays(db, b, 'unrelated keeper message');
-  const keepItem = createItem(db, { partition: 'user', kind: 'fact', gist: 'likes tea', source_type: 'user_stated', evidence: [keep.record_id] });
+  const ub = userSays(db, b, '继续');
+  logInjection(db, { session_id: b, record_id: ub.record_id, rendered: `<memory now="x">\n<handoff>\n进行中：${RAW}\n</handoff>\n</memory>`, handoff_from: a, items: [], token_estimate: 2 });
+  const keep = userSays(db, b, '我喜欢喝茶');
+  const keepItem = createItem(db, { partition: 'user', kind: 'preference', gist: '喜欢喝茶', source_type: 'user_stated', evidence: [keep.record_id] });
   return { u1, it, keep, keepItem };
 }
 
-for (const entry of ['forgetRecords', 'forgetRange', 'forgetItem'] as Entry[]) {
-  test(`zero residue on disk after ${entry} (content, meta, staging, item, candidate audit, snapshot, injections, handoff${entry === 'forgetRange' ? ', feedback' : ''})`, () => {
+for (const entry of ['forgetRecords', 'forgetRange', 'forgetItem', 'expireRecords'] as Entry[]) {
+  test(`zero residue on disk after ${entry} (Chinese markers; content, meta, tool record, staging, candidate audit, injections, handoff, feedback)`, () => {
     const { db, path } = freshStore();
-    const MARK = `ZEROMARK${entry.toUpperCase()}`;
-    const s = seedEverywhere(db, MARK);
+    const RAW = `斑马袋鼬${entry}原话`;
+    const ITEM = `斑马袋鼬${entry}条目`;
+    const FB = `斑马袋鼬${entry}反馈`;
+    const s = seedEverywhere(db, RAW, ITEM, FB, entry === 'forgetRange' || entry === 'expireRecords');
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    assert.ok(onDisk(path).includes(MARK), 'marker should be on disk before');
-    let res;
-    if (entry === 'forgetRecords') res = forgetRecords(db, [s.u1.record_id]);
-    else if (entry === 'forgetRange') res = forgetRange(db, 500, 1500);
-    else res = forgetItem(db, s.it.item_id);
+    assert.ok(diskHits(path, RAW) > 0 && diskHits(path, ITEM) > 0 && diskHits(path, FB) > 0, 'markers should be on disk before');
+    const res =
+      entry === 'forgetRecords' ? forgetRecords(db, [s.u1.record_id])
+      : entry === 'forgetRange' ? forgetRange(db, 500, 1500)
+      : entry === 'forgetItem' ? forgetItem(db, s.it.item_id)
+      : expireRecords(db, 1500);
     assert.equal(res.residueMayRemain, false);
-    if (entry !== 'forgetRange') {
-      // feedback is the user's own text and only forgetRange removes it; drop it so the byte search covers the rest
-      db.prepare('DELETE FROM feedback').run();
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    // no checkpoint here: the entry point itself must leave nothing behind
+    assert.equal(diskHits(path, RAW), 0, `${RAW} still on disk after ${entry}`);
+    if (entry === 'expireRecords') {
+      // retention keeps the item, its snapshot and the user's feedback by design (05 §5.10, 04 §4.13)
+      assert.ok(getItem(db, s.it.item_id));
+      assert.ok(diskHits(path, ITEM) > 0);
+      assert.ok(diskHits(path, FB) > 0);
+    } else {
+      assert.equal(diskHits(path, ITEM), 0, `${ITEM} still on disk after ${entry}`);
+      assert.equal(diskHits(path, FB), 0, `${FB} still on disk after ${entry} (feedback on a dropped injection)`);
     }
-    const bytes = onDisk(path);
-    assert.ok(!bytes.includes(MARK), `${MARK} still on disk after ${entry}`);
     // must not over-delete
     assert.ok(getItem(db, s.keepItem.item_id));
     assert.equal(count(db, 'SELECT count(*) n FROM records WHERE record_id = ?', s.keep.record_id), 1);

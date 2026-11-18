@@ -130,7 +130,7 @@ export type EndReason = 'idle' | 'soft_tokens' | 'hard_tokens' | 'max_turns' | '
 
 export function closeSession(db: Db, sessionId: string, reason: EndReason, handoff?: string, hostRotated = false): void {
   db.prepare(
-    `UPDATE sessions SET end_ts = ?, end_tick = ?, end_reason = ?, handoff = ?, host_rotated = ?
+    `UPDATE sessions SET end_ts = ?, end_tick = ?, end_reason = ?, handoff = ?, handoff_expired = 0, host_rotated = ?
      WHERE session_id = ? AND end_ts IS NULL`,
   ).run(nowTs(), currentTick(db), reason, handoff == null ? null : redact(handoff).text, hostRotated ? 1 : 0, sessionId);
 }

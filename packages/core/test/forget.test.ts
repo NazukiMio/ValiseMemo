@@ -75,7 +75,9 @@ test('snapshots, injections, staging, handoff and audit content are cleaned', ()
   assert.equal(count(db, 'SELECT count(*) n FROM profile_snapshots WHERE snapshot_id = ?', snapClean), 1);
   assert.equal(count(db, 'SELECT count(*) n FROM injections WHERE injection_id IN (?, ?)', injA, injB), 0);
   assert.equal(count(db, 'SELECT count(*) n FROM injections WHERE injection_id = ?', injC), 1);
-  assert.equal(count(db, 'SELECT count(*) n FROM feedback WHERE feedback_id = ? AND injection_id IS NULL', fb.feedback_id), 1);
+  // 04 §4.13: feedback on a dropped injection may quote the forgotten content, so user forgetting deletes it
+  assert.equal(count(db, 'SELECT count(*) n FROM feedback WHERE feedback_id = ?', fb.feedback_id), 0);
+  assert.equal(res.feedbackDropped, 1);
   assert.equal(count(db, 'SELECT count(*) n FROM staging'), 0);
   assert.equal(count(db, "SELECT count(*) n FROM sessions WHERE handoff IS NULL AND handoff_expired = 1"), 1);
   assert.equal(count(db, 'SELECT count(*) n FROM audit_log WHERE target = ?', it.item_id), 0);

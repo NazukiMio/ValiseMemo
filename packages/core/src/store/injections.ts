@@ -44,6 +44,14 @@ export interface LogInjectionInput {
 }
 
 export function logInjection(db: Db, input: LogInjectionInput): string {
+  // Forgetting finds copies of staging directives and handoff cards only through these columns (N5).
+  // Tags inside user content are neutralised by the renderer, so a literal tag here is a real block.
+  if (input.rendered.includes('<handoff>') && !input.handoff_from) {
+    throw new Error('rendered block contains <handoff> but handoff_from is missing');
+  }
+  if (input.rendered.includes('<directives>') && !(input.staging_ids?.length)) {
+    throw new Error('rendered block contains <directives> but staging_ids is empty');
+  }
   const id = newId('inj');
   db.prepare(
     `INSERT INTO injections (injection_id, session_id, record_id, snapshot_id, rendered, staging_ids, handoff_from, item_ids, token_estimate)

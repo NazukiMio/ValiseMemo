@@ -20,19 +20,39 @@ interface Rule {
   accept?: (value: string, ctx: MatchContext) => boolean;
   /** Keep capture group 1 (key name and separator) and only redact the rest. */
   keepPrefix?: boolean;
+  /**
+   * Custom replacement for rules with several value shapes: gets the capture groups and returns the
+   * replacement text, or undefined to keep the match. Overrides accept / keepPrefix.
+   */
+  apply?: (groups: (string | undefined)[], ctx: MatchContext, tag: string) => string | undefined;
 }
 
 const PLACEHOLDER_VALUE = /^(?:\$\(|\$\{|\$[A-Z_]|<|%s|\{|sha256\(|md5\(|\[REDACTED)/;
 
 // English key names are the base. Each Chinese key name has a keep/redact test pair.
-// Bare `pwd` is left out: it is a shell command and `pwd: /path` is common in tool output.
-const KEY_NAMES =
-  String.raw`(?:\b(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|client[_-]?secret|token|passwd|password|passphrase)\b|密码|口令|密钥|验证码)`;
+// A key may carry an identifier prefix (DB_PASSWORD, GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY, access_token)
+// but must end the identifier (TOKEN_COUNT, max_tokens, passport, author are not keys).
+// Bare `pwd` is left out: it is a shell command and `pwd: /path` is common in tool output; X_PWD= is a key.
+const KEY_EN =
+  String.raw`(?<![A-Za-z0-9])(?:(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|secret|token|passwd|password|passphrase|pass|authorization|auth)|(?:[A-Za-z0-9]+[_-])+pwd)(?![A-Za-z0-9])`;
+const KEY_NAMES = String.raw`(?:${KEY_EN}|密码|口令|密钥|验证码)`;
 
 const CJK = String.raw`\u3400-\u9fff\uf900-\ufaff`;
 
 // A natural-language value ends at whitespace, CJK characters, CJK/fullwidth punctuation, quotes or ,;
 const VALUE_CHAR = String.raw`[^\s\u3000-\u303f${CJK}\uff00-\uffef"'\x60,;]`;
+const QUOTE_OPEN = `"'\\x60“「`;
+const QUOTE_CLOSE = `"'\\x60”」`;
+
+/** Strict-separator value: quoted runs to the closing quote; unquoted stops at space, quote , ; & */
+function strictValue(groups: (string | undefined)[], tag: string): string | undefined {
+  const [, prefix = '', key = '', open = '', quoted, bare] = groups;
+  const value = quoted ?? bare ?? '';
+  if (value.length < 4 || PLACEHOLDER_VALUE.test(value)) return undefined;
+  // 06 §6.2: a token count is not a token (token: 1500, "max_tokens": 4096 never reach here as keys)
+  if (/tokens?$/i.test(key) && /^\d{1,5}$/.test(value)) return undefined;
+  return `${prefix}${open}${tag}`;
+}
 
 const RULES: Rule[] = [
   {
@@ -48,8 +68,9 @@ const RULES: Rule[] = [
     re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
   },
   {
+    // user:password@ and :password@ (empty user, e.g. redis://:pw@host)
     name: 'url-credential',
-    re: /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s@/]+)(?=@)/gi,
+    re: /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)([^\s@/]+)(?=@)/gi,
     keepPrefix: true,
   },
   {
@@ -58,20 +79,41 @@ const RULES: Rule[] = [
     keepPrefix: true,
   },
   {
-    // Strict separators (config, logs, CLI): redact the value unless it is a placeholder.
-    // A value that starts with a CJK character is no value ("密码：在便签上").
-    name: 'secret-value',
-    re: new RegExp(String.raw`(${KEY_NAMES}\s*[:=：]\s*["'\x60]?)(?![${CJK}])([^\s"'\x60,，;；]{4,})`, 'gi'),
+    name: 'basic-auth',
+    re: /(\bauth(?:orization)?["']?\s*[:=]\s*["']?basic\s+)([A-Za-z0-9+/]{8,}={0,2})/gi,
     keepPrefix: true,
-    accept: (v) => !PLACEHOLDER_VALUE.test(v),
   },
   {
-    // Natural-language separators (is / 是 / 为): redact only values that look like credentials.
-    // A CJK character right after the separator means there is no value ("密码是什么").
-    name: 'secret-phrase',
-    re: new RegExp(String.raw`(${KEY_NAMES}\s*(?:\bis\b|是|为)[ \t]*)(${VALUE_CHAR}+?)(?=[.!?]*(?:\s|[^\x00-\x7f]|["'\x60,;]|$))`, 'gi'),
+    // Cookie / Set-Cookie headers: everything after the separator when it holds name=value pairs.
+    name: 'cookie',
+    re: /(\b(?:set-)?cookie["']?\s*[:=]\s*)([^\r\n]*=[^\r\n]*)/gi,
     keepPrefix: true,
-    accept: looksLikeCredential,
+  },
+  {
+    // Strict separators (config, logs, CLI, JSON): redact the value unless it is a placeholder.
+    // Key may be followed by a closing quote ("password": …). A value that starts with a CJK character is
+    // no value ("密码：在便签上"). Bearer / Basic values were handled above and are not touched again.
+    name: 'secret-value',
+    re: new RegExp(
+      String.raw`((${KEY_NAMES})["'\x60]?\s*[:=：]\s*)(?:(["'\x60])([^"'\x60\r\n]*)(?=\3)|(?!(?:bearer|basic)\s)(?![${CJK}])([^\s"'\x60,，;；&]+))`,
+      'gi',
+    ),
+    apply: (g, _ctx, tag) => strictValue([g[0], g[1], g[2], g[3], g[4], g[5]], tag),
+  },
+  {
+    // Natural-language separators (is / 是 / 为 / 是： / ＝): redact only values that look like credentials.
+    // A CJK character right after the separator means there is no value ("密码是什么"). An opening quote
+    // starts a quoted value that runs to the closing quote ("WiFi 密码是 \"Abc12345\"").
+    name: 'secret-phrase',
+    re: new RegExp(
+      String.raw`(${KEY_NAMES}\s*(?:\bis\b|是|为|＝)\s*[:：]?[ \t]*)(?:([${QUOTE_OPEN}])([^${QUOTE_CLOSE}\r\n]+)(?=[${QUOTE_CLOSE}])|(${VALUE_CHAR}+?)(?=[.!?]*(?:\s|[^\x00-\x7f]|["'\x60,;]|$)))`,
+      'gi',
+    ),
+    apply: (g, _ctx, tag) => {
+      const [, prefix = '', open = '', quoted, bare] = g;
+      const value = quoted ?? bare ?? '';
+      return looksLikeCredential(value) ? `${prefix}${open}${tag}` : undefined;
+    },
   },
   {
     name: 'cn-id',
@@ -94,51 +136,80 @@ export function redact(input: string): RedactionResult {
   let text = input;
   const hits: Record<string, number> = {};
   for (const rule of RULES) {
+    const tag = `[REDACTED:${rule.name}]`;
     text = text.replace(rule.re, (...args: unknown[]) => {
       const match = args[0] as string;
       // replace() passes (match, ...groups, offset, string); none of the rules use named groups.
       const offset = args[args.length - 2] as number;
       const whole = args[args.length - 1] as string;
+      const ctx = { before: whole.slice(Math.max(0, offset - 24), offset) };
+      if (rule.apply) {
+        const out = rule.apply(args.slice(0, -2) as (string | undefined)[], ctx, tag);
+        if (out === undefined) return match;
+        hits[rule.name] = (hits[rule.name] ?? 0) + 1;
+        return out;
+      }
       const prefix = rule.keepPrefix ? ((args[1] as string | undefined) ?? '') : '';
       const value = match.slice(prefix.length);
-      if (rule.accept && !rule.accept(value, { before: whole.slice(Math.max(0, offset - 24), offset) })) return match;
+      if (rule.accept && !rule.accept(value, ctx)) return match;
       hits[rule.name] = (hits[rule.name] ?? 0) + 1;
-      return `${prefix}[REDACTED:${rule.name}]`;
+      return `${prefix}${tag}`;
     });
   }
   return { text, hits };
 }
 
-// Keys whose whole value is a credential, for structured data such as records.meta.
-const CREDENTIAL_KEY = /(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|client[_-]?secret|token|passwd|password|passphrase|pwd|密码|口令|密钥|验证码)$/i;
+// Structured data (records.meta): a key whose whole value is a credential. The key must end the identifier.
+const CREDENTIAL_KEY =
+  /(?:^|[^A-Za-z0-9])(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|client[_-]?secret|token|passwd|password|passphrase|pass|pwd|authorization|auth|cookie|密码|口令|密钥|验证码)$/i;
+// CLI flags whose next argument is a credential: --password hunter2, -token abc
+const CREDENTIAL_FLAG = /^--?(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|secret|client[_-]?secret|token|passwd|password|passphrase|pass|pwd|auth)$/i;
 
-/** Redacts every string in a JSON-like value; values under credential-named keys are redacted whole. */
+/**
+ * Redacts every string (and number) in a JSON-like value (06 §6.2 "records.meta 的深层规则"):
+ * - values under a credential-named key are redacted whole, and that key context is inherited by
+ *   everything nested inside it;
+ * - numbers go through the text rules as strings (card numbers);
+ * - in arrays, the element after a credential flag (--password) is redacted whole.
+ */
 export function redactDeep(input: unknown): { value: unknown; hits: Record<string, number> } {
   const hits: Record<string, number> = {};
   const add = (h: Record<string, number>) => {
     for (const [k, n] of Object.entries(h)) hits[k] = (hits[k] ?? 0) + n;
   };
-  const walk = (v: unknown, key?: string): unknown => {
+  const whole = (v: string | number, key: string | undefined): unknown => {
+    const s = String(v);
+    if (s.length < 4 || PLACEHOLDER_VALUE.test(s)) return v;
+    if (key && /tokens?$/i.test(key) && /^\d{1,5}$/.test(s)) return v; // token counts
+    add({ 'secret-value': 1 });
+    return '[REDACTED:secret-value]';
+  };
+  const walk = (v: unknown, key: string | undefined, credential: boolean): unknown => {
     if (typeof v === 'string' || typeof v === 'number') {
-      const s = String(v);
-      if (key && CREDENTIAL_KEY.test(key) && s.length >= 4 && !PLACEHOLDER_VALUE.test(s)) {
-        add({ 'secret-value': 1 });
-        return '[REDACTED:secret-value]';
-      }
-      if (typeof v === 'number') return v;
-      const r = redact(v);
+      if (credential) return whole(v, key);
+      const r = redact(String(v));
       add(r.hits);
+      if (typeof v === 'number') return r.text === String(v) ? v : r.text;
       return r.text;
     }
-    if (Array.isArray(v)) return v.map((x) => walk(x, key));
+    if (Array.isArray(v)) {
+      const out: unknown[] = [];
+      for (let i = 0; i < v.length; i++) {
+        const x = v[i];
+        const prev = v[i - 1];
+        const afterFlag = typeof prev === 'string' && CREDENTIAL_FLAG.test(prev);
+        out.push(afterFlag && (typeof x === 'string' || typeof x === 'number') ? whole(x, undefined) : walk(x, key, credential));
+      }
+      return out;
+    }
     if (v && typeof v === 'object') {
       const out: Record<string, unknown> = {};
-      for (const [k, x] of Object.entries(v)) out[k] = walk(x, k);
+      for (const [k, x] of Object.entries(v)) out[k] = walk(x, k, credential || CREDENTIAL_KEY.test(k));
       return out;
     }
     return v;
   };
-  return { value: walk(input), hits };
+  return { value: walk(input, undefined, false), hits };
 }
 
 /**
