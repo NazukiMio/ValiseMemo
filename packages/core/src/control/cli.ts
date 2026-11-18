@@ -454,7 +454,8 @@ function printResult(io: CliIo, r: ForgetResult): void {
 
 // The sweep (04 §4.6) shows which unit matched only by its length and kind, never its text.
 function printSweep(io: CliIo, r: ForgetResult): void {
-  io.out(`  of the queued items, found by the forget-time sweep (verbatim copies without lineage): ${r.itemsQueuedBySweep}\n`);
+  const skipped = r.sweepUnitsSupported ? ` (${r.sweepUnitsSupported} unit${r.sweepUnitsSupported === 1 ? '' : 's'} skipped: still in a surviving record)` : '';
+  io.out(`  of the queued items, found by the forget-time sweep (verbatim copies without lineage): ${r.itemsQueuedBySweep}${skipped}\n`);
   for (const h of r.sweepHits) io.out(`    - ${h.item_id}  matched a ${h.unit_len}-char ${h.unit_kind} unit\n`);
   io.out('  Note: only verbatim copies are found. Paraphrased content is not tracked; check with `valise inspect items --text <words>`.\n');
   // docs/06 §6.5: forgetting reaches only this store.

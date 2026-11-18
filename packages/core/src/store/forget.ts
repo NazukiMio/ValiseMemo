@@ -37,6 +37,8 @@ export interface ForgetResult {
   itemsQueuedBySweep: number;
   /** One entry per swept item: the unit's length and kind only, never its text. */
   sweepHits: SweepHit[];
+  /** Units not used by the sweep because a surviving record still holds them (M-fix-13). */
+  sweepUnitsSupported: number;
   /** True if the WAL could not be truncated yet (reader open, or called inside an outer transaction). */
   residueMayRemain: boolean;
 }
@@ -175,7 +177,7 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
     }
   }
   // 1b. forget-time sweep: remaining items holding a verbatim unit of a forgotten record, lineage or not.
-  const sweepHits = sweepItems(db, recordIds, new Set([...toDelete, ...queue.keys()]), opts.sweepDfMax ?? DEFAULT_SWEEP_DF_MAX);
+  const { hits: sweepHits, unitsSupported } = sweepItems(db, recordIds, new Set([...toDelete, ...queue.keys()]), opts.sweepDfMax ?? DEFAULT_SWEEP_DF_MAX);
   for (const h of sweepHits) queue.set(h.item_id, isLocked(h.item_id) ? 'forget_locked' : 'forget');
 
   const deleted = [...toDelete];
@@ -237,6 +239,7 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
     feedbackDropped,
     itemsQueuedBySweep: sweepHits.length,
     sweepHits,
+    sweepUnitsSupported: unitsSupported,
     residueMayRemain: false,
   };
   const { residueMayRemain: _r, sweepHits: _h, ...counts } = res;

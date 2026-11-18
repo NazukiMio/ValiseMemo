@@ -15,6 +15,12 @@ export interface SweepHit {
   unit_kind: SweepUnitKind;
 }
 
+export interface SweepResult {
+  hits: SweepHit[];
+  /** Units of the forgotten records skipped because a surviving record still holds them (a count only). */
+  unitsSupported: number;
+}
+
 /** A unit used only if it is in more than this share of the other documents (records + items) … */
 export const DEFAULT_SWEEP_DF_MAX = 0.3;
 /** … and in at least this many of them, so a small store never filters a real name. */
@@ -82,13 +88,13 @@ const contains = (d: Doc, u: Unit) => (u.kind === 'cjk' ? d.squashed.includes(u.
  * Items (other than `skip`) whose gist, detail or condition contains a unit of the given records. Run before
  * the records are deleted. Units in more than dfMax of ≥ DF_MIN_DOCS other documents are dropped as generic.
  */
-export function sweepItems(db: Db, recordIds: string[], skip: Set<string>, dfMax = DEFAULT_SWEEP_DF_MAX): SweepHit[] {
-  if (!recordIds.length) return [];
+export function sweepItems(db: Db, recordIds: string[], skip: Set<string>, dfMax = DEFAULT_SWEEP_DF_MAX): SweepResult {
+  if (!recordIds.length) return { hits: [], unitsSupported: 0 };
   const forgotten = new Set(recordIds);
   const records = db.prepare('SELECT record_id, content FROM records').all() as { record_id: string; content: string }[];
   const units = new Map<string, Unit>();
   for (const r of records) if (forgotten.has(r.record_id)) for (const u of sweepUnits(r.content)) units.set(u.text, u);
-  if (!units.size) return [];
+  if (!units.size) return { hits: [], unitsSupported: 0 };
 
   const items = (db.prepare('SELECT item_id, gist, detail, condition FROM items').all() as {
     item_id: string;
@@ -96,9 +102,21 @@ export function sweepItems(db: Db, recordIds: string[], skip: Set<string>, dfMax
     detail: string | null;
     condition: string | null;
   }[]).map((i) => ({ id: i.item_id, gist: i.gist, d: doc([i.gist, i.detail ?? '', i.condition ?? ''].join('\n')) }));
-  const docs = [...records.filter((r) => !forgotten.has(r.record_id)).map((r) => doc(r.content)), ...items.map((i) => i.d)];
+  const surviving = records.filter((r) => !forgotten.has(r.record_id)).map((r) => doc(r.content));
+  const docs = [...surviving, ...items.map((i) => i.d)];
 
-  const used = [...units.values()].filter((u) => {
+  // Residue is content whose only support was the forgotten records (M-fix-13). A unit that a surviving record
+  // (any role) still holds is not residue: an item copying it may come from that record, which is still stored
+  // and can be forgotten on its own (then this sweep catches the item). Accepted cost: if the user forgets one of
+  // two records that both name a thing, an uncited item copying it stays until the other is forgotten too.
+  let unitsSupported = 0;
+  const unsupported = [...units.values()].filter((u) => {
+    const held = surviving.some((d) => contains(d, u));
+    if (held) unitsSupported++;
+    return !held;
+  });
+
+  const used = unsupported.filter((u) => {
     const n = docs.reduce((a, d) => a + (contains(d, u) ? 1 : 0), 0);
     return !(n >= DF_MIN_DOCS && n / docs.length > dfMax);
   });
@@ -111,5 +129,5 @@ export function sweepItems(db: Db, recordIds: string[], skip: Set<string>, dfMax
     const u = used.find((x) => contains(it.d, x));
     if (u) hits.push({ item_id: it.id, unit_len: [...u.text].length, unit_kind: u.kind });
   }
-  return hits;
+  return { hits, unitsSupported };
 }

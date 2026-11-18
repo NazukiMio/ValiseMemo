@@ -238,13 +238,14 @@ describe('M-fix-10 sweep: spurious tombstones on a generic forget', () => {
       const { db, session } = freshStore();
       const ids: string[] = [];
       for (let i = 0; i < 8; i++) {
-        const r = user(db, session, `周末计划${i}`);
+        // Records with other words (M-fix-13): a unit a surviving record holds is skipped before the DF filter.
+        const r = user(db, session, `第${i}件事`);
         ids.push(createItem(db, { partition: 'user', kind: 'fact', gist: `用户的周末计划第${i}条`, importance: 2, source_type: 'user_stated', evidence: [r.record_id] }).item_id);
       }
       return { db, ids, g: user(db, session, '这个周末计划取消') };
     };
     const a = build();
-    assert.equal(forgetRecords(a.db, [a.g.record_id]).itemsQueuedBySweep, 0, '周末 / 末计 / 计划 are in all 16 other documents');
+    assert.equal(forgetRecords(a.db, [a.g.record_id]).itemsQueuedBySweep, 0, '周末 / 末计 / 计划 are in 8 of 16 other documents');
     const b = build();
     assert.equal(forgetRecords(b.db, [b.g.record_id], 'user', { sweepDfMax: 1 }).itemsQueuedBySweep, 8);
   });
