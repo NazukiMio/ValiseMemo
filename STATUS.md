@@ -47,7 +47,7 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M-pi-1 | Pi adapter end to end + real-model smoke | dev | Opus, medium | M-fix-10 | accepted 2026-11-18 (466 tests, e2e PASS in real Pi with stub model; no real-model call yet) | handoff/reports/M-pi-1.md |
 | M-pi-2 | Compile diagnosable and patient (reason codes, call log, timeouts, retry cap) | dev | Opus, medium | M-pi-1 | accepted 2026-11-18 (476 tests) | handoff/reports/M-pi-2.md |
 | M-fix-11 | Smoke findings: stale profile, invented kinship detail, confidentiality flag, run.sh stdin, forget notice | dev | Opus, medium | M-pi-2 | accepted 2026-11-18 (499 tests) | handoff/reports/M-fix-11.md |
-| M-fix-12 | New session never gets a stale profile after forget (deterministic fallback) | dev | Opus, medium | — | task written 2026-11-18 | handoff/reports/M-fix-12.md |
+| M-fix-12 | New session never gets a stale profile after forget (deterministic fallback) | dev | Opus, medium | — | accepted 2026-11-18 (505 tests) | handoff/reports/M-fix-12.md |
 | M-priv-1 | Privacy presets and visibility tiers (open/private/sealed) | dev | Opus, medium | M-fix-12 | task written 2026-11-18 (design in 06 §6.2, decision in 08 §8.4) | handoff/reports/M-priv-1.md |
 | T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 done (protocol); Part 2 run 2 done 2026-11-18: 23 calls, 0 compile failures, forget 0 bytes in DB; memory findings 1-8 in report (stale profile, candidate items, Pi session files keep forgotten text) | handoff/reports/T-smoke-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |

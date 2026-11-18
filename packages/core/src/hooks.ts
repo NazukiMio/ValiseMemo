@@ -8,7 +8,8 @@ import { addStaging, appendRecord, closeSession, openSession, sessionDirectives,
 import { classifyIncoming, type HostRule } from './capture/host.ts';
 import { detectDirective, detectNewSessionRequest } from './capture/directives.ts';
 import { checkRollover, rollover, type RolloverConfig } from './capture/rollover.ts';
-import { latestSnapshot, logInjection } from './store/injections.ts';
+import { logInjection } from './store/injections.ts';
+import { frozenProfile, type FrozenProfile } from './compile/profile.ts';
 import { HandleMap, renderMemoryBlock } from './retrieve/render.ts';
 import { resolveConfig, type RetrieveConfig } from './retrieve/config.ts';
 import { recall } from './retrieve/recall.ts';
@@ -44,12 +45,13 @@ function closeOpenSessions(db: Db, now: number): string[] {
 
 function openFresh(db: Db, hostSessionId: string | undefined, now: number): SessionStartResult {
   const session_id = openSession(db, hostSessionId, now);
-  const snap = latestSnapshot(db);
+  // A stale or missing snapshot gives a deterministic render of the current items (M-fix-12).
+  const p = frozenProfile(db);
   return {
     session_id,
-    profile: snap?.content ?? '',
-    snapshot_id: snap?.snapshot_id ?? null,
-    profileItemIds: snap?.item_ids ?? [],
+    profile: p.profile,
+    snapshot_id: p.snapshot_id,
+    profileItemIds: p.profileItemIds,
     handoff: null,
     handles: new HandleMap(),
   };
@@ -318,12 +320,6 @@ export interface TurnOptions {
   compileEveryTurns?: number;
 }
 
-export interface FrozenProfile {
-  profile: string;
-  snapshot_id: string | null;
-  profileItemIds: string[];
-}
-
 export interface TurnResult extends PreTurnResult {
   /** The compile that ran on rollover, before the new session's first injection. */
   compiled: CompileResult | null;
@@ -409,8 +405,7 @@ export async function turn(db: Db, input: PreTurnInput, opts: TurnOptions = {}):
   // A new logical session freezes the profile as it stands after the rollover compile (05 §5.11).
   let profile: FrozenProfile | null = null;
   if (rolledOver) {
-    const snap = latestSnapshot(db);
-    profile = { profile: snap?.content ?? '', snapshot_id: snap?.snapshot_id ?? null, profileItemIds: snap?.item_ids ?? [] };
+    profile = frozenProfile(db);
   }
   const res = preTurn(db, {
     ...input,

@@ -5,6 +5,7 @@ import { openStore, nowTs, type Db } from '../store/db.ts';
 import { exportAll, writeExport } from '../store/export.ts';
 import type { ForgetResult } from '../store/forget.ts';
 import { listItems, showItem, listInjections, getInjection, currentProfile, listQueue, type ItemSummary } from './inspect.ts';
+import { frozenProfile } from '../compile/profile.ts';
 import { localParts } from '../retrieve/time.ts';
 import { validateTimezone } from '../retrieve/config.ts';
 import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
@@ -201,6 +202,14 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
     }
     case 'profile': {
       const p = currentProfile(db);
+      // What a new session gets now: a stale snapshot is replaced by a deterministic render (M-fix-12).
+      const frozen = frozenProfile(db);
+      if (frozen.snapshot_id === null && (frozen.profile || p.snapshot)) {
+        io.out(`Deterministic render in use (no valid model-written snapshot; rebuild pending)  ${frozen.profileItemIds.length} item(s)\n`);
+        io.out(`${frozen.profile}\n`);
+        if (p.snapshot) io.out(`(latest stored snapshot ${p.snapshot.snapshot_id} from ${fmtTs(p.snapshot.created_ts)} is stale and not used)\n`);
+        return EXIT_OK;
+      }
       if (!p.snapshot) return nothing(io, `No profile snapshot.${p.dirty ? ' (profile_dirty is set: the compiler has to rebuild it)' : ''}`);
       io.out(`Profile snapshot ${p.snapshot.snapshot_id}  ${fmtTs(p.snapshot.created_ts)}  ${p.snapshot.item_ids.length} item(s)${p.dirty ? '  [dirty: rebuild pending]' : ''}\n`);
       io.out(`${p.snapshot.content}\n`);

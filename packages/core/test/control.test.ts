@@ -165,7 +165,11 @@ test('inspect injections, one injection, profile and queue', async () => {
   assert.match((await cli(s.path, ['inspect', 'injections', '--session', 'ses_other'])).out, /No injections/);
 
   const prof = await cli(s.path, ['inspect', 'profile']);
-  assert.ok(prof.out.includes(`profile: ${M.snap}`) && prof.out.includes(s.ids.snap!));
+  // D is tentative, so the snapshot is not valid for a new session (M-fix-12): inspect shows the deterministic
+  // render a new session gets, and names the stale snapshot without its text.
+  assert.equal(prof.code, 0);
+  assert.match(prof.out, /Deterministic render in use/);
+  assert.ok(prof.out.includes(s.ids.snap!) && !prof.out.includes(M.snap));
 
   const q0 = await cli(s.path, ['inspect', 'queue']);
   assert.equal(q0.code, 2, 'queue starts empty');
@@ -185,8 +189,11 @@ test('inspect injections, one injection, profile and queue', async () => {
   assert.match(lines[1]!, /rewrite.*forget.*\[pending rewrite\]/);
   assert.doesNotMatch(q.out, /canon persona|keep answers short/);
   const profAfter = await cli(s.path, ['inspect', 'profile']);
-  assert.equal(profAfter.code, 2, 'snapshot built from a tainted item is dropped');
-  assert.match(profAfter.out, /profile_dirty/);
+  // The snapshot built from a tainted item is dropped; what is left is rendered from the remaining items.
+  assert.equal(profAfter.code, 0);
+  assert.match(profAfter.out, /Deterministic render in use/);
+  assert.doesNotMatch(profAfter.out, new RegExp(`${M.snap}|${s.ids.snap}|keep answers short`));
+  assert.equal((new DatabaseSync(s.path).prepare('SELECT count(*) n FROM profile_snapshots').get() as { n: number }).n, 0, 'snapshot dropped');
 });
 
 // ---- forget: confirmation ----

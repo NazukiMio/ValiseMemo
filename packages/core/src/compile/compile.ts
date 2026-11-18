@@ -20,6 +20,7 @@ import { allEntries } from '../retrieve/types.ts';
 import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
 import { neutralizeKinship } from './faithful.ts';
+import { PROFILE_DIRTY, profileEligible, profilePicks } from './profile.ts';
 import { callUsage, knownReason, type ModelClient, type ModelRequest } from './model.ts';
 import { detectDirective } from '../capture/directives.ts';
 import { redact } from '../capture/redact.ts';
@@ -88,7 +89,6 @@ function guarded<T>(db: Db, run: RunCtx, fn: () => T): T {
 }
 
 export const WATERMARK = 'compiled_through_rowid';
-const PROFILE_DIRTY = 'profile_dirty';
 
 export interface CompileOptions {
   /** Unix seconds; world time for supersede / valid_from. */
@@ -855,25 +855,8 @@ function linkContext(db: Db, run: RunCtx, itemId: string): number {
 
 // ---- step 5: profile rewrite ----
 
-/** The rewrite's selection filter (status, sensitivity, top level), without the ranking. */
-function profileEligible(db: Db, itemId: string): boolean {
-  return !!db
-    .prepare(
-      `SELECT 1 FROM items WHERE item_id = ? AND status = 'confirmed' AND sensitivity = 'normal' AND suppressed = 0 AND parent_id IS NULL
-         AND item_id NOT IN (SELECT item_id FROM rewrite_queue)`,
-    )
-    .get(itemId);
-}
-
 async function rewriteProfile(db: Db, client: ModelClient, budget: number, run: RunCtx): Promise<boolean> {
-  const items = db
-    .prepare(
-      `SELECT * FROM items WHERE status = 'confirmed' AND sensitivity = 'normal' AND suppressed = 0 AND parent_id IS NULL
-         AND (valid_to_ts IS NULL OR valid_to_ts > ?) AND item_id NOT IN (SELECT item_id FROM rewrite_queue)
-       ORDER BY (partition = 'self' AND locked = 1) DESC, importance DESC, evidence_count DESC, created_tick ASC`,
-    )
-    .all(nowTs()) as unknown as ItemRow[];
-  const picked = [...items.filter((i) => i.importance >= 3 || (i.partition === 'self' && i.locked)), ...items.filter((i) => i.importance < 3 && !(i.partition === 'self' && i.locked)).slice(0, 8)];
+  const picked = profilePicks(db);
   if (!picked.length) {
     db.prepare('DELETE FROM flags WHERE name = ?').run(PROFILE_DIRTY);
     return false;

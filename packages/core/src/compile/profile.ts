@@ -1,0 +1,61 @@
+// Which items belong in the resident profile, and the profile a new session freezes (05 §5.4 step 5, M-fix-12).
+// The eligibility test lives here only: the compile rewrite, the dirty check and the deterministic render all
+// use it (M-priv-1 will change the sensitivity / visibility clause in this one place).
+
+import { type Db, getFlag, nowTs } from '../store/db.ts';
+import { latestSnapshot } from '../store/injections.ts';
+import { estimateTokens } from '../retrieve/tokens.ts';
+import type { ItemRow } from '../store/items.ts';
+
+export const PROFILE_DIRTY = 'profile_dirty';
+export const DEFAULT_PROFILE_BUDGET = 2000;
+
+/** SQL condition on `items` for profile eligibility; one `?` parameter: now (unix seconds). */
+const ELIGIBLE = `status = 'confirmed' AND sensitivity = 'normal' AND suppressed = 0 AND parent_id IS NULL
+  AND (valid_to_ts IS NULL OR valid_to_ts > ?) AND item_id NOT IN (SELECT item_id FROM rewrite_queue)`;
+
+export function profileEligible(db: Db, itemId: string, now = nowTs()): boolean {
+  return !!db.prepare(`SELECT 1 FROM items WHERE item_id = ? AND ${ELIGIBLE}`).get(itemId, now);
+}
+
+/** Items the profile is built from, in priority order: locked self items and importance ≥ 3, then up to 8 others. */
+export function profilePicks(db: Db, now = nowTs()): ItemRow[] {
+  const items = db
+    .prepare(
+      `SELECT * FROM items WHERE ${ELIGIBLE}
+       ORDER BY (partition = 'self' AND locked = 1) DESC, importance DESC, evidence_count DESC, created_tick ASC`,
+    )
+    .all(now) as unknown as ItemRow[];
+  const core = (i: ItemRow) => i.importance >= 3 || (i.partition === 'self' && i.locked === 1);
+  return [...items.filter(core), ...items.filter((i) => !core(i)).slice(0, 8)];
+}
+
+export interface FrozenProfile {
+  profile: string;
+  /** null when the profile is a deterministic render (no valid model-written snapshot). */
+  snapshot_id: string | null;
+  profileItemIds: string[];
+}
+
+/**
+ * The profile a new logical session freezes. The latest snapshot if it is still valid: the profile is not dirty
+ * and every item in it is still eligible. Otherwise a deterministic render of the current eligible items, one
+ * plain line each, within the budget, with no model call; it is not stored, so the snapshot table only ever
+ * holds model-written profiles, and the next compile rebuilds the real one.
+ */
+export function frozenProfile(db: Db, budget = DEFAULT_PROFILE_BUDGET): FrozenProfile {
+  const snap = latestSnapshot(db);
+  const now = nowTs();
+  if (snap && getFlag(db, PROFILE_DIRTY) !== '1' && snap.item_ids.every((id) => profileEligible(db, id, now))) {
+    return { profile: snap.content, snapshot_id: snap.snapshot_id, profileItemIds: snap.item_ids };
+  }
+  const lines: string[] = [];
+  const ids: string[] = [];
+  for (const i of profilePicks(db, now)) {
+    const line = `- ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`;
+    if (estimateTokens([...lines, line].join('\n')) > budget) break;
+    lines.push(line);
+    ids.push(i.item_id);
+  }
+  return { profile: lines.join('\n'), snapshot_id: null, profileItemIds: ids };
+}
