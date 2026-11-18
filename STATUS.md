@@ -41,7 +41,7 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M3-min-1 | Minimal inspect/forget CLI | subagent | Sonnet, high | M2-min-1 | accepted 2026-11-18 (163 tests; feedback cleanup duplicated in CLI until M0-fix-4 lands) | handoff/reports/M3-min-1.md |
 | M-fix-10 | Forget-time sweep for short verbatim copies | dev | Opus, medium | M-fix-9 | accepted 2026-11-18 (454 tests; cost: chatty forget may tombstone many items, see report) | handoff/reports/M-fix-10.md |
 | M-pi-1 | Pi adapter end to end + real-model smoke | dev | Opus, medium | M-fix-10 | accepted 2026-11-18 (466 tests, e2e PASS in real Pi with stub model; no real-model call yet) | handoff/reports/M-pi-1.md |
-| T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 done 2026-11-18 (protocol); Part 2 (real Grok run) dispatched | handoff/reports/T-smoke-1.md |
+| T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 done (protocol); Part 2 interim 2026-11-18: sessions 1-2 run with real Grok, stopped before session 3 (budget); shutdown compile failed, see report | handoff/reports/T-smoke-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |
 
 States: open → in progress → in review → accepted / rejected. Task sheets: `handoff/tasks/`. Dev reports: `handoff/reports/`. Audit findings: `reviews/`.
