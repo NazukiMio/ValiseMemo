@@ -26,6 +26,10 @@ export interface RetrieveConfig {
    * already holds them. Stopgap until handoff cards exist (M-final F2).
    */
   standing_injections: number;
+  /** At most this many standing items per injection, newest first (M-final-2 N1). */
+  standing_max: number;
+  /** Token budget for standing items, on top of retrieval_budget_tokens (M-final-2 N1). */
+  standing_budget_tokens: number;
 }
 
 export class ConfigError extends Error {
@@ -48,6 +52,8 @@ export const DEFAULT_CONFIG: RetrieveConfig = {
   timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   candidate_limit: 50,
   standing_injections: 5,
+  standing_max: 8,
+  standing_budget_tokens: 400,
 };
 
 /** Throws ConfigError for a name Intl does not know, instead of a RangeError on every turn (M-final F11). */

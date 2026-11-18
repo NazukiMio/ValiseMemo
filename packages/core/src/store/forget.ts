@@ -78,8 +78,10 @@ export function expireRecords(db: Db, beforeTs: number, actor: Actor = 'compiler
 function withTruncate<T extends { residueMayRemain: boolean }>(db: Db, fn: () => T): T {
   const nested = db.isTransaction;
   const res = tx(db, () => {
-    bumpForgetGeneration(db);
-    return fn();
+    const r = fn();
+    // Only a forget that removed or queued something can have taken text a running compile read (N3).
+    if (deletedSomething(r)) bumpForgetGeneration(db);
+    return r;
   });
   if (nested) {
     // Checkpointing inside a transaction fails; do it once the outermost tx() commits.
@@ -100,6 +102,11 @@ export const FORGET_GENERATION = 'forget_generation';
 
 export function forgetGeneration(db: Db): number {
   return Number(getFlag(db, FORGET_GENERATION) ?? 0);
+}
+
+function deletedSomething(r: object): boolean {
+  const n = (k: string) => Number((r as Record<string, unknown>)[k] ?? 0);
+  return n('records') + n('itemsDeleted') + n('itemsQueuedForRewrite') + n('itemsQueuedForUser') + n('snapshotsDropped') + n('injectionsDropped') > 0;
 }
 
 function bumpForgetGeneration(db: Db): void {

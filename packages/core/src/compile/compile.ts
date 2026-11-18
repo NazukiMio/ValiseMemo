@@ -13,6 +13,7 @@ import {
   type CreateItemInput, type ItemRow, type SourceType, type Status,
 } from '../store/items.ts';
 import { latestSnapshot, saveSnapshot } from '../store/injections.ts';
+import { currentTick } from '../store/records.ts';
 import { forgetGeneration } from '../store/forget.ts';
 import { recall } from '../retrieve/recall.ts';
 import { allEntries } from '../retrieve/types.ts';
@@ -30,13 +31,56 @@ export class ForgottenDuringCompile extends Error {
 }
 
 /**
- * A write transaction of a compile run. If anything was forgotten since the run started, the run's pending
- * writes may carry forgotten text (a gist, a profile line), so the run aborts with nothing written.
+ * What one compile run has read and may have sent to the model: record ids, and items with the text the
+ * model saw. A forget only aborts the run when it hit one of these (M-final-2 N3).
  */
-function guarded<T>(db: Db, gen: number, fn: () => T): T {
+interface RunCtx {
+  gen: number;
+  records: Set<string>;
+  items: Map<string, { gist: string; condition: string | null; queued: boolean }>;
+}
+
+const isQueued = (db: Db, itemId: string): boolean => !!db.prepare('SELECT 1 FROM rewrite_queue WHERE item_id = ?').get(itemId);
+
+function readItems(db: Db, run: RunCtx, list: Pick<ItemRow, 'item_id' | 'gist' | 'condition'>[]): void {
+  for (const i of list) if (!run.items.has(i.item_id)) run.items.set(i.item_id, { gist: i.gist, condition: i.condition, queued: isQueued(db, i.item_id) });
+}
+
+/** Did a forget since the run started touch anything the run read? DB checks, so a forget from another process counts. */
+function runWasHit(db: Db, run: RunCtx): boolean {
+  const ids = [...run.records];
+  for (let i = 0; i < ids.length; i += 500) {
+    const part = ids.slice(i, i + 500);
+    const n = (db.prepare(`SELECT count(*) n FROM records WHERE record_id IN (${part.map(() => '?').join(',')})`).get(...part) as { n: number }).n;
+    if (n !== part.length) return true;
+  }
+  for (const [id, seen] of run.items) {
+    const cur = getItem(db, id);
+    if (!cur || cur.gist !== seen.gist || cur.condition !== seen.condition) return true;
+    if (!seen.queued && isQueued(db, id)) return true; // its evidence was forgotten: the text is due for a rewrite
+  }
+  return false;
+}
+
+/**
+ * A write transaction of a compile run. If a forget since the last check hit what the run read, its pending
+ * writes may carry forgotten text (a gist, a profile line), so the run aborts with nothing written. An
+ * unrelated forget is let through. After the write, the run's view of its items is refreshed (its own
+ * writes are not forgetting).
+ */
+function guarded<T>(db: Db, run: RunCtx, fn: () => T): T {
   return tx(db, () => {
-    if (forgetGeneration(db) !== gen) throw new ForgottenDuringCompile('something was forgotten while compile awaited the model');
-    return fn();
+    const g = forgetGeneration(db);
+    if (g !== run.gen) {
+      if (runWasHit(db, run)) throw new ForgottenDuringCompile('something this run read was forgotten while compile awaited the model');
+      run.gen = g;
+    }
+    const out = fn();
+    for (const [id, seen] of run.items) {
+      const cur = getItem(db, id);
+      if (cur) run.items.set(id, { gist: cur.gist, condition: cur.condition, queued: seen.queued || isQueued(db, id) });
+    }
+    return out;
   });
 }
 
@@ -111,43 +155,81 @@ export function recordCompileError(db: Db, err: unknown): void {
   });
 }
 
-// ---- retry cap (M-final F5) ----
+// ---- retry caps (M-final F5, M-final-2 N3 / N7) ----
 
 const FAILURES = 'compile_failures';
-/** After this many failed runs on the same record range, compile stops calling the model until the range changes. */
+/** Transport failures (HTTP, network) in a row: then no model calls until the user says something new. */
 export const MAX_RANGE_FAILURES = 3;
+/** Content failures (a reply that does not validate) on the same range start: then its oldest turn is skipped. */
+export const MAX_CONTENT_FAILURES = 3;
+/** Runs aborted by an intersecting forget on the same range start: then no model calls until the user says something new. */
+export const MAX_FORGET_ABORTS = 5;
 
-function currentRange(db: Db): { from: number; to: number } {
-  const from = compiledThrough(db);
-  const to = (db.prepare('SELECT coalesce(max(rowid), 0) m FROM records').get() as { m: number }).m;
-  return { from, to };
+interface Failures {
+  from: number;
+  /** Interaction tick at the last failure: "something new" means the tick moved (monotonic, survives deletes). */
+  tick: number;
+  transport: number;
+  content: number;
+  aborts: number;
 }
 
-function failures(db: Db): { from: number; to: number; count: number } | null {
+/** A reply problem that will repeat on the same records; anything else is treated as transport. */
+const CONTENT_ERRORS = new Set(['SchemaError', 'ModelReplyError']);
+
+function failures(db: Db, from: number): Failures | null {
   const v = getFlag(db, FAILURES);
-  return v ? (JSON.parse(v) as { from: number; to: number; count: number }) : null;
+  const f = v ? (JSON.parse(v) as Failures) : null;
+  return f && f.from === from ? f : null;
 }
 
 export async function compile(db: Db, client: ModelClient, opts: CompileOptions = {}): Promise<CompileResult> {
-  const range = currentRange(db);
-  const f = failures(db);
-  const same = f !== null && f.from === range.from && f.to === range.to;
-  if (same && f.count >= MAX_RANGE_FAILURES) return { ...emptyResult(range.from), noop: true, capped: true };
+  const from = compiledThrough(db);
+  const tick = currentTick(db);
+  const f = failures(db, from);
+  const quiet = f !== null && f.tick === tick;
+  if (quiet && (f.transport >= MAX_RANGE_FAILURES || f.aborts >= MAX_FORGET_ABORTS)) return { ...emptyResult(from), noop: true, capped: true };
   try {
     const res = await compileOnce(db, client, opts);
-    if (f) db.prepare('DELETE FROM flags WHERE name = ?').run(FAILURES);
+    db.prepare('DELETE FROM flags WHERE name = ?').run(FAILURES);
     return res;
   } catch (err) {
-    // A forget during the run is not the range's fault: the next run sees a different range anyway.
-    if (!(err instanceof ForgottenDuringCompile)) {
-      const count = same ? f.count + 1 : 1;
-      setFlag(db, FAILURES, JSON.stringify({ ...range, count }));
-      if (count === MAX_RANGE_FAILURES) {
-        audit(db, 'compiler', 'compile_error', 'compile', undefined, { error: 'RetryCapReached', from_rowid: range.from, to_rowid: range.to });
+    const name = (err as { name?: string })?.name ?? 'Error';
+    const next: Failures = f ?? { from, tick, transport: 0, content: 0, aborts: 0 };
+    next.tick = tick;
+    if (err instanceof ForgottenDuringCompile) {
+      if (++next.aborts === MAX_FORGET_ABORTS) audit(db, 'compiler', 'compile_error', 'compile', undefined, { error: 'AbortCapReached', from_rowid: from });
+    } else if (CONTENT_ERRORS.has(name)) {
+      if (++next.content >= MAX_CONTENT_FAILURES) {
+        skipOldestTurn(db, from);
+        db.prepare('DELETE FROM flags WHERE name = ?').run(FAILURES);
+        throw err;
       }
+    } else {
+      // An outage must not drop memory: transport errors only pause.
+      next.transport = quiet ? next.transport + 1 : 1;
+      if (next.transport === MAX_RANGE_FAILURES) audit(db, 'compiler', 'compile_error', 'compile', undefined, { error: 'RetryCapReached', from_rowid: from });
     }
+    setFlag(db, FAILURES, JSON.stringify(next));
     throw err;
   }
+}
+
+/**
+ * The range keeps getting replies that do not validate (a refusal, a malformed answer). Give up on its oldest
+ * turn: the first user record and everything up to the next user record. The records stay in the raw log;
+ * they are only not compiled. Audit: record ids only (M-final-2 N7).
+ */
+function skipOldestTurn(db: Db, from: number): void {
+  const rows = db.prepare('SELECT rowid, record_id, source FROM records WHERE rowid > ? ORDER BY rowid').all(from) as { rowid: number; record_id: string; source: string }[];
+  const firstUser = rows.findIndex((r) => r.source === 'user');
+  const nextUser = rows.findIndex((r, i) => i > firstUser && r.source === 'user');
+  const skip = rows.slice(0, nextUser === -1 ? rows.length : nextUser);
+  if (!skip.length) return;
+  tx(db, () => {
+    setFlag(db, WATERMARK, String(skip[skip.length - 1]!.rowid));
+    audit(db, 'compiler', 'compile_skip_records', 'records', undefined, { record_ids: skip.map((r) => r.record_id), reason: 'content_failures' });
+  });
 }
 
 function emptyResult(watermark: number): CompileResult {
@@ -163,14 +245,15 @@ async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {
   const config = resolveConfig(opts.config);
   const res = emptyResult(compiledThrough(db));
 
-  const gen = forgetGeneration(db);
-  res.rewritten = await drainRewriteQueue(db, client, gen);
+  const run: RunCtx = { gen: forgetGeneration(db), records: new Set(), items: new Map() };
+  res.rewritten = await drainRewriteQueue(db, client, run);
 
   const from = compiledThrough(db);
   const rows = db
     .prepare('SELECT rowid, record_id, session_id, role, source, trust, content, meta FROM records WHERE rowid > ? ORDER BY rowid')
     .all(from) as unknown as RecRow[];
   res.records = rows.length;
+  for (const r of rows) run.records.add(r.record_id);
 
   if (rows.length) {
     const lines = filterRecords(db, rows);
@@ -180,6 +263,7 @@ async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {
     const pending = db
       .prepare(`SELECT s.directive, s.record_id, r.rowid FROM staging s JOIN records r ON r.record_id = s.record_id WHERE r.rowid <= ? AND s.compiled = 0 ORDER BY r.rowid`)
       .all(to) as { directive: string; record_id: string; rowid: number }[];
+    for (const d of pending) run.records.add(d.record_id);
     let candidates: Candidate[] = [];
     let dropped: { index: number; error: string }[] = [];
     const vetoed = new Set<string>();
@@ -214,8 +298,8 @@ async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {
       res.fallbacks++;
     }
     res.candidates = candidates.length;
-    for (const c of candidates) await applyCandidate(db, client, c, now, config, res, gen);
-    guarded(db, gen, () => {
+    for (const c of candidates) await applyCandidate(db, client, c, now, config, res, run);
+    guarded(db, run, () => {
       for (const d of dropped) audit(db, 'compiler', 'compile_skip', 'candidate', undefined, { error: d.error, index: d.index });
       // A vetoed directive is done without an item; the audit row names only the staging row.
       for (const id of vetoed) {
@@ -246,7 +330,7 @@ async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {
   }
 
   if (getFlag(db, PROFILE_DIRTY) === '1') {
-    res.profileWritten = await rewriteProfile(db, client, opts.profileBudgetTokens ?? 2000, gen);
+    res.profileWritten = await rewriteProfile(db, client, opts.profileBudgetTokens ?? 2000, run);
   }
 
   res.noop = res.records === 0 && res.rewritten === 0 && !res.profileWritten;
@@ -396,7 +480,7 @@ function successfulTool(r: RecRow): boolean {
   return r.source.startsWith('tool:') && !(JSON.parse(r.meta ?? '{}') as { is_error?: boolean }).is_error;
 }
 
-async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: number, config: RetrieveConfig, res: CompileResult, gen: number): Promise<void> {
+async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: number, config: RetrieveConfig, res: CompileResult, run: RunCtx): Promise<void> {
   const ev = evidenceRows(db, c.evidence);
   if (!ev.length) {
     res.skipped++;
@@ -446,6 +530,7 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
     .sort((a, b) => b.score - a.score || (a.item.gist < b.item.gist ? -1 : a.item.gist > b.item.gist ? 1 : 0))
     .map((e) => e.item)
     .slice(0, 5);
+  readItems(db, run, similar);
   let decision: MergeDecision = { relation: 'unrelated', target: null, gist: null, detail: null, condition: null };
   if (similar.length && !c.sensitive) {
     const req = buildRequest('merge', {
@@ -457,7 +542,7 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
   }
 
   try {
-    guarded(db, gen, () => {
+    guarded(db, run, () => {
       // Every cited record and the merge target must still exist at write time.
       if (evidenceRows(db, input.evidence ?? []).length !== (input.evidence ?? []).length) throw new ForgottenDuringCompile('cited record gone');
       if (decision.target && !getItem(db, decision.target)) throw new ForgottenDuringCompile('merge target gone');
@@ -487,16 +572,34 @@ class ProtectedTarget extends Error {
   override name = 'ProtectedTarget';
 }
 
-/** A live item of this kind with one of these gists already cites the record. */
+/**
+ * A retry of an aborted run (F10, M-final-2 N10): a live item of this kind already cites the record and says
+ * the same thing. "Same" is an exact gist or a reworded one: at least SAME_GIST_RATIO of the smaller gist's
+ * content keys shared. The kind + origin record alone is not enough: one user line often yields two facts of
+ * the same kind ("我叫阿澄，在马德里做UI设计").
+ */
+export const SAME_GIST_RATIO = 0.6;
+
+export function sameGist(a: string, b: string): boolean {
+  if (a === b) return true;
+  const ka = contentKeys(a);
+  const kb = contentKeys(b);
+  if (!ka.size || !kb.size) return false;
+  let shared = 0;
+  for (const k of ka) if (kb.has(k)) shared++;
+  return shared / Math.min(ka.size, kb.size) >= SAME_GIST_RATIO;
+}
+
 function alreadyApplied(db: Db, kind: string, gists: (string | null)[], recordId: string): boolean {
   const g = gists.filter((x): x is string => !!x);
   if (!g.length) return false;
-  return !!db
+  const live = db
     .prepare(
-      `SELECT 1 FROM items i JOIN item_evidence e ON e.item_id = i.item_id
-       WHERE e.record_id = ? AND i.kind = ? AND i.status NOT IN ('superseded', 'archived') AND i.gist IN (${g.map(() => '?').join(',')}) LIMIT 1`,
+      `SELECT i.gist FROM items i JOIN item_evidence e ON e.item_id = i.item_id
+       WHERE e.record_id = ? AND i.kind = ? AND i.status NOT IN ('superseded', 'archived')`,
     )
-    .get(recordId, kind, ...g);
+    .all(recordId, kind) as { gist: string }[];
+  return live.some((i) => g.some((x) => sameGist(i.gist, x)));
 }
 
 /**
@@ -588,7 +691,7 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
 
 // ---- step 5: profile rewrite ----
 
-async function rewriteProfile(db: Db, client: ModelClient, budget: number, gen: number): Promise<boolean> {
+async function rewriteProfile(db: Db, client: ModelClient, budget: number, run: RunCtx): Promise<boolean> {
   const items = db
     .prepare(
       `SELECT * FROM items WHERE status = 'confirmed' AND sensitivity = 'normal' AND suppressed = 0 AND parent_id IS NULL
@@ -601,6 +704,7 @@ async function rewriteProfile(db: Db, client: ModelClient, budget: number, gen: 
     db.prepare('DELETE FROM flags WHERE name = ?').run(PROFILE_DIRTY);
     return false;
   }
+  readItems(db, run, picked);
   const req = buildRequest('profile', {
     budget: String(budget),
     items: picked.map((i) => `[${i.kind}, ${i.importance}] ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`).join('\n'),
@@ -608,7 +712,7 @@ async function rewriteProfile(db: Db, client: ModelClient, budget: number, gen: 
   const text = parseProfile(await client.complete(req));
   const tokens = estimateTokens(text);
   if (tokens > budget) throw Object.assign(new Error('profile over budget'), { name: 'SchemaError', task: 'profile' });
-  guarded(db, gen, () => {
+  guarded(db, run, () => {
     // Every picked item must still exist with the text the model saw; otherwise the text may describe something forgotten.
     for (const i of picked) {
       const cur = getItem(db, i.item_id);
@@ -622,7 +726,7 @@ async function rewriteProfile(db: Db, client: ModelClient, budget: number, gen: 
 
 // ---- forget rewrite queue (04 §4.14, audit N12) ----
 
-async function drainRewriteQueue(db: Db, client: ModelClient, gen: number): Promise<number> {
+async function drainRewriteQueue(db: Db, client: ModelClient, run: RunCtx): Promise<number> {
   const queued = db.prepare("SELECT item_id FROM rewrite_queue WHERE reason = 'forget' ORDER BY queued_ts, rowid").all() as { item_id: string }[];
   let n = 0;
   for (const { item_id } of queued) {
@@ -631,12 +735,14 @@ async function drainRewriteQueue(db: Db, client: ModelClient, gen: number): Prom
     const recs = db
       .prepare(`SELECT r.record_id, r.role, r.source, r.content FROM item_evidence e JOIN records r ON r.record_id = e.record_id WHERE e.item_id = ? AND e.relation != 'contradicts' ORDER BY r.rowid`)
       .all(item_id) as { record_id: string; role: string; source: string; content: string }[];
+    readItems(db, run, [item]);
+    for (const r of recs) run.records.add(r.record_id);
     const req = buildRequest('rewrite', {
       kind: item.kind,
       records: recs.map((r, n) => `[r${n + 1}] ${r.role}/${r.source}: ${r.content.replace(/\s+/g, ' ').trim()}`).join('\n') || '(none)',
     });
     const out = parseRewrite(await client.complete(req));
-    guarded(db, gen, () => {
+    guarded(db, run, () => {
       const cur = getItem(db, item_id);
       if (!cur) throw new ForgottenDuringCompile('rewrite target gone');
       updateItem(db, item_id, cur.version, { gist: out.gist, detail: out.detail }, 'compiler');

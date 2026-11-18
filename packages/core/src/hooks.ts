@@ -13,10 +13,11 @@ import { HandleMap, renderMemoryBlock } from './retrieve/render.ts';
 import { resolveConfig, type RetrieveConfig } from './retrieve/config.ts';
 import { recall } from './retrieve/recall.ts';
 import { countUserTopicUse } from './retrieve/use.ts';
+import { estimateTokens } from './retrieve/tokens.ts';
 import { allEntries, type RecallResult } from './retrieve/types.ts';
 import type { ItemRow } from './store/items.ts';
 import type { ModelClient } from './compile/model.ts';
-import { compile, recordCompileError, uncompiledUserTurns, type CompileOptions, type CompileResult } from './compile/compile.ts';
+import { compile, compiledThrough, recordCompileError, uncompiledUserTurns, type CompileOptions, type CompileResult } from './compile/compile.ts';
 
 export interface SessionStartResult {
   session_id: string;
@@ -54,7 +55,11 @@ function openFresh(db: Db, hostSessionId: string | undefined, now: number): Sess
   };
 }
 
-/** Synchronous start for hosts without a compiler: closes open sessions, opens one, reads the snapshot. */
+/**
+ * Synchronous start for hosts without a compiler: closes open sessions, opens one, reads the snapshot. It
+ * never compiles, so the new session's profile does not hold what was said in the closed one. Prefer
+ * `startSession` with a compiler; `turn()` with a compiler catches up on the next message.
+ */
 export function sessionStart(db: Db, opts: { hostSessionId?: string; now?: number } = {}): SessionStartResult {
   const now = opts.now ?? nowTs();
   return tx(db, () => {
@@ -209,23 +214,38 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
  */
 function addStanding(db: Db, recalled: RecallResult, sessionId: string, now: number, config: RetrieveConfig, profileIds: string[]): void {
   if (config.standing_injections <= 0) return;
-  const shown = (db.prepare('SELECT count(*) n FROM injections WHERE session_id = ?').get(sessionId) as { n: number }).n;
+  // Only the user's own turns use up the slots; host text (cron, notifications) does not (M-final-2 N2).
+  const shown = (
+    db.prepare("SELECT count(*) n FROM injections i JOIN records r ON r.record_id = i.record_id WHERE i.session_id = ? AND r.source = 'user'").get(sessionId) as { n: number }
+  ).n;
   if (shown >= config.standing_injections) return;
   const skip = new Set([...profileIds, ...allEntries(recalled).map((e) => e.item.item_id)]);
-  const standing = (
+  // Same filters as recall (status, validity, scope: only global, since preTurn passes no topic scopes), then
+  // newest first, capped by count and by their own token budget (M-final-2 N1).
+  const pool = (
     db
       .prepare(
         `SELECT * FROM items WHERE kind IN ('directive', 'boundary') AND status = 'confirmed' AND importance >= 3
-           AND sensitivity = 'normal' AND suppressed = 0 AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
-         ORDER BY importance DESC, created_tick ASC`,
+           AND sensitivity = 'normal' AND suppressed = 0 AND scope = 'global' AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
+         ORDER BY updated_ts DESC, created_tick DESC`,
       )
       .all(now) as unknown as ItemRow[]
   ).filter((i) => !skip.has(i.item_id));
+  const standing: ItemRow[] = [];
+  let tokens = 0;
+  for (const item of pool) {
+    if (standing.length >= config.standing_max) break;
+    const t = estimateTokens(`- #a00 [${item.kind}] ${item.gist}${item.condition ? ` | if: ${item.condition}` : ''}`);
+    if (tokens + t > config.standing_budget_tokens) break;
+    standing.push(item);
+    tokens += t;
+  }
   if (!standing.length) return;
   recalled.entries = [
     ...standing.map((item) => ({ item, score: 1, relevance: 0, children: [], ruleToday: null, counterclaim: null })),
     ...recalled.entries,
   ];
+  recalled.tokens += tokens;
 }
 
 export interface ToolEvent {
@@ -303,6 +323,16 @@ export interface TurnResult extends PreTurnResult {
   background: Promise<void> | null;
 }
 
+/** A closed logical session still has records past the compile watermark. */
+function closedUncompiled(db: Db): boolean {
+  return !!db
+    .prepare(
+      `SELECT 1 FROM sessions s WHERE s.end_ts IS NOT NULL AND s.compiled = 0
+         AND EXISTS (SELECT 1 FROM records r WHERE r.session_id = s.session_id AND r.rowid > ?) LIMIT 1`,
+    )
+    .get(compiledThrough(db));
+}
+
 /** One compile at a time per database: a rollover compile waits for a running background one. */
 const inflight = new WeakMap<Db, Promise<void>>();
 
@@ -354,6 +384,13 @@ export async function turn(db: Db, input: PreTurnInput, opts: TurnOptions = {}):
         compiled = await safeCompile(db, opts.compiler, { now, ...opts.compileOptions });
       }
     }
+  }
+
+  // A session closed without compiling (sync sessionStart, or a failed rollover compile) is compiled before
+  // this turn's injection, so yesterday is not left waiting for compile_every_turns (M-final-2 N4).
+  if (opts.compiler && !compiled && closedUncompiled(db)) {
+    await inflight.get(db);
+    compiled = await safeCompile(db, opts.compiler, { now, ...opts.compileOptions });
   }
 
   const res = preTurn(db, { ...input, now, session_id: sessionId, ...(handles && { handles }), skipRolloverCheck: true });

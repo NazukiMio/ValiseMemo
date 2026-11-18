@@ -37,8 +37,8 @@ export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (
   forget range [--from TIME] [--to TIME] [--yes]     (from inclusive, to exclusive)
   export [<dir>]                                     (no dir: JSON to stdout)
 
-TIME is epoch seconds, YYYY-MM-DD (local midnight in --tz, else VALISE_TZ, else the system time zone)
-or an ISO date-time (with its own offset; none means UTC).
+TIME is epoch seconds, YYYY-MM-DD (start of that day) or YYYY-MM-DDTHH:MM[:SS] (local time), both in
+--tz, else VALISE_TZ, else the system time zone; or an ISO date-time with Z or +HH:MM (that instant).
 Exit codes: 0 ok, 1 error or aborted, 2 nothing matched.
 `;
 
@@ -336,16 +336,23 @@ function parseLimit(s: string | undefined): number | undefined {
 }
 
 /**
- * Epoch seconds, `YYYY-MM-DD` as local midnight in `tz` (DST-correct, M-final F14), or an ISO date-time.
+ * Epoch seconds; `YYYY-MM-DD` as the start of that local day in `tz`; `YYYY-MM-DD[T ]HH:MM[:SS]` without an
+ * offset as local time in `tz`; anything with `Z` or `±HH:MM` as that absolute instant. DST-correct: a local
+ * time that does not exist (a spring-forward gap, e.g. midnight in America/Santiago on 2026-09-06) gives the
+ * first valid instant after it; one that happens twice gives the first (M-final F14, M-final-2 N11).
  * `tz` defaults to the system time zone.
  */
 export function parseTime(s: string, flag = 'time', tz: string = Intl.DateTimeFormat().resolvedOptions().timeZone): number {
   if (/^\d+$/.test(s)) return Number(s);
-  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-  if (day) {
-    const utc = Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3])) / 1000;
-    if (Number.isNaN(utc) || new Date(utc * 1000).toISOString().slice(0, 10) !== s) throw new UsageError(`invalid ${flag}: ${s}`);
-    return localMidnight(utc, tz);
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  if (m) {
+    const [y, mo, d, h, mi, sec] = [1, 2, 3, 4, 5, 6].map((i) => Number(m[i] ?? 0)) as [number, number, number, number, number, number];
+    const wall = Date.UTC(y, mo - 1, d, h, mi, sec) / 1000;
+    const back = new Date(wall * 1000);
+    if (Number.isNaN(wall) || back.getUTCDate() !== d || back.getUTCHours() !== h || back.getUTCMinutes() !== mi || h > 23 || sec > 59) {
+      throw new UsageError(`invalid ${flag}: ${s}`);
+    }
+    return localToInstant(wall, tz);
   }
   const ms = Date.parse(s);
   if (Number.isNaN(ms)) throw new UsageError(`invalid ${flag}: ${s}`);
@@ -358,11 +365,20 @@ function offsetAt(ts: number, tz: string): number {
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) / 1000 - Math.floor(ts / 60) * 60;
 }
 
-/** The instant the local date `utcMidnight` (that date at 00:00 UTC) starts in `tz`. */
-function localMidnight(utcMidnight: number, tz: string): number {
-  let t = utcMidnight - offsetAt(utcMidnight, tz);
-  t = utcMidnight - offsetAt(t, tz); // the offset at the answer can differ across a DST change
-  return t;
+/** Local wall time of `ts` in `tz`, as seconds on the UTC scale (for comparing with a wanted wall time). */
+function wallAt(ts: number, tz: string): number {
+  return ts + offsetAt(ts, tz);
+}
+
+/**
+ * The first instant whose wall time in `tz` is at or after `wall` (wall time as seconds on the UTC scale).
+ * Tries the offsets in force half a day before, at, and half a day after; one of them is right for any zone
+ * with at most one change in that window.
+ */
+function localToInstant(wall: number, tz: string): number {
+  const cands = [wall - 43_200, wall, wall + 43_200].map((probe) => wall - offsetAt(probe, tz));
+  const ok = cands.filter((t) => wallAt(t, tz) >= wall).sort((a, b) => a - b);
+  return ok[0] ?? Math.max(...cands);
 }
 
 function fmtTs(ts: number | null | undefined): string {
