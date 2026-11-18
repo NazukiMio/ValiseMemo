@@ -1,0 +1,256 @@
+import { type Db, tx, nowTs, setFlag, afterCommit, truncateWal, WAL_PENDING } from './db.ts';
+import { audit, type Actor } from './audit.ts';
+import { LockedItem } from './items.ts';
+
+// Two paths (04 §4.6, 05 §5.10):
+//
+// User forgetting ("忘掉这件事", "清空某段时间"): delete raw records and cascade along lineage.
+// - items supported only by deleted records are deleted, and so are exception children with no
+//   evidence of their own;
+// - items (and children) that still have other evidence are kept and queued for the compiler to rewrite;
+// - locked items are never deleted by a non-user actor and never rewritten by the compiler: they are
+//   queued as forget_locked for the user;
+// - every copy of the content is dropped: snapshots, injection logs (by trigger record, recalled item,
+//   staging_ids, handoff_from), staging rows, intake rows, handoff cards;
+// - the audit log keeps only counts.
+//
+// Retention expiry (expireRecords): deletes records and their raw-text copies only. Items stay; their
+// evidence rows go with the records ("evidence expired"). Retention is a privacy knob, not forgetting.
+//
+// Both end with an FTS merge and a WAL truncate so no plaintext is left on disk.
+
+export interface ForgetResult {
+  records: number;
+  itemsDeleted: number;
+  /** Queued with reason = forget: the compiler rewrites them. */
+  itemsQueuedForRewrite: number;
+  /** Queued with reason = forget_locked: the user decides (05 §5.12). */
+  itemsQueuedForUser: number;
+  snapshotsDropped: number;
+  injectionsDropped: number;
+  feedbackDropped: number;
+  /** True if the WAL could not be truncated yet (reader open, or called inside an outer transaction). */
+  residueMayRemain: boolean;
+}
+
+export interface ExpireResult {
+  records: number;
+  evidenceDetached: number;
+  injectionsDropped: number;
+  residueMayRemain: boolean;
+}
+
+export function forgetRecords(db: Db, recordIds: string[], actor: Actor = 'user'): ForgetResult {
+  return withTruncate(db, () => purge(db, recordIds, [], actor));
+}
+
+/** Forget one item and the records it came from. */
+export function forgetItem(db: Db, itemId: string, actor: Actor = 'user'): ForgetResult {
+  return withTruncate(db, () => {
+    const it = db.prepare('SELECT locked FROM items WHERE item_id = ?').get(itemId) as { locked: number } | undefined;
+    if (it?.locked && actor !== 'user') throw new LockedItem(`${itemId} is locked; only the user can forget it`);
+    const recs = db.prepare('SELECT record_id FROM item_evidence WHERE item_id = ?').all(itemId) as { record_id: string }[];
+    return purge(db, recs.map((r) => r.record_id), [itemId], actor);
+  });
+}
+
+/** "清空某段时间": forget every record, feedback row and audit text with from <= ts < to. */
+export function forgetRange(db: Db, fromTs: number, toTs: number, actor: Actor = 'user'): ForgetResult {
+  return withTruncate(db, () => {
+    const recs = db.prepare('SELECT record_id FROM records WHERE ts >= ? AND ts < ?').all(fromTs, toTs) as { record_id: string }[];
+    return purge(db, recs.map((r) => r.record_id), [], actor, [fromTs, toTs]);
+  });
+}
+
+/** Retention: delete records older than beforeTs without cascading to items (05 §5.10). */
+export function expireRecords(db: Db, beforeTs: number, actor: Actor = 'compiler'): ExpireResult {
+  return withTruncate(db, () => {
+    const recordIds = (db.prepare('SELECT record_id FROM records WHERE ts < ?').all(beforeTs) as { record_id: string }[]).map((r) => r.record_id);
+    const evidenceDetached = countIn(db, 'SELECT count(*) n FROM item_evidence WHERE record_id IN', recordIds);
+    const { injectionsDropped } = dropRawCopies(db, recordIds, new Set());
+    if (recordIds.length) db.exec("INSERT INTO records_fts(records_fts) VALUES ('optimize')");
+    const res = { records: recordIds.length, evidenceDetached, injectionsDropped, residueMayRemain: false };
+    audit(db, actor, 'expire', 'records', undefined, { records: res.records, evidence_detached: evidenceDetached });
+    return res;
+  });
+}
+
+function withTruncate<T extends { residueMayRemain: boolean }>(db: Db, fn: () => T): T {
+  const nested = db.isTransaction;
+  const res = tx(db, fn);
+  if (nested) {
+    // Checkpointing inside a transaction fails; do it once the outermost tx() commits.
+    setFlag(db, WAL_PENDING, '1');
+    afterCommit(db, () => void truncateWal(db));
+    res.residueMayRemain = true;
+  } else {
+    res.residueMayRemain = !truncateWal(db);
+  }
+  return res;
+}
+
+type QueueReason = 'forget' | 'forget_locked';
+
+function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Actor, range?: [number, number]): ForgetResult {
+  const recordIds = existing(db, 'records', 'record_id', recordIdsIn);
+  const recSet = new Set(recordIds);
+
+  const independentEvidence = (itemId: string): number =>
+    (db.prepare('SELECT record_id FROM item_evidence WHERE item_id = ?').all(itemId) as { record_id: string }[]).filter(
+      (e) => !recSet.has(e.record_id),
+    ).length;
+  const isLocked = (itemId: string): boolean =>
+    (db.prepare('SELECT locked FROM items WHERE item_id = ?').get(itemId) as { locked: number }).locked === 1;
+
+  // 1. classify
+  const toDelete = new Set<string>();
+  const queue = new Map<string, QueueReason>();
+  const detach = new Set<string>(); // children kept after their parent is deleted
+  const deleteOrQueue = (id: string) => {
+    if (isLocked(id) && actor !== 'user') queue.set(id, 'forget_locked');
+    else toDelete.add(id);
+  };
+  for (const id of existing(db, 'items', 'item_id', forcedItemIds)) toDelete.add(id);
+  const affected = selectIn<{ item_id: string }>(db, 'SELECT DISTINCT item_id FROM item_evidence WHERE record_id IN', recordIds).map((r) => r.item_id);
+  for (const id of affected) {
+    if (toDelete.has(id)) continue;
+    if (independentEvidence(id) === 0) deleteOrQueue(id);
+    else queue.set(id, isLocked(id) ? 'forget_locked' : 'forget');
+  }
+  // exception children of deleted items: kept (detached, queued) if they have evidence of their own
+  for (const stack = [...toDelete]; stack.length; ) {
+    const parent = stack.pop()!;
+    for (const c of db.prepare('SELECT item_id FROM items WHERE parent_id = ?').all(parent) as { item_id: string }[]) {
+      const id = c.item_id;
+      if (toDelete.has(id)) continue;
+      if (queue.has(id) || independentEvidence(id) > 0) {
+        detach.add(id);
+        if (!queue.has(id)) queue.set(id, isLocked(id) ? 'forget_locked' : 'forget');
+      } else if (isLocked(id) && actor !== 'user') {
+        detach.add(id);
+        queue.set(id, 'forget_locked');
+      } else {
+        toDelete.add(id);
+        stack.push(id);
+      }
+    }
+  }
+  const deleted = [...toDelete];
+  const tainted = new Set([...toDelete, ...queue.keys()]);
+
+  // 2. snapshots built from tainted items
+  const snapshots = (db.prepare('SELECT snapshot_id, item_ids FROM profile_snapshots').all() as { snapshot_id: string; item_ids: string }[])
+    .filter((s) => (JSON.parse(s.item_ids) as string[]).some((id) => tainted.has(id)))
+    .map((s) => s.snapshot_id);
+
+  // 3. feedback and audit text in the range (M6)
+  let feedbackDropped = 0;
+  if (range) {
+    feedbackDropped = Number(db.prepare('DELETE FROM feedback WHERE ts >= ? AND ts < ?').run(range[0], range[1]).changes);
+    db.prepare('UPDATE audit_log SET before = NULL, after = NULL WHERE ts >= ? AND ts < ?').run(range[0], range[1]);
+  }
+
+  // 4. raw-text copies and injection logs, then snapshots and items
+  const { injectionsDropped } = dropRawCopies(db, recordIds, tainted);
+  runIn(db, 'UPDATE injections SET snapshot_id = NULL WHERE snapshot_id IN', snapshots);
+  runIn(db, 'DELETE FROM profile_snapshots WHERE snapshot_id IN', snapshots);
+
+  runIn(db, 'UPDATE items SET parent_id = NULL, updated_ts = ' + nowTs() + ', version = version + 1 WHERE item_id IN', [...detach]);
+  runIn(db, 'UPDATE items SET supersedes_id = NULL WHERE supersedes_id IN', deleted);
+  runIn(db, 'UPDATE intake SET promoted_item_id = NULL WHERE promoted_item_id IN', deleted);
+  runIn(db, 'DELETE FROM audit_log WHERE target IN', deleted);
+  runIn(db, 'DELETE FROM rewrite_queue WHERE item_id IN', deleted);
+  runIn(db, 'DELETE FROM items WHERE item_id IN', deleted);
+
+  const q = db.prepare(
+    `INSERT INTO rewrite_queue (item_id, reason, queued_ts) VALUES (?, ?, ?)
+     ON CONFLICT(item_id) DO UPDATE SET reason = CASE WHEN excluded.reason = 'forget_locked' THEN excluded.reason ELSE reason END`,
+  );
+  for (const [id, reason] of queue) q.run(id, reason, nowTs());
+  if (snapshots.length || tainted.size) setFlag(db, 'profile_dirty', '1');
+
+  // FTS5 deletes are markers until segments merge; merge so no old tokens remain on disk.
+  if (recordIds.length) db.exec("INSERT INTO records_fts(records_fts) VALUES ('optimize')");
+
+  const reasons = [...queue.values()];
+  const res: ForgetResult = {
+    records: recordIds.length,
+    itemsDeleted: deleted.length,
+    itemsQueuedForRewrite: reasons.filter((r) => r === 'forget').length,
+    itemsQueuedForUser: reasons.filter((r) => r === 'forget_locked').length,
+    snapshotsDropped: snapshots.length,
+    injectionsDropped,
+    feedbackDropped,
+    residueMayRemain: false,
+  };
+  const { residueMayRemain: _r, ...counts } = res;
+  audit(db, actor, 'forget', 'records', undefined, counts);
+  return res;
+}
+
+/**
+ * Drops records and every raw-text copy of them: staging rows, intake rows, handoff cards, and injection
+ * logs that were triggered by them, rendered a dropped staging row or handoff, or recalled a tainted item.
+ * Shared by forgetting and retention. Injections that only used a dropped snapshot keep their row; the
+ * caller clears the link.
+ */
+function dropRawCopies(db: Db, recordIds: string[], taintedItems: Set<string>): { injectionsDropped: number } {
+  const recSet = new Set(recordIds);
+  const stagingIds = new Set(
+    selectIn<{ staging_id: string }>(db, 'SELECT staging_id FROM staging WHERE record_id IN', recordIds).map((r) => r.staging_id),
+  );
+  const sessions = new Set(
+    selectIn<{ session_id: string }>(db, 'SELECT DISTINCT session_id FROM records WHERE record_id IN', recordIds).map((r) => r.session_id),
+  );
+  const injIds = (
+    db.prepare('SELECT injection_id, record_id, item_ids, staging_ids, handoff_from FROM injections').all() as {
+      injection_id: string;
+      record_id: string;
+      item_ids: string;
+      staging_ids: string;
+      handoff_from: string | null;
+    }[]
+  )
+    .filter(
+      (i) =>
+        recSet.has(i.record_id) ||
+        (i.handoff_from !== null && sessions.has(i.handoff_from)) ||
+        (JSON.parse(i.staging_ids) as string[]).some((s) => stagingIds.has(s)) ||
+        (JSON.parse(i.item_ids) as { item_id: string }[]).some((x) => taintedItems.has(x.item_id)),
+    )
+    .map((i) => i.injection_id);
+
+  runIn(db, 'UPDATE feedback SET injection_id = NULL WHERE injection_id IN', injIds);
+  runIn(db, 'DELETE FROM injections WHERE injection_id IN', injIds);
+  runIn(db, 'DELETE FROM staging WHERE record_id IN', recordIds);
+  runIn(db, 'DELETE FROM intake WHERE record_id IN', recordIds);
+  runIn(db, 'UPDATE sessions SET handoff = NULL, handoff_expired = 1 WHERE session_id IN', [...sessions]);
+  runIn(db, 'DELETE FROM records WHERE record_id IN', recordIds);
+  return { injectionsDropped: injIds.length };
+}
+
+const CHUNK = 500;
+
+function selectIn<T>(db: Db, sqlPrefix: string, ids: string[]): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const part = ids.slice(i, i + CHUNK);
+    out.push(...(db.prepare(`${sqlPrefix} (${part.map(() => '?').join(',')})`).all(...part) as T[]));
+  }
+  return out;
+}
+
+function countIn(db: Db, sqlPrefix: string, ids: string[]): number {
+  return selectIn<{ n: number }>(db, sqlPrefix, ids).reduce((a, r) => a + r.n, 0);
+}
+
+function runIn(db: Db, sqlPrefix: string, ids: string[]): void {
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const part = ids.slice(i, i + CHUNK);
+    db.prepare(`${sqlPrefix} (${part.map(() => '?').join(',')})`).run(...part);
+  }
+}
+
+function existing(db: Db, table: string, col: string, ids: string[]): string[] {
+  return selectIn<Record<string, string>>(db, `SELECT ${col} FROM ${table} WHERE ${col} IN`, [...new Set(ids)]).map((r) => r[col]!);
+}

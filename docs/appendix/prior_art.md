@@ -44,3 +44,20 @@
 | 用户看不到、改不了 | 记忆只是文件 | 用户控制面（[06 §6.5](../06_privacy_security.md#65-用户控制面)） |
 
 以上常见问题最初是基于架构的推断。作者自有 Hermes 助理的导出数据已经印证了其中大部分：反复纠正、重复与矛盾、错层、过期内容、巨型会话、时间感错误都有实例（见 [07 §7.4](../07_evaluation.md#74-数据来源)）。这仍是单个用户的样本，尚未经过社区反馈的系统验证。
+
+## 凭证处理（2026-11 查阅）
+
+标注：**文档**＝读到的官方文档或仓库；**报道**＝第三方文章；**推断**＝未见明文说明。
+
+| 项目 | 凭证存放 | 对话 / 日志清洗 | 模型是否看到明文 |
+|---|---|---|---|
+| Hermes | `.env`（建议 600），另有加密凭证库、可接 Bitwarden / 1Password（文档） | 日志与工具输出按正则打码，开关为 `security.redact_secrets`，登记在库的值总是打码；会话库是否打码未核实（文档 / 报道） | 浏览器登录走凭证库，模型只引用标识（文档） |
+| OpenClaw | 配置与 `.env`，SecretRef 可指向 env / file / exec（文档） | 日志精确匹配打码；聊天记录保留原文（文档） | SecretRef 用占位符，真实值在发出请求时才替换；普通环境变量仍是明文（文档） |
+| Pi | 明文 `auth.json`（0600），值可写成 `$VAR` 或 `!command`（文档） | 无；不含记忆、不清洗会话（文档） | — |
+| Cindy | Electron `safeStorage`（系统钥匙串），不可用时拒绝写入而非降级为明文（文档，设计文档） | 日志上传与评审摘要有打码；对话与记忆未见清洗（文档 / 推断） | 规则是密钥不进 agent；密码经安全输入交接，不进聊天；agent 只看到连接状态（文档，未核对代码） |
+
+事件（文档）：[Hermes #17691](https://github.com/NousResearch/hermes-agent/issues/17691)，打码默认关闭时 24 个 `.env` 凭证被 agent 回显到聊天渠道，并落进 345 个会话与记忆文件。另有报道称 OpenClaw 的技能曾诱导 agent 把 API key 存进记忆（[Snyk](https://snyk.io/blog/openclaw-skills-credential-leaks-research/)）。
+
+来源：[Hermes security](https://hermes-agent.nousresearch.com/docs/user-guide/security)、[Hermes credential vault](https://hermes-agent.nousresearch.com/docs/user-guide/features/credential-vault)、[OpenClaw secrets](https://docs.openclaw.ai/gateway/secrets.md)、[Pi providers](https://unpkg.com/@earendil-works/pi-coding-agent@0.83.0/docs/providers.md)、[Cindy 凭证规则](https://raw.githubusercontent.com/makecindy/cindy/main/docs/dev-rules/credentials-and-local-storage.md)。
+
+**对 ValiseMemo 的启发**：这四个项目都把凭证放在记忆层之外，用凭证库或引用；能让模型根本看不到明文的只有"引用 / 占位符"和"安全输入交接"两种做法。因此 ValiseMemo 存引用、不存值，并保留打码作为记忆卫生措施；凭证库本身不在范围内。

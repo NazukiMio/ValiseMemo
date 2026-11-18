@@ -1,0 +1,324 @@
+import { type Db, tx, newId, nowTs } from './db.ts';
+import { audit, type Actor } from './audit.ts';
+import { currentTick, getRecord, type Sensitivity } from './records.ts';
+import { redact } from '../capture/redact.ts';
+
+export type Partition = 'user' | 'relation' | 'self' | 'procedural';
+export type Kind =
+  | 'preference' | 'fact' | 'directive' | 'boundary' | 'plan' | 'event' | 'persona'
+  | 'style' | 'procedure' | 'commitment' | 'rule' | 'environment' | 'pointer';
+export type Status = 'candidate' | 'tentative' | 'confirmed' | 'contested' | 'superseded' | 'archived';
+export type SourceType = 'user_stated' | 'user_confirmed' | 'assistant_inferred' | 'subagent';
+export type EvidenceRelation = 'origin' | 'supports' | 'contradicts';
+
+export const KINDS: readonly Kind[] = [
+  'preference', 'fact', 'directive', 'boundary', 'plan', 'event', 'persona',
+  'style', 'procedure', 'commitment', 'rule', 'environment', 'pointer',
+];
+export const GIST_MAX_CHARS = 120;
+
+export interface ItemRow {
+  item_id: string;
+  partition: Partition;
+  kind: Kind;
+  gist: string;
+  detail: string | null;
+  status: Status;
+  importance: number;
+  source_type: SourceType;
+  sensitivity: Sensitivity;
+  scope: string;
+  parent_id: string | null;
+  condition: string | null;
+  supersedes_id: string | null;
+  valid_from_ts: number | null;
+  valid_to_ts: number | null;
+  suppressed: number;
+  locked: number;
+  evidence_count: number;
+  use_count: number;
+  last_used_tick: number | null;
+  last_evidence_tick: number;
+  created_tick: number;
+  updated_ts: number;
+  version: number;
+}
+
+// ---- state machine (04 §4.5) ----
+// Physical deletion (discard of a candidate, user forget) is not a status and lives outside this table.
+
+const TRANSITIONS: Record<Status, readonly Status[]> = {
+  candidate: ['tentative', 'confirmed', 'archived'],
+  tentative: ['confirmed', 'superseded', 'archived'],
+  confirmed: ['contested', 'superseded', 'archived'],
+  contested: ['confirmed', 'superseded', 'archived'],
+  superseded: ['archived'],
+  // Revival when new evidence arrives for an archived item.
+  archived: ['tentative', 'confirmed'],
+};
+
+export function canTransition(from: Status, to: Status): boolean {
+  return TRANSITIONS[from].includes(to);
+}
+
+/** Which statuses go into the memory block on their own (search-only ones excluded). */
+export function isInjectable(status: Status): boolean {
+  return status === 'tentative' || status === 'confirmed' || status === 'contested';
+}
+
+/** Initial status for a new item from where it came from (04 §4.5, 06 §6.3). */
+export function initialStatus(sourceType: SourceType): Status {
+  return sourceType === 'user_stated' || sourceType === 'user_confirmed' ? 'confirmed' : 'tentative';
+}
+
+export class VersionConflict extends Error {}
+export class LockedItem extends Error {}
+export class IllegalTransition extends Error {}
+
+// ---- create / read ----
+
+export interface CreateItemInput {
+  partition: Partition;
+  kind: Kind;
+  gist: string;
+  source_type: SourceType;
+  status?: Status;
+  detail?: string;
+  importance?: 1 | 2 | 3 | 4;
+  sensitivity?: Sensitivity;
+  scope?: string;
+  parent_id?: string;
+  condition?: string;
+  supersedes_id?: string;
+  valid_from_ts?: number;
+  valid_to_ts?: number;
+  locked?: boolean;
+  /** Records this item is derived from; first one is the origin. */
+  evidence?: string[];
+}
+
+export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compiler'): ItemRow {
+  if (!KINDS.includes(input.kind)) throw new Error(`unknown kind: ${input.kind}`);
+  const gist = redact(input.gist).text;
+  if ([...gist].length > GIST_MAX_CHARS) throw new Error(`gist longer than ${GIST_MAX_CHARS} chars`);
+  if (input.locked && actor !== 'user') throw new LockedItem('only the user can create locked (canon) items');
+  if (input.source_type === 'subagent' && input.status && input.status !== 'tentative' && input.status !== 'candidate') {
+    throw new Error('subagent-sourced items can only start as tentative or candidate');
+  }
+  if (input.source_type === 'assistant_inferred' && input.status === 'confirmed') {
+    throw new Error('assistant_inferred items start as tentative or candidate, never confirmed (05 §5.4)');
+  }
+  return tx(db, () => {
+    // Source constraints from the evidence itself (06 §6.3), not from what the caller claims.
+    const evidence = (input.evidence ?? []).map((id) => {
+      const r = getRecord(db, id);
+      if (!r) throw new Error(`evidence record not found: ${id}`);
+      return r;
+    });
+    if (input.source_type === 'user_stated' && actor !== 'user' && !evidence.some((r) => r.source === 'user')) {
+      throw new Error('user_stated items need evidence from a source=user record');
+    }
+    const status = input.status ?? initialStatus(input.source_type);
+    if (status === 'confirmed' && actor !== 'user' && evidence.length > 0 && evidence.every((r) => r.trust === 'low')) {
+      throw new Error('an item whose evidence is all trust=low cannot be confirmed');
+    }
+    const tick = currentTick(db);
+    const row: ItemRow = {
+      item_id: newId('it'),
+      partition: input.partition,
+      kind: input.kind,
+      gist,
+      detail: input.detail == null ? null : redact(input.detail).text,
+      status,
+      importance: input.importance ?? 2,
+      source_type: input.source_type,
+      sensitivity: input.sensitivity ?? 'normal',
+      scope: input.scope ?? 'global',
+      parent_id: input.parent_id ?? null,
+      condition: input.condition == null ? null : redact(input.condition).text,
+      supersedes_id: input.supersedes_id ?? null,
+      valid_from_ts: input.valid_from_ts ?? null,
+      valid_to_ts: input.valid_to_ts ?? null,
+      suppressed: 0,
+      locked: input.locked ? 1 : 0,
+      evidence_count: Math.max(1, input.evidence?.length ?? 1),
+      use_count: 0,
+      last_used_tick: null,
+      last_evidence_tick: tick,
+      created_tick: tick,
+      updated_ts: nowTs(),
+      version: 1,
+    };
+    const cols = Object.keys(row) as (keyof ItemRow)[];
+    db.prepare(`INSERT INTO items (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(
+      ...cols.map((c) => row[c]),
+    );
+    (input.evidence ?? []).forEach((recordId, i) => {
+      db.prepare('INSERT INTO item_evidence (item_id, record_id, relation) VALUES (?, ?, ?)').run(
+        row.item_id,
+        recordId,
+        i === 0 ? 'origin' : 'supports',
+      );
+    });
+    // Metadata only: gist / detail / condition stay out of the audit log (M0-fix-3 H3).
+    const { gist: _g, detail: _d, condition: _c, ...meta } = row;
+    audit(db, actor, 'create', row.item_id, undefined, meta);
+    return row;
+  });
+}
+
+export function getItem(db: Db, itemId: string): ItemRow | undefined {
+  return db.prepare('SELECT * FROM items WHERE item_id = ?').get(itemId) as ItemRow | undefined;
+}
+
+function mustGet(db: Db, itemId: string): ItemRow {
+  const it = getItem(db, itemId);
+  if (!it) throw new Error(`item not found: ${itemId}`);
+  return it;
+}
+
+// ---- update ----
+
+export type ItemPatch = Partial<
+  Pick<ItemRow, 'gist' | 'detail' | 'importance' | 'sensitivity' | 'scope' | 'condition' | 'valid_from_ts' | 'valid_to_ts' | 'suppressed' | 'locked'>
+>;
+
+const PATCHABLE: ReadonlySet<string> = new Set<keyof ItemPatch>([
+  'gist', 'detail', 'importance', 'sensitivity', 'scope', 'condition', 'valid_from_ts', 'valid_to_ts', 'suppressed', 'locked',
+]);
+
+/**
+ * Optimistic-lock update. Locked items can only be changed by the user.
+ * Only PATCHABLE columns; status goes through setStatus, source_type never changes.
+ */
+export function updateItem(db: Db, itemId: string, expectedVersion: number, patch: ItemPatch, actor: Actor): ItemRow {
+  for (const k of Object.keys(patch)) {
+    if (!PATCHABLE.has(k)) throw new Error(`field not patchable via updateItem: ${JSON.stringify(k)}`);
+  }
+  return tx(db, () => {
+    const before = mustGet(db, itemId);
+    if (before.version !== expectedVersion) throw new VersionConflict(`${itemId}: expected v${expectedVersion}, have v${before.version}`);
+    if (before.locked && actor !== 'user') throw new LockedItem(`${itemId} is locked`);
+    if ('locked' in patch && actor !== 'user') throw new LockedItem('only the user can lock or unlock');
+    const clean: ItemPatch = { ...patch };
+    for (const k of ['gist', 'detail', 'condition'] as const) {
+      const v = clean[k];
+      if (typeof v === 'string') clean[k] = redact(v).text;
+    }
+    if (clean.gist !== undefined && [...clean.gist].length > GIST_MAX_CHARS) throw new Error(`gist longer than ${GIST_MAX_CHARS} chars`);
+    const keys = Object.keys(clean) as (keyof ItemPatch)[];
+    if (keys.length === 0) return before;
+    db.prepare(
+      `UPDATE items SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_ts = ?, version = version + 1 WHERE item_id = ?`,
+    ).run(...keys.map((k) => clean[k] ?? null), nowTs(), itemId);
+    const after = mustGet(db, itemId);
+    audit(db, actor, 'update', itemId, pick(before, keys), pick(after, keys));
+    return after;
+  });
+}
+
+export function setStatus(db: Db, itemId: string, to: Status, actor: Actor, expectedVersion?: number): ItemRow {
+  return tx(db, () => {
+    const before = mustGet(db, itemId);
+    if (expectedVersion !== undefined && before.version !== expectedVersion) throw new VersionConflict(itemId);
+    if (before.locked && actor !== 'user') throw new LockedItem(`${itemId} is locked`);
+    if (before.status === to) return before;
+    // The user may set any status directly (06 §6.5); everyone else follows the state machine.
+    if (actor !== 'user' && !canTransition(before.status, to)) {
+      throw new IllegalTransition(`${before.status} -> ${to}`);
+    }
+    if (to === 'confirmed' && actor !== 'user' && onlyLowTrustEvidence(db, itemId)) {
+      throw new IllegalTransition(`${itemId}: an item whose evidence is all trust=low cannot be confirmed`);
+    }
+    // A superseded item always carries the time it stopped being true (04 §4.4).
+    const validTo = to === 'superseded' ? (before.valid_to_ts ?? nowTs()) : before.valid_to_ts;
+    db.prepare('UPDATE items SET status = ?, valid_to_ts = ?, updated_ts = ?, version = version + 1 WHERE item_id = ?').run(
+      to,
+      validTo,
+      nowTs(),
+      itemId,
+    );
+    audit(
+      db,
+      actor,
+      'status_change',
+      itemId,
+      { status: before.status, ...(validTo !== before.valid_to_ts && { valid_to_ts: before.valid_to_ts }) },
+      { status: to, ...(validTo !== before.valid_to_ts && { valid_to_ts: validTo }) },
+    );
+    return mustGet(db, itemId);
+  });
+}
+
+/** Compiler judged a candidate worthless: drop it, keep only the raw records. */
+export function discardCandidate(db: Db, itemId: string, actor: Actor = 'compiler'): void {
+  tx(db, () => {
+    const it = mustGet(db, itemId);
+    if (it.status !== 'candidate') throw new IllegalTransition(`only candidates can be discarded, ${itemId} is ${it.status}`);
+    const children = (db.prepare('SELECT count(*) n FROM items WHERE parent_id = ?').get(itemId) as { n: number }).n;
+    if (children > 0) {
+      throw new IllegalTransition(`${itemId} has ${children} exception child item(s); discard or re-parent them first`);
+    }
+    db.prepare('DELETE FROM items WHERE item_id = ?').run(itemId);
+    // Earlier audit rows of a discarded candidate may carry its text; keep only a metadata row.
+    db.prepare('DELETE FROM audit_log WHERE target = ?').run(itemId);
+    audit(db, actor, 'discard', itemId, { status: it.status, kind: it.kind });
+  });
+}
+
+/** Time update: old item becomes superseded with valid_to_ts, new item points back to it. */
+export function supersede(db: Db, oldId: string, replacement: CreateItemInput, actor: Actor = 'compiler', at: number = nowTs()): ItemRow {
+  return tx(db, () => {
+    const old = mustGet(db, oldId);
+    if (old.status === 'superseded') throw new IllegalTransition(`${oldId} is already superseded`);
+    // valid_to_ts first, versioned and audited (L1); setStatus then keeps it.
+    db.prepare('UPDATE items SET valid_to_ts = ?, updated_ts = ?, version = version + 1 WHERE item_id = ?').run(at, nowTs(), oldId);
+    audit(db, actor, 'update', oldId, { valid_to_ts: old.valid_to_ts }, { valid_to_ts: at });
+    setStatus(db, oldId, 'superseded', actor);
+    return createItem(db, { ...replacement, supersedes_id: oldId, valid_from_ts: replacement.valid_from_ts ?? at }, actor);
+  });
+}
+
+/** New evidence for an item. Supporting evidence bumps evidence_count and last_evidence_tick. */
+export function addEvidence(db: Db, itemId: string, recordId: string, relation: EvidenceRelation, actor: Actor = 'compiler'): void {
+  tx(db, () => {
+    mustGet(db, itemId);
+    if (!getRecord(db, recordId)) throw new Error(`record not found: ${recordId}`);
+    const r = db
+      .prepare('INSERT OR IGNORE INTO item_evidence (item_id, record_id, relation) VALUES (?, ?, ?)')
+      .run(itemId, recordId, relation);
+    if (r.changes === 0) return;
+    if (relation !== 'contradicts') {
+      db.prepare(
+        'UPDATE items SET evidence_count = evidence_count + 1, last_evidence_tick = ?, updated_ts = ?, version = version + 1 WHERE item_id = ?',
+      ).run(currentTick(db), nowTs(), itemId);
+    }
+    audit(db, actor, 'evidence', itemId, undefined, { record_id: recordId, relation });
+  });
+}
+
+/** "Really used" (05 §5.3 rule 5). Being injected alone must not call this. */
+export function markUsed(db: Db, itemId: string): void {
+  const r = db.prepare('UPDATE items SET use_count = use_count + 1, last_used_tick = ? WHERE item_id = ?').run(currentTick(db), itemId);
+  if (r.changes === 0) throw new Error(`item not found: ${itemId}`);
+}
+
+function onlyLowTrustEvidence(db: Db, itemId: string): boolean {
+  const rows = db
+    .prepare('SELECT r.trust FROM item_evidence e JOIN records r ON r.record_id = e.record_id WHERE e.item_id = ?')
+    .all(itemId) as { trust: string }[];
+  return rows.length > 0 && rows.every((r) => r.trust === 'low');
+}
+
+export function evidenceOf(db: Db, itemId: string): { record_id: string; relation: EvidenceRelation }[] {
+  return db.prepare('SELECT record_id, relation FROM item_evidence WHERE item_id = ?').all(itemId) as unknown as {
+    record_id: string;
+    relation: EvidenceRelation;
+  }[];
+}
+
+function pick<T extends object>(o: T, keys: (keyof T)[]): Partial<T> {
+  const out: Partial<T> = {};
+  for (const k of keys) out[k] = o[k];
+  return out;
+}

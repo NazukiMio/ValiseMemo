@@ -92,6 +92,8 @@ CREATE TABLE items (
 );
 ```
 
+`account` 条目另有一个可选字段 `secret_ref TEXT`：指向宿主密码管理器、环境变量或命令的引用，**永远不是值**；写入时按 06 §6.2 的打码规则检查。该列等 M2 编译需要产出 `account` 条目时再加入表结构（M0 暂不实现）。
+
 `intake` 分区不在本表，单独存放（4.7），从结构上保证外部信息不会混入。
 
 `kind` 取值：
@@ -109,7 +111,8 @@ CREATE TABLE items (
 | `procedure` | 工具用法、SOP | procedural |
 | `commitment` | 助理答应要做、尚未完成的事 | relation |
 | `rule` | 周期性事实的规则与锚点（如轮班周期），注入时由程序推算当前值 | user |
-| `environment` | 运行环境状态（账号、设备、已装工具、在用模型）；注入时标为"使用前查证" | procedural |
+| `environment` | 运行环境状态（账号、设备、已装工具、在用模型）；注入时带 `verify` 标签（使用前查证） | procedural |
+| `account` | agent 自己的账号（服务、用户名、地址）；密码只存引用，见下 | self / procedural |
 | `pointer` | 指向外部内容（skill、文件、任务、链接）的轻索引，`detail` 存目标位置 | 任意 |
 
 示例：
@@ -147,8 +150,8 @@ CREATE TABLE items (
 注入时渲染为（记忆块格式见 [05 §5.2](05_lifecycle.md#52-注入)）：
 
 ```text
-- #a3 [偏好] 交付设计方案时希望分文档输出，正文不要铺垫
-  - #a4 [例外·待确认] 临时问答时可以直接在对话里给完整答案｜条件：用户只是随口提问、没有要交付物时
+- #a3 [preference] 交付设计方案时希望分文档输出，正文不要铺垫
+  - #a4 [exception, tentative] 临时问答时可以直接在对话里给完整答案 | if: 用户只是随口提问、没有要交付物时
 ```
 
 ## 4.5 状态机
@@ -170,17 +173,25 @@ CREATE TABLE items (
      │
      └──(判定为时间更新)──▶ superseded（valid_to_ts 写入，新条目 supersedes_id 指向它）
 
+ confirmed / tentative ──(时间更新，不经过冲突)──▶ superseded
  任意状态 ──(长期低分)──▶ archived（不注入，仍可 search）
+ archived ──(用户或再次出现的新证据)──▶ tentative / confirmed（复活）
  任意状态 ──(用户 forget)──▶ 物理删除 + 级联（见 4.6）
 ```
+
+存储层对来源的强制规则（M0 已实现，06 §6.3 的威胁对策）：
+
+- `user_stated` 条目需要至少一条 `source = user` 的证据记录；例外：actor 是用户本人（控制面 `edit` 直接创建）时不要求，因为用户创建这个动作本身就是陈述。
+- `assistant_inferred` 不能直接 `confirmed`；证据全部是 `trust = low` 的条目，编译和助理不能把它设为 `confirmed`，只有用户可以。
+- `role = user` 与 `source = user` 必须同时成立；其余 role / source 组合目前不额外限制，M1 适配器按需要收紧。
 
 | status | 会被注入吗 | 记忆块中的标签 |
 |---|---|---|
 | `candidate` | 否 | — |
-| `tentative` | 是（检索命中时） | `待确认` |
+| `tentative` | 是（检索命中时） | `tentative` |
 | `confirmed` | 是 | 省略 |
-| `contested` | 是 | `存疑`，并附相互矛盾的两种说法 |
-| `superseded` | 否，问到过去时才检索 | `已过时·至 <日期>` |
+| `contested` | 是 | `contested`，并附相互矛盾的两种说法 |
+| `superseded` | 否，问到过去时才检索 | `superseded until <date>` |
 | `archived` | 否，`search` 显式要求时 | — |
 
 ## 4.6 派生关系（Lineage）与证据
@@ -196,7 +207,8 @@ CREATE TABLE item_evidence (
 
 用途：
 
-- **级联删除**：用户要求忘掉某件事时，删除对应原始记录；只由被删记录支撑的条目一并删除；同时由其他记录支撑的条目，交给编译重写去掉相关内容。常驻画像快照随之重建。
+- **保留期过期不级联**：原始记录到期删除时，删记录及其原文副本（暂存、采集区、续接卡、相关注入日志）并断开证据，条目和画像快照保留（没有证据行的条目即"依据已过期"）。只有用户主动遗忘才级联，且 `locked` 条目永远不被非用户 actor 删除。
+- **级联删除**：用户要求忘掉某件事时，删除对应原始记录；只由被删记录支撑的条目一并删除；同时由其他记录支撑的条目（包括有独立证据的例外子条目，它脱离父条目、`parent_id` 清空）交给编译重写去掉相关内容，不删除；没有任何证据的例外子条目随父条目一起删除；`locked` 条目进重写队列时 `reason = forget_locked`，由控制面提示用户处理，编译不能改。常驻画像快照随之重建。
 - **可解释**：用户问"你为什么觉得我喜欢 X"，可以指出依据。
 
 ## 4.7 采集区（Intake）
@@ -277,7 +289,7 @@ CREATE TABLE audit_log (
 );
 ```
 
-用户的编辑可以按审计日志撤销；`forget` 操作只记录"删了什么类型、多少条"，不保存被删内容本身。
+用户的编辑可以按审计日志撤销；`forget` 操作只记录"删了什么类型、多少条"，不保存被删内容本身。`create` 审计只存元数据，不存要点正文；丢弃候选时清掉它之前的审计行，只留一条 `discard`。按时间段遗忘（`forgetRange`）会把该时段审计行的 `before` / `after` 置空，行本身保留，所以那段时间的编辑不能再撤销。
 
 ## 4.12 逻辑会话
 
@@ -310,6 +322,8 @@ CREATE TABLE injections (
     record_id      TEXT NOT NULL REFERENCES records(record_id),  -- 触发这次注入的用户消息
     snapshot_id    TEXT REFERENCES profile_snapshots(snapshot_id),
     rendered       TEXT NOT NULL,      -- 本轮实际注入的 <memory> 文本
+    staging_ids    TEXT NOT NULL DEFAULT '[]',  -- JSON 数组：本轮 <directives> 用到的暂存指令
+    handoff_from   TEXT,               -- 本轮 <handoff> 来自哪个逻辑会话（无则 NULL）
     item_ids       TEXT NOT NULL,      -- JSON 数组：召回的条目及其分数
     token_estimate INTEGER NOT NULL
 );
@@ -325,4 +339,23 @@ CREATE TABLE feedback (
 );
 ```
 
-注入日志按条数或天数滚动清理，默认保留最近 30 天的交互量即可；与反馈关联的注入记录不清理。
+`staging_ids` 和 `handoff_from` 是为遗忘准备的：暂存指令和续接卡会在之后的轮次、甚至下一个会话里再次注入，`forget` 要靠这两列找到它们的副本（见 4.14）。注入日志按条数或天数滚动清理，默认保留最近 30 天的交互量即可；与反馈关联的注入记录不清理。
+
+## 4.14 遗忘后的重写队列与标记（M0 新增）
+
+级联删除（4.6）时，仍有其他依据的条目要由编译重写，去掉被遗忘的内容；常驻画像快照被删后要由编译重建。这两件事需要落盘，等编译来处理：
+
+```sql
+CREATE TABLE rewrite_queue (
+    item_id     TEXT PRIMARY KEY REFERENCES items(item_id) ON DELETE CASCADE,
+    reason      TEXT NOT NULL,       -- forget | forget_locked（锁定条目，交用户处理）
+    queued_ts   INTEGER NOT NULL
+);
+
+CREATE TABLE flags (
+    name   TEXT PRIMARY KEY,         -- 如 profile_dirty
+    value  TEXT NOT NULL
+);
+```
+
+队列只存 ID，不存被遗忘的内容。`forget` 还会做这些：删除涉及被删条目、被删暂存指令（`staging_ids`）或被清空续接卡（`handoff_from`）的注入日志与快照（关联反馈保留，`injection_id` 置空）、清空相关逻辑会话的续接卡、删除被删条目的审计记录，并合并 FTS 索引、开启 `secure_delete`、截断 WAL，保证磁盘上不留明文。待重写条目自身的旧审计记录由 M2 编译重写时一并处理。

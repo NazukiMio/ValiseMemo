@@ -1,0 +1,62 @@
+# Status
+
+Maintained by the orchestrator session. Last updated: 2026-11-18.
+
+## Goal (set 2026-11-18, user-approved)
+
+MVP: in Pi, what the user says today (preferences, facts) is remembered in a new session tomorrow; every turn's injection is inspectable; "forget this" deletes completely.
+Scope: M1 + minimal compile + minimal inspect/forget. Out: handoff cards, commitments, personas, periodic rules (full M2).
+Finish line: synthetic multi-turn fixture compiles into items and a new session's first injection contains them; byte-level 0 residue after forget; tests and typecheck pass; Audit passes the final review; one real-model smoke run within the 5 USD cap.
+
+Overnight rules (user-approved): the orchestrator approves dev plans that meet the task sheet's finish line, don't touch docs/, `eval/datasets/` or `future/`. Stop and wait for the user on: design conflicts, scope changes, deletion-type actions, Pi API vs docs mismatch, two failed acceptances of one task. Git: branch `mvp-1`, one commit per accepted task, no push. Morning summary goes in `MORNING.md`.
+
+Order: M0-audit-2 → M1-1 (Dev) ∥ M1-2 (Sonnet subagent, own worktree) → M1-3 → M2-min-1 → M3-min-1 (subagent) → M1-4 + real smoke → final audit.
+
+## Current milestone
+
+**M0 data and storage**: implemented in `packages/core/` (uncommitted; 44 tests pass on 2026-11-18). The first audit (`reviews/M0.md`, 5 high / 6 medium / 8 low) found issues; M0 is accepted only after M0-fix-1..3 and a re-audit.
+
+Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
+
+## Tasks
+
+| ID | Title | Role | Tier | Depends on | State | Report |
+|---|---|---|---|---|---|---|
+| M0-fix-1 | Redaction over-match, number rules, meta/injection redaction | dev | Opus, medium | — | accepted 2026-11-18 (follow-ups folded into fix-2 Part 0) | handoff/reports/M0-fix-1.md |
+| M0-fix-2 | Storage integrity (allowlist, source constraints, perms, export) | dev | Opus, medium | M0-fix-1 | accepted 2026-11-18 | handoff/reports/M0-fix-2.md |
+| M0-fix-3 | Forgetting (retention split, injection-log columns, residue) | dev | Opus, medium | M0-fix-2 | accepted 2026-11-18 (108 tests) | handoff/reports/M0-fix-3.md |
+| M0-audit-2 | Re-audit of fix-1..3 | audit | Opus, medium | M0-fix-3 | dispatched | reviews/M0-2.md |
+| M1-1 | Pi lab and extension skeleton, injection log | dev | Opus, medium | M0-fix-3 | open | — |
+| M1-2 | Retrieval, scoring, memory-block rendering | dev | Sonnet, high | M0-fix-2 | open (subagent, own worktree) | — |
+| M1-3 | Directives, host text, logical-session rollover | dev | Opus, medium | M1-1 | open | — |
+| M1-4 | Synthetic smoke scenarios (M1 exit) | dev | Sonnet, high | M1-1..3 | open | — |
+| M2-min-1 | Minimal compile (extract, merge, profile rewrite) | dev | Opus, medium | M1-3 | open | — |
+| M3-min-1 | Minimal inspect/forget CLI | subagent | Sonnet, high | M2-min-1 | open | — |
+| M-final | Final review (M1 + compile + control) | audit | Opus | all above | not written | — |
+
+States: open → in progress → in review → accepted / rejected. Task sheets: `handoff/tasks/`. Dev reports: `handoff/reports/`. Audit findings: `reviews/`.
+
+Dev tasks run one at a time while they touch the same files (fix-1 → fix-2 → fix-3). M1-2 may overlap with fix-3 (different directories).
+
+## Where things are
+
+| What | Where |
+|---|---|
+| Design | `docs/` (start at `docs/README.md`) |
+| Decision log | `docs/08_roadmap.md` §8.4 |
+| Open design questions | `docs/08_roadmap.md` §8.5 |
+| Conventions for all sessions | `CLAUDE.md` |
+| Core library | `packages/core/` |
+| Task sheets / dev reports / audits | `handoff/tasks/`, `handoff/reports/`, `reviews/` |
+| Persistent sessions | Audit `local_0c370979-8936-4546-8394-a836b5fccf1c`, Development `local_7e9e6b84-acbc-42a9-ac62-eccce9b0e82d` |
+
+## Recent decisions
+
+- 2026-11-18: English base for everything the tool is built from; discussion and design docs in Chinese. Memory-block tags (05 §5.2, 04 §4.5) and redaction rules (06 §6.2) updated.
+- 2026-11-18: audit H1 resolved: retention expiry deletes records only; items stay. Injection log gets `staging_ids` / `handoff_from` (04 §4.13). Locked items hit by forgetting go to the user (`forget_locked`). Docs 04 §4.5/4.6/4.13/4.14, 05 §5.10/5.12, 06 §6.2 updated.
+- 2026-11-18: credentials: redaction stays as the default safety net; agent accounts are `account` items with `secret_ref` (reference, never a value); no vault in ValiseMemo (storing and fetching credentials is the host's or the user's job); the vault idea is archived under `future/` (06 §6.2, 04 §4.4, 08 §8.4). Backlog: add `account` kind and `secret_ref` column when M2 needs it.
+- Model routing added to CLAUDE.md; the user switches session models by hand.
+
+## Not committed yet
+
+Everything since `1ac5465`: M0 code (`packages/`, `package.json`, `package-lock.json`), doc edits, `CLAUDE.md`, `STATUS.md`, `handoff/`. Waiting for the user to ask for a commit.

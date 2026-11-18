@@ -1,0 +1,189 @@
+// DDL from docs/04_data_model.md. Column names are the interface contract.
+// Additions beyond 04 are marked "M0 addition".
+
+export const MIGRATIONS: readonly string[] = [
+  /* v1 */ `
+CREATE TABLE clock (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    tick       INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO clock (id, tick) VALUES (1, 0);
+
+CREATE TABLE sessions (
+    session_id       TEXT PRIMARY KEY,
+    host_session_id  TEXT,
+    start_ts         INTEGER NOT NULL,
+    end_ts           INTEGER,
+    start_tick       INTEGER NOT NULL,
+    end_tick         INTEGER,
+    end_reason       TEXT,
+    host_rotated     INTEGER NOT NULL DEFAULT 0,
+    handoff          TEXT,
+    handoff_expired  INTEGER NOT NULL DEFAULT 0,
+    compiled         INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE records (
+    record_id    TEXT PRIMARY KEY,
+    session_id   TEXT NOT NULL,
+    ts           INTEGER NOT NULL,
+    tick         INTEGER NOT NULL,
+    role         TEXT NOT NULL CHECK (role IN ('user','assistant','tool','subagent','external')),
+    source       TEXT NOT NULL,
+    trust        TEXT NOT NULL CHECK (trust IN ('high','medium','low')),
+    content      TEXT NOT NULL,
+    sensitivity  TEXT NOT NULL DEFAULT 'normal' CHECK (sensitivity IN ('normal','sensitive')),
+    meta         TEXT
+);
+CREATE INDEX records_session ON records(session_id);
+CREATE INDEX records_ts ON records(ts);
+
+CREATE VIRTUAL TABLE records_fts USING fts5(content, content='records', content_rowid='rowid');
+-- M0 addition: keep the external-content FTS index in sync.
+CREATE TRIGGER records_ai AFTER INSERT ON records BEGIN
+  INSERT INTO records_fts(rowid, content) VALUES (new.rowid, new.content);
+END;
+CREATE TRIGGER records_ad AFTER DELETE ON records BEGIN
+  INSERT INTO records_fts(records_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+END;
+CREATE TRIGGER records_au AFTER UPDATE OF content ON records BEGIN
+  INSERT INTO records_fts(records_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+  INSERT INTO records_fts(rowid, content) VALUES (new.rowid, new.content);
+END;
+
+CREATE TABLE staging (
+    staging_id   TEXT PRIMARY KEY,
+    session_id   TEXT NOT NULL,
+    record_id    TEXT NOT NULL REFERENCES records(record_id),
+    directive    TEXT NOT NULL,
+    created_ts   INTEGER NOT NULL,
+    compiled     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE items (
+    item_id        TEXT PRIMARY KEY,
+    partition      TEXT NOT NULL CHECK (partition IN ('user','relation','self','procedural')),
+    kind           TEXT NOT NULL,
+    gist           TEXT NOT NULL,
+    detail         TEXT,
+    status         TEXT NOT NULL CHECK (status IN ('candidate','tentative','confirmed','contested','superseded','archived')),
+    importance     INTEGER NOT NULL DEFAULT 2 CHECK (importance BETWEEN 1 AND 4),
+    source_type    TEXT NOT NULL CHECK (source_type IN ('user_stated','user_confirmed','assistant_inferred','subagent')),
+    sensitivity    TEXT NOT NULL DEFAULT 'normal' CHECK (sensitivity IN ('normal','sensitive')),
+    scope          TEXT NOT NULL DEFAULT 'global',
+    parent_id      TEXT REFERENCES items(item_id),
+    condition      TEXT,
+    supersedes_id  TEXT REFERENCES items(item_id),
+    valid_from_ts  INTEGER,
+    valid_to_ts    INTEGER,
+    suppressed     INTEGER NOT NULL DEFAULT 0,
+    locked         INTEGER NOT NULL DEFAULT 0,
+    evidence_count INTEGER NOT NULL DEFAULT 1,
+    use_count      INTEGER NOT NULL DEFAULT 0,
+    last_used_tick INTEGER,
+    last_evidence_tick INTEGER NOT NULL,
+    created_tick   INTEGER NOT NULL,
+    updated_ts     INTEGER NOT NULL,
+    version        INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX items_status ON items(status);
+CREATE INDEX items_parent ON items(parent_id);
+
+CREATE TABLE item_evidence (
+    item_id    TEXT NOT NULL REFERENCES items(item_id) ON DELETE CASCADE,
+    record_id  TEXT NOT NULL REFERENCES records(record_id) ON DELETE CASCADE,
+    relation   TEXT NOT NULL CHECK (relation IN ('origin','supports','contradicts')),
+    PRIMARY KEY (item_id, record_id)
+);
+CREATE INDEX item_evidence_record ON item_evidence(record_id);
+
+CREATE TABLE intake (
+    intake_id     TEXT PRIMARY KEY,
+    record_id     TEXT NOT NULL REFERENCES records(record_id),
+    feed          TEXT NOT NULL,
+    url           TEXT,
+    title         TEXT NOT NULL,
+    summary       TEXT NOT NULL,
+    assessment    TEXT,
+    status        TEXT NOT NULL CHECK (status IN ('new','assessed','proposed','accepted','rejected','expired')),
+    promoted_item_id TEXT REFERENCES items(item_id),
+    created_ts    INTEGER NOT NULL
+);
+
+CREATE TABLE skills_index (
+    skill_id      TEXT PRIMARY KEY,
+    path          TEXT NOT NULL,
+    description   TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','contested','deprecated')),
+    env_version   TEXT,
+    fail_streak   INTEGER NOT NULL DEFAULT 0,
+    last_used_tick INTEGER,
+    updated_ts    INTEGER NOT NULL
+);
+
+-- Vector tables (item_vec_<model_key>) need sqlite-vec and are created when a model is activated.
+CREATE TABLE embed_models (
+    model_key  TEXT PRIMARY KEY,
+    model_name TEXT NOT NULL,
+    dim        INTEGER NOT NULL,
+    active     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE profile_snapshots (
+    snapshot_id     TEXT PRIMARY KEY,
+    created_ts      INTEGER NOT NULL,
+    content         TEXT NOT NULL,
+    token_estimate  INTEGER NOT NULL,
+    item_ids        TEXT NOT NULL
+);
+
+CREATE TABLE audit_log (
+    ts       INTEGER NOT NULL,
+    actor    TEXT NOT NULL CHECK (actor IN ('user','compiler','assistant')),
+    action   TEXT NOT NULL,
+    target   TEXT NOT NULL,
+    before   TEXT,
+    after    TEXT
+);
+CREATE INDEX audit_target ON audit_log(target);
+
+CREATE TABLE injections (
+    injection_id   TEXT PRIMARY KEY,
+    session_id     TEXT NOT NULL,
+    record_id      TEXT NOT NULL REFERENCES records(record_id),
+    snapshot_id    TEXT REFERENCES profile_snapshots(snapshot_id),
+    rendered       TEXT NOT NULL,
+    item_ids       TEXT NOT NULL,
+    token_estimate INTEGER NOT NULL
+);
+CREATE INDEX injections_session ON injections(session_id);
+
+CREATE TABLE feedback (
+    feedback_id    TEXT PRIMARY KEY,
+    ts             INTEGER NOT NULL,
+    session_id     TEXT NOT NULL,
+    injection_id   TEXT REFERENCES injections(injection_id),
+    kind           TEXT CHECK (kind IN ('forgot','wrong','should_not_mention','persona_drift','other')),
+    text           TEXT NOT NULL,
+    resolved       INTEGER NOT NULL DEFAULT 0
+);
+
+-- M0 addition: items whose remaining evidence survives a forget and must be rewritten
+-- by the compiler to drop the forgotten content (04 §4.6). Holds no content, only ids.
+CREATE TABLE rewrite_queue (
+    item_id     TEXT PRIMARY KEY REFERENCES items(item_id) ON DELETE CASCADE,
+    reason      TEXT NOT NULL,
+    queued_ts   INTEGER NOT NULL
+);
+
+-- M0 addition: set when snapshots were dropped by a forget; compiler rebuilds the profile.
+CREATE TABLE flags (
+    name   TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+`,
+  /* v2: injection-log columns for forgetting (04 §4.13, M0-fix-3 H2) */ `
+ALTER TABLE injections ADD COLUMN staging_ids TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE injections ADD COLUMN handoff_from TEXT;
+`,
+];
