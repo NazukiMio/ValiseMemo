@@ -28,9 +28,16 @@ Core of the MVP exists and passes: **317 tests, typecheck clean**. Chat text is 
 | M3-min-1 | `node --experimental-sqlite --no-warnings packages/core/src/control/valise.ts --db <path> inspect\|forget\|export` |
 | M1-4 (core scenarios) | 5 synthetic scenarios in `eval/scenarios/`; Pi transcript deferred |
 
-## Still running / pending
+## Final audit: NOT passed (`reviews/M-final.md`: 3 high / 6 medium / 5 low)
 
-- **Final audit** (`handoff/tasks/M-final.md`, Audit session): result will be in `reviews/M-final.md`. Findings go to Development as follow-up tasks; I will not call the MVP "done" until it passes.
+Works (Audit measured): forget after a finished compile is 0 bytes; CLI preview/confirm; model-key handling; hostile JSON shapes.
+Blocks the MVP sentence "remembered tomorrow":
+- F1: a new host session never compiles yesterday's session, so tomorrow's chat does not see it unless the adapter reuses the logical session id.
+- F2: after a rollover, standing directives vanish from the first injections unless the message shares words with them (my own fixture test could not fail for this reason).
+- F3: forget during an in-flight compile leaves the forgotten text in a new item/snapshot.
+- F4: assistant/external "记住：…" text could become a confirmed user_stated item through compile.
+- F8: recording mode writes user content to disk outside forgetting.
+Tasks `M-fix-5` (blockers) and `M-fix-6` (hardening) are with Development; then Audit re-verifies. Not fixed by design for now: F12, compile sends sensitive records to the compile model (`sensitive_local_only` is not implemented). Decide before using real private data with a cloud model.
 
 ## Design points worth your eye
 
