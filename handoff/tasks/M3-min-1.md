@@ -2,7 +2,7 @@
 
 Role: dev (a Sonnet subagent is fine). Report to `handoff/reports/M3-min-1.md`.
 Suggested: Sonnet, high. Plan first; the orchestrator may approve the plan.
-Depends on: M2-min-1 accepted (needs items to inspect). Code in `packages/core/src/control/` plus a small CLI in `packages/cli/` (or a script under `packages/core/bin/`; pick one and say which).
+Depends on: nothing new; develop and test against seeded items (do not wait for M2-min-1). Runs as a subagent in its own worktree; do not edit existing store files (M0-fix-4 is changing some of them), only call them. If you need a store change, describe it in the report. Code in `packages/core/src/control/` plus a small CLI in `packages/cli/` (or a script under `packages/core/bin/`; pick one and say which).
 
 ## Goal
 
