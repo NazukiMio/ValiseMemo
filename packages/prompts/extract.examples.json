@@ -1,0 +1,15 @@
+[
+  {
+    "records": "[r1] user/user: 我对猫毛过敏，别推荐带猫的咖啡馆\n[r2] assistant/assistant: 明白，以后避开猫咖。",
+    "reply": {"candidates": [
+      {"partition": "user", "kind": "fact", "gist": "用户对猫毛过敏", "detail": null, "condition": null, "importance": 3, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "sensitive": true},
+      {"partition": "user", "kind": "boundary", "gist": "不要给用户推荐有猫的咖啡馆", "detail": null, "condition": null, "importance": 2, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "sensitive": false}
+    ]}
+  },
+  {
+    "records": "[r1] user/user: thanks, that's all\n[r2] assistant/assistant: I've booked the table for 8pm.",
+    "reply": {"candidates": [
+      {"partition": "relation", "kind": "event", "gist": "The assistant says it booked a table for 8pm", "detail": null, "condition": null, "importance": 1, "evidence": ["r2"], "source": "assistant_inferred", "negative": false, "assistant_action_claim": true, "sensitive": false}
+    ]}
+  }
+]

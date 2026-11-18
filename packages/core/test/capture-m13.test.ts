@@ -41,6 +41,7 @@ const DIRECTIVE_MATCH: [string, string][] = [
   ['buyao', '回答不要用 markdown'],
   ['yihou', '以后都用中文回答'],
   ['yihou', '以后别叫我老板'],
+  ['yihou', '以后每次都先说结论'],
   ['dont', "Don't mention my ex."],
   ['from-now-on', 'From now on, call me Mio.'],
 ];
@@ -81,6 +82,7 @@ const DIRECTIVE_NO_MATCH: string[] = [
   "Don't mention it.",
   'from now on I will run every day',
   '你不要太难过了',
+  '以后先去趟超市再说',
 ];
 
 for (const [rule, text] of DIRECTIVE_MATCH) {

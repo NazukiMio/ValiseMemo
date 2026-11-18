@@ -1,4 +1,4 @@
-import { type Db, tx, nowTs, setFlag, afterCommit, truncateWal, WAL_PENDING } from './db.ts';
+import { type Db, tx, nowTs, getFlag, setFlag, afterCommit, truncateWal, WAL_PENDING } from './db.ts';
 import { audit, type Actor } from './audit.ts';
 import { LockedItem } from './items.ts';
 
@@ -237,7 +237,19 @@ function dropRawCopies(
   // Only closed sessions have a card; an open session's future card must not be born expired (N3).
   runIn(db, 'UPDATE sessions SET handoff = NULL, handoff_expired = 1 WHERE end_ts IS NOT NULL AND session_id IN', [...sessions]);
   runIn(db, 'DELETE FROM records WHERE record_id IN', recordIds);
+  clampWatermark(db);
   return { injectionsDropped: injIds.length, feedbackDropped };
+}
+
+/**
+ * The compile watermark (compile/compile.ts) is a records rowid. SQLite can hand the highest rowid out again
+ * after it is deleted, so a new record could hide below the watermark. Pull it down to the highest rowid left.
+ */
+function clampWatermark(db: Db): void {
+  const mark = Number(getFlag(db, 'compiled_through_rowid') ?? 0);
+  if (!mark) return;
+  const max = (db.prepare('SELECT coalesce(max(rowid), 0) m FROM records').get() as { m: number }).m;
+  if (max < mark) setFlag(db, 'compiled_through_rowid', String(max));
 }
 
 const CHUNK = 500;

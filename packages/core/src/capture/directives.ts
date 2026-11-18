@@ -35,7 +35,7 @@ const RULES: DirectiveRule[] = [
   { name: 'prefer', re: /\bI(?:'d| would)? prefer\b/i },
   { name: 'stop', re: /^\s*(?:please\s+)?stop\s+(?:calling|using|saying|sending|mentioning|asking)\b/i },
   // Chinese
-  { name: 'yihou', re: new RegExp(String.raw`(?:${CLAUSE_START}|你|请|那)以后(?:你)?(?:请|都|每次|记得|先)?(?:(?:别|不要)(?:再)?)?(?:${ACT}|叫我|回答|回复|说话)`) },
+  { name: 'yihou', re: new RegExp(String.raw`(?:${CLAUSE_START}|你|请|那)以后(?:你)?(?:请|都|每次|记得|先)?(?:(?:别|不要)(?:再)?)?(?:${ACT}|叫我|回答|回复|说话)|(?:${CLAUSE_START}|你|请|那)以后(?:你)?(?:每次)?(?:都)?先(?:说|给|讲|列|写|回答|告诉)`) },
   { name: 'jizhu', re: new RegExp(String.raw`(?:${CLAUSE_START}|你|请)记住(?:[，,：:]|我)`) },
   { name: 'biezai', re: new RegExp(String.raw`(?:${CLAUSE_START}|你|请)别再${ACT}`) },
   { name: 'buyao', re: new RegExp(String.raw`(?:${CLAUSE_START}|你|请|回答|回复)不要(?:再)?${ACT}|(?:回答|回复|说话|消息)不要(?:太|那么)`) },

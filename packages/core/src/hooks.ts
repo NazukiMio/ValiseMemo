@@ -14,6 +14,8 @@ import { resolveConfig, type RetrieveConfig } from './retrieve/config.ts';
 import { recall } from './retrieve/recall.ts';
 import { countUserTopicUse } from './retrieve/use.ts';
 import { allEntries } from './retrieve/types.ts';
+import type { ModelClient } from './compile/model.ts';
+import { compile, recordCompileError, uncompiledUserTurns, type CompileOptions, type CompileResult } from './compile/compile.ts';
 
 export interface SessionStartResult {
   session_id: string;
@@ -68,6 +70,8 @@ export interface PreTurnInput {
   /** Current context size and window from the host, for the size triggers. */
   contextTokens?: number;
   contextWindow?: number;
+  /** Set by `turn()`, which has already checked (and done) the rollover before compiling. */
+  skipRolloverCheck?: boolean;
 }
 
 export interface PreTurnResult {
@@ -98,7 +102,7 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
     let sessionId = input.session_id;
     let handles = input.handles ?? new HandleMap();
     let rolledOver: PreTurnResult['rolledOver'] = null;
-    if (isUser) {
+    if (isUser && !input.skipRolloverCheck) {
       const reason = checkRollover(db, sessionId, {
         now,
         config,
@@ -215,4 +219,87 @@ export function sessionInjections(db: Db, sessionId: string): InjectionView[] {
     )
     .all(sessionId) as { injection_id: string; tick: number; trigger: string; rendered: string }[];
   return rows.map((r, i) => ({ ...r, turn: i + 1 }));
+}
+
+// ---- turn(): preTurn with compile (M2-min-1, 05 §5.11) ----
+
+export interface TurnOptions {
+  /** Without a compiler, turn() is preTurn plus nothing. */
+  compiler?: ModelClient;
+  compileOptions?: CompileOptions;
+  /** parameters.md compile_every_turns: background compile once this many user messages are uncompiled. */
+  compileEveryTurns?: number;
+}
+
+export interface TurnResult extends PreTurnResult {
+  /** The compile that ran on rollover, before the new session's first injection. */
+  compiled: CompileResult | null;
+  /** A background incremental compile started after this turn, or null. It never rejects. */
+  background: Promise<void> | null;
+}
+
+/** One compile at a time per database: a rollover compile waits for a running background one. */
+const inflight = new WeakMap<Db, Promise<void>>();
+
+/** Runs compile and turns any failure into an audit row (error class only); the watermark stays put. */
+async function safeCompile(db: Db, client: ModelClient, opts: CompileOptions | undefined): Promise<CompileResult | null> {
+  try {
+    return await compile(db, client, opts);
+  } catch (err) {
+    try {
+      recordCompileError(db, err);
+    } catch {
+      // The database itself is gone (closed under us); there is nowhere left to write.
+    }
+    return null;
+  }
+}
+
+/**
+ * preTurn with compile: if this user message rolls the logical session over, the closed session is compiled
+ * first, so its directives and facts are items the new session's first injection can recall. After the turn,
+ * an incremental compile starts in the background when enough user messages are uncompiled. Compile failures
+ * never reach the host.
+ */
+export async function turn(db: Db, input: PreTurnInput, opts: TurnOptions = {}): Promise<TurnResult> {
+  const now = input.now ?? nowTs();
+  const incoming = classifyIncoming(input.text, input.hostRules);
+  let sessionId = input.session_id;
+  let handles = input.handles;
+  let rolledOver: PreTurnResult['rolledOver'] = null;
+  let compiled: CompileResult | null = null;
+
+  if (incoming.source === 'user') {
+    const reason = checkRollover(db, sessionId, {
+      now,
+      config: resolveConfig(input.config),
+      ...(input.rollover && { rollover: input.rollover }),
+      ...(input.explicitNew !== undefined && { explicitNew: input.explicitNew }),
+      requestedNew: detectNewSessionRequest(incoming.content),
+      ...(input.contextTokens !== undefined && { contextTokens: input.contextTokens }),
+      ...(input.contextWindow !== undefined && { contextWindow: input.contextWindow }),
+    });
+    if (reason) {
+      const next = tx(db, () => rollover(db, sessionId, reason, now));
+      rolledOver = { from: sessionId, reason };
+      sessionId = next;
+      handles = new HandleMap();
+      if (opts.compiler) {
+        await inflight.get(db);
+        compiled = await safeCompile(db, opts.compiler, { now, ...opts.compileOptions });
+      }
+    }
+  }
+
+  const res = preTurn(db, { ...input, now, session_id: sessionId, ...(handles && { handles }), skipRolloverCheck: true });
+
+  let background: Promise<void> | null = null;
+  if (opts.compiler && !inflight.has(db) && uncompiledUserTurns(db) >= (opts.compileEveryTurns ?? 20)) {
+    const client = opts.compiler;
+    background = (async () => {
+      await safeCompile(db, client, opts.compileOptions);
+    })().finally(() => inflight.delete(db));
+    inflight.set(db, background);
+  }
+  return { ...res, rolledOver, compiled, background };
 }

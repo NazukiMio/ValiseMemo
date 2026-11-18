@@ -13,3 +13,7 @@ export * from './capture/rollover.ts';
 export * from './hooks.ts';
 export * from './retrieve/index.ts';
 export * from './control/index.ts';
+export * from './compile/model.ts';
+export * from './compile/schema.ts';
+export * from './compile/prompts.ts';
+export * from './compile/compile.ts';
