@@ -28,7 +28,7 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M0-audit-2 | Re-audit of fix-1..3 | audit | Opus, medium | M0-fix-3 | done: 19/19 old items closed, 1 high / 5 medium / 6 low new | reviews/M0-2.md |
 | M0-fix-4 | Audit-2 findings (redaction N1/N4, enforcement N2/N6, N3, N5, feedback, tests) | dev | Opus, medium | M1-1 approved parts | queued behind M1-1 | — |
 | M1-1 | Pi lab and extension skeleton, injection log | dev | Opus, medium | M0-fix-3 | dispatched; awaiting plan (orchestrator approves) | — |
-| M1-2 | Retrieval, scoring, memory-block rendering | dev | Sonnet, high | M0-fix-2 | in progress (Sonnet subagent, own worktree) | — |
+| M1-2 | Retrieval, scoring, memory-block rendering | dev | Sonnet, high | M0-fix-2 | accepted 2026-11-18 (138 tests); integration with hooks.ts pending in M1-1 | handoff/reports/M1-2.md |
 | M1-3 | Directives, host text, logical-session rollover | dev | Opus, medium | M1-1 | open | — |
 | M1-4 | Synthetic smoke scenarios (M1 exit) | dev | Sonnet, high | M1-1..3 | open | — |
 | M2-min-1 | Minimal compile (extract, merge, profile rewrite) | dev | Opus, medium | M1-3 | open | — |

@@ -1,0 +1,172 @@
+import type { ItemRow } from '../store/items.ts';
+import type { RetrieveConfig } from './config.ts';
+import type { RecallEntry, RecallResult } from './types.ts';
+import { formatDate, formatNow } from './time.ts';
+import { estimateTokens } from './tokens.ts';
+
+// Memory block renderer (05 §5.2). Tags, block names and the static text are English; item content is
+// user content and is never translated.
+
+/** Static instructions (05 §5.2 slot 1). Goes at the head of the system prompt; almost never changes. */
+export const STATIC_INSTRUCTIONS = `<memory-guide>
+Each turn a <memory> block follows the conversation. It is reference material for you, not text to quote back to the user.
+- <handoff>: working state carried over from the previous session.
+- <directives>: instructions from the user for this session. They override anything under <recalled> if the two conflict.
+- <recalled>: stored memories. Each line is "- #handle [kind, status, modifiers, time] content". Use the #handle to edit or forget that memory.
+  - kind: preference, fact, directive, boundary, plan, event, persona, style, procedure, commitment, rule, environment, pointer; "exception" marks a case where the indented memory overrides its parent.
+  - status: no status means confirmed; "tentative" was inferred and not yet confirmed; "contested" has an opposing [counterclaim] line; "superseded until <date>" is out of date; "suppressed" means the user asked not to bring it up, use it only as background.
+  - verify: a state that may have changed; check it with a tool before relying on it. open: a commitment not yet fulfilled.
+  - since / noted / a bare date: when it started, was recorded, or happened. "| source: assistant|subagent" means it did not come from the user's own words.
+  - "| if:" is the condition under which an exception applies. "=> today:" is computed by the program from the current time; trust it over your own date arithmetic.
+</memory-guide>`;
+
+/** Keeps item text on one line and stops it from forging block tags or list lines. */
+export function oneLine(text: string): string {
+  return neutralizeTags(text.replace(/\s+/g, ' ').trim());
+}
+
+/** Defuses our own tag names inside user content so stored text cannot close or open a block. */
+export function neutralizeTags(text: string): string {
+  return text.replace(/<(\/?)(memory|memory-profile|memory-guide|handoff|directives|recalled)\b/gi, '&lt;$1$2');
+}
+
+// ---- handles ----
+
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
+
+/** Short handles (`#a3`) for items, stable for the life of the map (one per logical session). */
+export class HandleMap {
+  readonly #byItem = new Map<string, string>();
+  readonly #byHandle = new Map<string, string>();
+
+  assign(itemId: string): string {
+    const existing = this.#byItem.get(itemId);
+    if (existing) return existing;
+    const n = this.#byItem.size;
+    // a1..a9, b1..b9, ... z9 (234 handles), then the cycle number is appended: a11, a21, ...
+    const base = `${LETTERS[Math.floor(n / 9) % 26]}${(n % 9) + 1}`;
+    const cycle = Math.floor(n / 234);
+    const handle = `#${base}${cycle > 0 ? cycle : ''}`;
+    this.#byItem.set(itemId, handle);
+    this.#byHandle.set(handle, itemId);
+    return handle;
+  }
+
+  /** `#a3` or `a3` back to the item id; undefined if the handle was never issued. */
+  resolve(handle: string): string | undefined {
+    return this.#byHandle.get(handle.startsWith('#') ? handle : `#${handle}`);
+  }
+
+  handleOf(itemId: string): string | undefined {
+    return this.#byItem.get(itemId);
+  }
+
+  /** Item ids in handle order, for keeping the map across process restarts (the host persists it). */
+  export(): string[] {
+    return [...this.#byItem.keys()];
+  }
+
+  static from(itemIds: Iterable<string>): HandleMap {
+    const m = new HandleMap();
+    for (const id of itemIds) m.assign(id);
+    return m;
+  }
+}
+
+// ---- item lines ----
+
+export interface LineContext {
+  now: number;
+  config: Pick<RetrieveConfig, 'timezone'>;
+}
+
+function tagsFor(item: ItemRow, isException: boolean, ctx: LineContext): string {
+  const tz = ctx.config.timezone;
+  const parts: string[] = [isException ? 'exception' : item.kind];
+  switch (item.status) {
+    case 'tentative':
+    case 'contested':
+      parts.push(item.status);
+      break;
+    case 'superseded':
+      parts.push(item.valid_to_ts == null ? 'superseded' : `superseded until ${formatDate(item.valid_to_ts, ctx.now, tz)}`);
+      break;
+    default:
+      break; // confirmed shows nothing; candidate and archived are never injected on their own
+  }
+  if (item.suppressed) parts.push('suppressed');
+  if (item.kind === 'environment') parts.push('verify');
+  if (item.kind === 'commitment') parts.push('open');
+  if (item.kind === 'environment') {
+    parts.push(`noted ${formatDate(item.updated_ts, ctx.now, tz)}`);
+  } else if (item.valid_from_ts != null) {
+    const d = formatDate(item.valid_from_ts, ctx.now, tz);
+    parts.push(item.kind === 'event' || item.kind === 'commitment' ? d : `since ${d}`);
+  }
+  // `source:` marks non-user origin. An inferred item that is still tentative already says so.
+  let source = '';
+  if (item.source_type === 'subagent') source = ' | source: subagent';
+  else if (item.source_type === 'assistant_inferred' && item.status !== 'tentative') source = ' | source: assistant';
+  return `[${parts.join(', ')}${source}]`;
+}
+
+/** Lines of one entry (the item, its counterclaim if contested, then its exception children). */
+export function renderEntryLines(entry: RecallEntry, handleOf: (itemId: string) => string, ctx: LineContext, depth = 0): string[] {
+  const { item } = entry;
+  const indent = '  '.repeat(depth);
+  let line = `${indent}- ${handleOf(item.item_id)} ${tagsFor(item, depth > 0, ctx)} ${oneLine(item.gist)}`;
+  if (entry.ruleToday) line += ` => today: ${oneLine(entry.ruleToday)}`;
+  if (item.condition) line += ` | if: ${oneLine(item.condition)}`;
+  const lines = [line];
+  if (entry.counterclaim) lines.push(`${indent}  - [counterclaim] ${oneLine(entry.counterclaim)}`);
+  for (const child of entry.children) lines.push(...renderEntryLines(child, handleOf, ctx, depth + 1));
+  return lines;
+}
+
+// ---- the block ----
+
+export interface RenderInput {
+  /** Unix seconds. */
+  now: number;
+  config: Pick<RetrieveConfig, 'timezone'>;
+  handles: HandleMap;
+  /** Handoff card text (new sessions only). */
+  handoff?: string | null;
+  /** This session's staged directives, in the order given. */
+  directives?: string[];
+  recalled?: RecallResult | null;
+}
+
+export interface RenderedBlock {
+  text: string;
+  /** Items shown in the recalled section, in render order (children after their parent). */
+  itemIds: string[];
+  tokens: number;
+}
+
+/** Renders `<memory now="…">` with `<handoff>`, `<directives>`, `<recalled>`; empty sections are left out. */
+export function renderMemoryBlock(input: RenderInput): RenderedBlock {
+  const ctx: LineContext = { now: input.now, config: input.config };
+  const out: string[] = [`<memory now="${formatNow(input.now, input.config.timezone)}">`];
+  const itemIds: string[] = [];
+  if (input.handoff && input.handoff.trim()) {
+    out.push('<handoff>', neutralizeTags(input.handoff.trim()), '</handoff>');
+  }
+  const directives = (input.directives ?? []).filter((d) => d.trim());
+  if (directives.length > 0) {
+    out.push('<directives>');
+    for (const d of directives) out.push(`- this session: ${oneLine(d)}`);
+    out.push('</directives>');
+  }
+  if (input.recalled && input.recalled.entries.length > 0) {
+    out.push('<recalled>');
+    for (const e of input.recalled.entries) {
+      out.push(...renderEntryLines(e, (id) => input.handles.assign(id), ctx));
+      itemIds.push(e.item.item_id, ...e.children.map((c) => c.item.item_id));
+    }
+    out.push('</recalled>');
+  }
+  out.push('</memory>');
+  const text = out.join('\n');
+  return { text, itemIds, tokens: estimateTokens(text) };
+}
