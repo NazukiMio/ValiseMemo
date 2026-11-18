@@ -8,14 +8,14 @@
 //   - session_shutdown: endSession (close + best-effort compile, bounded), then close the store.
 // Compile runs on Pi's active model through ctx.modelRegistry (adapters/pi/model.ts); Pi resolves auth.
 //
-// Env: VALISE_DB, VALISE_TZ, VALISE_PRIVACY_MODE (balanced), VALISE_MODEL_LOCATION (cloud), VALISE_PRIVACY
+// Env: VALISE_DB, VALISE_TZ, VALISE_CONFIG (~/.valisememo/config.json), VALISE_PRIVACY_MODE (balanced), VALISE_MODEL_LOCATION (cloud), VALISE_PRIVACY
 // ("health=open,…"), VALISE_CHEAP_MODEL ("provider/id"), VALISE_COMPILE_TIMEOUT_MS (180000),
 // VALISE_SHUTDOWN_COMPILE_MS (240000).
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Box, Text } from '@earendil-works/pi-tui';
 import {
-  openStore, startSession, turn, endSession, resolveConfig, type RetrieveConfig, postTurn, sessionInjections, STATIC_INSTRUCTIONS, type Db, type HandleMap, type ToolEvent,
+  openStore, startSession, turn, endSession, loadEffectiveConfig, type RetrieveConfig, postTurn, sessionInjections, STATIC_INSTRUCTIONS, type Db, type HandleMap, type ToolEvent,
 } from '../../packages/core/src/index.ts';
 import { PiModelClient, DEFAULT_COMPILE_TIMEOUT_MS, DEFAULT_SHUTDOWN_COMPILE_MS, type PiModelContext } from './model.ts';
 import { homedir } from 'node:os';
@@ -37,8 +37,10 @@ export default function valisememo(pi: ExtensionAPI): void {
   const dbPath = process.env.VALISE_DB || join(homedir(), '.valisememo', 'pi-lab.db');
   // One config for retrieval and every compile path (start, turn, shutdown). Invalid values throw at load
   // (ConfigError), so a typo never silently falls back to a different privacy preset.
-  const config = configFromEnv(process.env);
-  resolveConfig(config);
+  // Settings file (VALISE_CONFIG or ~/.valisememo/config.json) under env, over defaults (M-priv-2).
+  const eff = loadEffectiveConfig(process.env);
+  for (const w of eff.warnings) console.warn(`[valisememo] warning: ${w}`);
+  const config: Partial<RetrieveConfig> = { ...eff.config, ...(process.env.VALISE_TZ && { timezone: process.env.VALISE_TZ }) };
   const compileOptions = { config };
   let db: Db | undefined;
   let session: { session_id: string; profile: string; snapshot_id: string | null; profileItemIds: string[]; handles: HandleMap } | undefined;
@@ -178,20 +180,3 @@ async function within(p: Promise<unknown>, ms: number): Promise<void> {
   clearTimeout(timer);
 }
 
-/**
- * VALISE_TZ, VALISE_PRIVACY_MODE (local | balanced | strict), VALISE_MODEL_LOCATION (local | cloud) and
- * VALISE_PRIVACY ("health=open,money=private") as a partial config; unset keys keep the defaults (06 §6.2).
- */
-export function configFromEnv(env: NodeJS.ProcessEnv): Partial<RetrieveConfig> {
-  const privacy: Record<string, string> = {};
-  for (const part of (env.VALISE_PRIVACY ?? '').split(',').map((p) => p.trim()).filter(Boolean)) {
-    const [k, v] = part.split('=').map((x) => x.trim());
-    privacy[k ?? ''] = v ?? '';
-  }
-  return {
-    ...(env.VALISE_TZ && { timezone: env.VALISE_TZ }),
-    ...(env.VALISE_PRIVACY_MODE && { privacy_mode: env.VALISE_PRIVACY_MODE as RetrieveConfig['privacy_mode'] }),
-    ...(env.VALISE_MODEL_LOCATION && { model_location: env.VALISE_MODEL_LOCATION as RetrieveConfig['model_location'] }),
-    ...(Object.keys(privacy).length && { privacy: privacy as RetrieveConfig['privacy'] }),
-  };
-}

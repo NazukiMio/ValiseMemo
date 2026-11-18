@@ -65,6 +65,8 @@ const env = {
   VALISE_PI_SESSIONS: join(tmp, 'sessions'),
   VALISE_TZ: 'Europe/Madrid',
   VALISE_FAKE_URL: url,
+  // A config file of our own, so a real ~/.valisememo/config.json never changes the run (M-priv-2).
+  VALISE_CONFIG: join(tmp, 'config.json'),
   PI_CODING_AGENT_DIR: join(tmp, 'agent'),
   PI_OFFLINE: '1',
   PI_SKIP_VERSION_CHECK: '1',
@@ -84,6 +86,8 @@ const run = (args, { openStdin = false, limitMs = 60_000 } = {}) => {
     });
   });
 };
+
+(await import('node:fs')).writeFileSync(env.VALISE_CONFIG, JSON.stringify({ privacy_mode: 'balanced', model_location: 'cloud' }), { mode: 0o600 });
 
 // Seed a profile snapshot, as compile (M2) would, to check the frozen <memory-profile> section.
 const PROFILE = '用户住在马德里，喜欢简短直接的回答。';

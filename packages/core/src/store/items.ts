@@ -203,7 +203,7 @@ const PATCHABLE: ReadonlySet<string> = new Set<keyof ItemPatch>([
 
 /**
  * Optimistic-lock update. Locked items can only be changed by the user.
- * Only PATCHABLE columns; status goes through setStatus, source_type never changes.
+ * Only PATCHABLE columns; status goes through setStatus, source_type changes only in approveItem (user).
  */
 export function updateItem(db: Db, itemId: string, expectedVersion: number, patch: ItemPatch, actor: Actor): ItemRow {
   for (const k of Object.keys(patch)) {
@@ -265,6 +265,28 @@ export function setStatus(db: Db, itemId: string, to: Status, actor: Actor, expe
       { status: to, ...(validTo !== before.valid_to_ts && { valid_to_ts: validTo }) },
     );
     return mustGet(db, itemId);
+  });
+}
+
+/**
+ * The user approves a pending candidate (06 §6.2, strict mode's "ask"): status confirmed, source_type
+ * user_confirmed, visibility kept unless given. The one place source_type changes, and only for the user.
+ * One audit row with status / source_type / visibility, no text.
+ */
+export function approveItem(db: Db, itemId: string, actor: Actor, visibility?: Visibility): ItemRow {
+  if (actor !== 'user') throw new Error('only the user can approve a candidate');
+  return tx(db, () => {
+    const before = mustGet(db, itemId);
+    if (before.status !== 'candidate') throw new IllegalTransition(`not pending: status ${before.status}`);
+    const vis = visibility ?? before.visibility;
+    db.prepare(
+      "UPDATE items SET status = 'confirmed', source_type = 'user_confirmed', visibility = ?, updated_ts = ?, version = version + 1 WHERE item_id = ?",
+    ).run(vis, nowTs(), itemId);
+    const after = mustGet(db, itemId);
+    const keys = { status: 0, source_type: 0, visibility: 0 };
+    const view = (r: ItemRow) => Object.fromEntries(Object.keys(keys).map((k) => [k, r[k as keyof ItemRow]]));
+    audit(db, actor, 'approve', itemId, view(before), view(after));
+    return after;
   });
 }
 

@@ -1,11 +1,14 @@
 import { parseArgs } from 'node:util';
 import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { openStore, nowTs, type Db } from '../store/db.ts';
+import { openStore, nowTs, tx, setFlag, type Db } from '../store/db.ts';
 import { exportAll, writeExport } from '../store/export.ts';
 import type { ForgetResult } from '../store/forget.ts';
 import { listItems, showItem, listInjections, getInjection, currentProfile, listQueue, type ItemSummary } from './inspect.ts';
-import { frozenProfile } from '../compile/profile.ts';
+import { frozenProfile, PROFILE_DIRTY } from '../compile/profile.ts';
+import { approveItem, getItem, updateItem, type Visibility } from '../store/items.ts';
+import { loadEffectiveConfig } from './config-file.ts';
+import { PRIVACY_CATEGORIES } from '../retrieve/config.ts';
 import { localParts } from '../retrieve/time.ts';
 import { validateTimezone } from '../retrieve/config.ts';
 import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
@@ -33,6 +36,11 @@ export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (
   inspect injection <injection_id>
   inspect profile
   inspect queue
+  inspect items --visibility open|private|sealed     (filter; non-open items are marked in the list)
+  tier <item_id> open|private|sealed [--dry-run]     change where a memory may show up (06 §6.2)
+  approve <item_id> [--tier open|private|sealed]     confirm a pending candidate (strict mode)
+  approve --all-pending [--yes]                      confirm every pending candidate, after a list
+  privacy show                                       effective privacy settings and where each comes from
   inspect compile-calls [--limit N]   one line per compile model call (task, tier, ms, outcome, tokens)
   forget item <item_id> [--yes]
   forget record <record_id>... [--yes]
@@ -85,6 +93,10 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
         to: { type: 'string' },
         tz: { type: 'string' },
         yes: { type: 'boolean', short: 'y' },
+        visibility: { type: 'string' },
+        tier: { type: 'string' },
+        'dry-run': { type: 'boolean' },
+        'all-pending': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -93,13 +105,17 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
       io.out(USAGE);
       return values.help ? EXIT_OK : EXIT_ERROR;
     }
-    if (cmd !== 'inspect' && cmd !== 'forget' && cmd !== 'export') throw new UsageError(`unknown command: ${cmd}`);
+    if (!['inspect', 'forget', 'export', 'tier', 'approve', 'privacy'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
+    // Settings need no store (M-priv-2).
+    if (cmd === 'privacy') return privacyShow(io, sub);
     const path = values.db ?? io.env.VALISE_DB;
     if (!path) throw new UsageError('no store given: pass --db <path> or set VALISE_DB');
     if (!existsSync(path)) throw new UsageError(`store not found: ${path}`);
     db = openStore(path);
 
     if (cmd === 'inspect') return inspect(db, io, sub, rest, values);
+    if (cmd === 'tier') return tier(db, io, sub, rest, values);
+    if (cmd === 'approve') return await approve(db, io, sub, rest, values);
     if (cmd === 'forget') {
       const tz = values.tz ?? io.env.VALISE_TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
       try {
@@ -130,15 +146,95 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
 
 type Flags = {
   partition?: string; kind?: string; status?: string; text?: string; limit?: string; session?: string;
-  from?: string; to?: string; yes?: boolean;
+  from?: string; to?: string; yes?: boolean; visibility?: string; tier?: string; 'dry-run'?: boolean; 'all-pending'?: boolean;
 };
+
+// ---- privacy (M-priv-2, 06 §6.2): tier, approve, privacy show ----
+
+const VISIBILITIES = ['open', 'private', 'sealed'] as const;
+
+function visibilityArg(v: string | undefined, what: string): Visibility {
+  if (!v || !(VISIBILITIES as readonly string[]).includes(v)) throw new UsageError(`${what} must be open, private or sealed`);
+  return v as Visibility;
+}
+
+function tier(db: Db, io: CliIo, id: string | undefined, rest: string[], f: Flags): number {
+  const itemId = need(id, 'item_id');
+  const to = visibilityArg(rest[0], 'tier');
+  const it = getItem(db, itemId);
+  if (!it) return nothing(io, `no such item: ${itemId}`);
+  if (it.visibility === to) {
+    io.out(`${itemId}: ${to} (unchanged)\n`);
+    return EXIT_OK;
+  }
+  if (f['dry-run']) {
+    io.out(`dry run: ${itemId}: ${it.visibility} -> ${to} (nothing written)\n`);
+    return EXIT_OK;
+  }
+  tx(db, () => {
+    updateItem(db, itemId, it.version, { visibility: to }, 'user');
+    // Profile membership may change: the next session renders from current items until a compile rebuilds it.
+    setFlag(db, PROFILE_DIRTY, '1');
+  });
+  io.out(`${itemId}: ${it.visibility} -> ${to}\n`);
+  return EXIT_OK;
+}
+
+async function approve(db: Db, io: CliIo, id: string | undefined, rest: string[], f: Flags): Promise<number> {
+  const vis = f.tier === undefined ? undefined : visibilityArg(f.tier, '--tier');
+  if (f['all-pending']) {
+    if (id || rest.length) throw new UsageError('approve --all-pending takes no item id');
+    const pending = listItems(db, { status: 'candidate' });
+    if (!pending.length) return nothing(io, 'Nothing pending.');
+    io.out(`These ${pending.length} pending candidate(s) will be confirmed:\n`);
+    for (const p of pending) io.out(`  ${p.item_id}  ${p.partition}/${p.kind}  ${p.visibility}  ${p.gist}\n`);
+    if (!f.yes && !(await io.confirm('Confirm all of them? [y/N] '))) {
+      io.out('Aborted. Nothing was changed.\n');
+      return EXIT_ERROR;
+    }
+    tx(db, () => {
+      for (const p of pending) approveItem(db, p.item_id, 'user', vis);
+      setFlag(db, PROFILE_DIRTY, '1');
+    });
+    io.out(`Approved ${pending.length} item(s).\n`);
+    return EXIT_OK;
+  }
+  const itemId = need(id, 'item_id');
+  const it = getItem(db, itemId);
+  if (!it) return nothing(io, `no such item: ${itemId}`);
+  if (it.status !== 'candidate') return nothing(io, `${itemId} is not pending: status ${it.status}`);
+  const after = tx(db, () => {
+    const a = approveItem(db, itemId, 'user', vis);
+    setFlag(db, PROFILE_DIRTY, '1');
+    return a;
+  });
+  io.out(`${itemId}: candidate -> confirmed (user_confirmed), visibility ${after.visibility}\n`);
+  return EXIT_OK;
+}
+
+function privacyShow(io: CliIo, sub: string | undefined): number {
+  if (sub !== 'show') throw new UsageError('privacy needs "show" (settings live in the config file; there is no set command)');
+  const e = loadEffectiveConfig(io.env);
+  for (const w of e.warnings) io.err(`warning: ${w}\n`);
+  io.out(`config file: ${e.path}${e.fileExists ? '' : ' (not present; defaults apply)'}\n`);
+  io.out(`privacy_mode    ${e.config.privacy_mode}   (${e.sources.privacy_mode})\n`);
+  io.out(`model_location  ${e.config.model_location}   (${e.sources.model_location})\n`);
+  io.out('categories:\n');
+  for (const c of PRIVACY_CATEGORIES) {
+    const src = e.sources.privacy[c] === 'preset' ? `preset ${e.config.privacy_mode}` : e.sources.privacy[c];
+    io.out(`  ${c.padEnd(9)} ${e.levels[c].padEnd(8)} (${src})\n`);
+  }
+  io.out('Edit the config file (or VALISE_PRIVACY_MODE / VALISE_MODEL_LOCATION / VALISE_PRIVACY) to change these.\n');
+  return EXIT_OK;
+}
 
 // ---- inspect ----
 
 function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: Flags): number {
   switch (sub) {
     case 'items': {
-      const items = listItems(db, { partition: f.partition, kind: f.kind, status: f.status, text: f.text, limit: parseLimit(f.limit) });
+      const visibility = f.visibility === undefined ? undefined : visibilityArg(f.visibility, '--visibility');
+      const items = listItems(db, { partition: f.partition, kind: f.kind, status: f.status, text: f.text, visibility, limit: parseLimit(f.limit) });
       if (!items.length) return nothing(io, 'No items match.');
       for (const it of items) io.out(`${itemLine(it)}\n`);
       io.out(`${items.length} item(s)\n`);
@@ -204,15 +300,23 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
       const p = currentProfile(db);
       // What a new session gets now: a stale snapshot is replaced by a deterministic render (M-fix-12).
       const frozen = frozenProfile(db);
+      // Private items never enter the profile (06 §6.2); say so, so their absence is not mistaken for loss.
+      const privN = (db.prepare("SELECT count(*) n FROM items WHERE visibility = 'private' AND status IN ('candidate','tentative','confirmed','contested')").get() as { n: number }).n;
+      const hint = () => privN && io.out(`${privN} private item${privN === 1 ? ' is' : 's are'} not in the profile; ${privN === 1 ? 'it is' : 'they are'} recalled on matching topics (inspect items --visibility private).\n`);
       if (frozen.snapshot_id === null && (frozen.profile || p.snapshot)) {
         io.out(`Deterministic render in use (no valid model-written snapshot; rebuild pending)  ${frozen.profileItemIds.length} item(s)\n`);
         io.out(`${frozen.profile}\n`);
         if (p.snapshot) io.out(`(latest stored snapshot ${p.snapshot.snapshot_id} from ${fmtTs(p.snapshot.created_ts)} is stale and not used)\n`);
+        hint();
         return EXIT_OK;
       }
-      if (!p.snapshot) return nothing(io, `No profile snapshot.${p.dirty ? ' (profile_dirty is set: the compiler has to rebuild it)' : ''}`);
+      if (!p.snapshot) {
+        hint();
+        return nothing(io, `No profile snapshot.${p.dirty ? ' (profile_dirty is set: the compiler has to rebuild it)' : ''}`);
+      }
       io.out(`Profile snapshot ${p.snapshot.snapshot_id}  ${fmtTs(p.snapshot.created_ts)}  ${p.snapshot.item_ids.length} item(s)${p.dirty ? '  [dirty: rebuild pending]' : ''}\n`);
       io.out(`${p.snapshot.content}\n`);
+      hint();
       return EXIT_OK;
     }
     case 'queue': {
@@ -254,7 +358,7 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
 }
 
 function itemLine(it: ItemSummary): string {
-  const flags = [it.locked ? 'locked' : '', it.suppressed ? 'suppressed' : '', it.evidence_expired ? 'evidence expired' : ''].filter(Boolean);
+  const flags = [it.visibility !== 'open' ? it.visibility : '', it.locked ? 'locked' : '', it.suppressed ? 'suppressed' : '', it.evidence_expired ? 'evidence expired' : ''].filter(Boolean);
   return `${it.item_id}  ${it.partition}/${it.kind}  ${it.status}  imp ${it.importance}${flags.length ? `  [${flags.join(', ')}]` : ''}  ${it.gist}`;
 }
 

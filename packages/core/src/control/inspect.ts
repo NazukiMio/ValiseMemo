@@ -13,6 +13,8 @@ export interface ItemFilter {
   status?: string;
   /** Substring match on gist and detail (case-insensitive for ASCII). */
   text?: string;
+  /** open | private | sealed (06 §6.2). */
+  visibility?: string;
   limit?: number;
 }
 
@@ -44,6 +46,10 @@ export function listItems(db: Db, f: ItemFilter = {}): ItemSummary[] {
   if (f.status) {
     where.push('i.status = ?');
     args.push(f.status);
+  }
+  if (f.visibility) {
+    where.push('i.visibility = ?');
+    args.push(f.visibility);
   }
   if (f.text) {
     // instr is a plain substring test: no LIKE wildcards to escape, works for any script.
