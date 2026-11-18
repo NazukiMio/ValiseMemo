@@ -22,6 +22,10 @@ Decisions 2026-11-18: Pi hook approved (03 §3.5, 08 §8.4 updated); compile use
 
 User decisions: default preset `balanced` (store first, no prompts; health/money/intimacy/trauma as `private`), `sealed` later, `model_location` explicit. Order: M-fix-12 -> M-priv-1 -> M-priv-2 (CLI tier/approve/privacy) -> Test re-run in balanced and local modes -> weak-model run with a local model. Report to the user after the Test re-run; Audit only on the user's word.
 
+## Milestone C (set 2026-11-18): fixes from run 4, then compile latency
+
+M-fix-13 -> M-fix-14 -> Test re-run (balanced; health probes H1/H2; Zorblat forget must leave Mira in the profile). Open design discussion with the user afterwards: compile latency (281 s and 401 s at shutdown, 10-15 merge calls per session, start blocking on leftover compile) and the local small-model run. Report to the user after the re-run; no Audit without the user's word.
+
 ## Current milestone
 
 **M0 data and storage**: implemented in `packages/core/` (uncommitted; 44 tests pass on 2026-11-18). The first audit (`reviews/M0.md`, 5 high / 6 medium / 8 low) found issues; M0 is accepted only after M0-fix-1..3 and a re-audit.
@@ -50,6 +54,8 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M-fix-12 | New session never gets a stale profile after forget (deterministic fallback) | dev | Opus, medium | — | accepted 2026-11-18 (505 tests) | handoff/reports/M-fix-12.md |
 | M-priv-1 | Privacy presets and visibility tiers (open/private/sealed) | dev | Opus, medium | M-fix-12 | accepted 2026-11-18 (525 tests; private recall is lexical only, paraphrase risk) | handoff/reports/M-priv-1.md |
 | M-priv-2 | CLI tier/approve/privacy show + config file | dev | Sonnet, high | M-priv-1 | accepted 2026-11-18 (539 tests) | handoff/reports/M-priv-2.md |
+| M-fix-13 | Forget sweep: only units with no surviving support (stop erasing Mira) | dev | Opus, medium | M-priv-2 | task written 2026-11-18 (user: fix first) | handoff/reports/M-fix-13.md |
+| M-fix-14 | Private recall by coverage score (+ aliases option) | dev | Opus, medium | M-fix-13 | task written 2026-11-18 | handoff/reports/M-fix-14.md |
 | T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 done (protocol); Part 2 run 2 done 2026-11-18: 23 calls, 0 compile failures, forget 0 bytes in DB; memory findings 1-8 in report (stale profile, candidate items, Pi session files keep forgotten text) | handoff/reports/T-smoke-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |
 
