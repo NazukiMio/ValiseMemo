@@ -39,7 +39,7 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M1-4 | Synthetic smoke scenarios (M1 exit) | dev | Sonnet, high | M1-1..3 | core scenarios accepted 2026-11-18 (317 tests); Pi transcript + real-model smoke deferred | — | handoff/reports/M1-4.md |
 | M2-min-1 | Minimal compile (extract, merge, profile rewrite) | dev | Opus, medium | M1-3 | accepted 2026-11-18 (306 tests; replay-only, never run against a real model); M2-min-1b (directive fallback) accepted, 311 tests | — | handoff/reports/M2-min-1.md |
 | M3-min-1 | Minimal inspect/forget CLI | subagent | Sonnet, high | M2-min-1 | accepted 2026-11-18 (163 tests; feedback cleanup duplicated in CLI until M0-fix-4 lands) | handoff/reports/M3-min-1.md |
-| M-fix-10 | Forget-time sweep for short verbatim copies | dev | Opus, medium | M-fix-9 | plan approved 2026-11-18, in progress | handoff/reports/M-fix-10.md |
+| M-fix-10 | Forget-time sweep for short verbatim copies | dev | Opus, medium | M-fix-9 | accepted 2026-11-18 (454 tests; cost: chatty forget may tombstone many items, see report) | handoff/reports/M-fix-10.md |
 | M-pi-1 | Pi adapter end to end + real-model smoke | dev | Opus, medium | M-fix-10 | task written, not started | handoff/reports/M-pi-1.md |
 | T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 started 2026-11-18 | handoff/reports/T-smoke-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |

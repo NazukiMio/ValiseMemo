@@ -30,6 +30,8 @@ export interface RetrieveConfig {
   standing_max: number;
   /** Token budget for standing items, on top of retrieval_budget_tokens (M-final-2 N1). */
   standing_budget_tokens: number;
+  /** Forget-time sweep: a unit in more than this share of ≥ 5 documents is ignored as generic (04 §4.6). */
+  forget_sweep_df_max: number;
 }
 
 export class ConfigError extends Error {
@@ -54,6 +56,7 @@ export const DEFAULT_CONFIG: RetrieveConfig = {
   standing_injections: 5,
   standing_max: 8,
   standing_budget_tokens: 400,
+  forget_sweep_df_max: 0.3,
 };
 
 /** Throws ConfigError for a name Intl does not know, instead of a RangeError on every turn (M-final F11). */
@@ -79,5 +82,7 @@ export function resolveConfig(partial?: Partial<RetrieveConfig>): RetrieveConfig
   const cfg = { ...DEFAULT_CONFIG, ...partial };
   validateTimezone(cfg.timezone);
   validateBoundaryHour(cfg.day_boundary_hour);
+  const df = cfg.forget_sweep_df_max;
+  if (typeof df !== 'number' || !(df > 0 && df <= 1)) throw new ConfigError(`forget_sweep_df_max: ${JSON.stringify(df)} must be a number in (0, 1]`);
   return cfg;
 }

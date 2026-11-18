@@ -1,6 +1,7 @@
 import { type Db, tx, nowTs, getFlag, setFlag, afterCommit, truncateWal, WAL_PENDING } from './db.ts';
 import { audit, type Actor } from './audit.ts';
 import { LockedItem, PENDING_REWRITE } from './items.ts';
+import { sweepItems, DEFAULT_SWEEP_DF_MAX, type SweepHit } from './sweep.ts';
 
 // Two paths (04 §4.6, 05 §5.10):
 //
@@ -29,6 +30,13 @@ export interface ForgetResult {
   snapshotsDropped: number;
   injectionsDropped: number;
   feedbackDropped: number;
+  /**
+   * Of the queued items, how many only the forget-time sweep found: they hold a verbatim unit of a forgotten
+   * record but no lineage to it (04 §4.6). Included in itemsQueuedForRewrite / itemsQueuedForUser.
+   */
+  itemsQueuedBySweep: number;
+  /** One entry per swept item: the unit's length and kind only, never its text. */
+  sweepHits: SweepHit[];
   /** True if the WAL could not be truncated yet (reader open, or called inside an outer transaction). */
   residueMayRemain: boolean;
 }
@@ -40,25 +48,30 @@ export interface ExpireResult {
   residueMayRemain: boolean;
 }
 
-export function forgetRecords(db: Db, recordIds: string[], actor: Actor = 'user'): ForgetResult {
-  return withTruncate(db, () => purge(db, recordIds, [], actor));
+export interface ForgetOptions {
+  /** forget_sweep_df_max: sweep units found in more than this share of the store are ignored as generic. */
+  sweepDfMax?: number;
+}
+
+export function forgetRecords(db: Db, recordIds: string[], actor: Actor = 'user', opts: ForgetOptions = {}): ForgetResult {
+  return withTruncate(db, () => purge(db, recordIds, [], actor, opts));
 }
 
 /** Forget one item and the records it came from. */
-export function forgetItem(db: Db, itemId: string, actor: Actor = 'user'): ForgetResult {
+export function forgetItem(db: Db, itemId: string, actor: Actor = 'user', opts: ForgetOptions = {}): ForgetResult {
   return withTruncate(db, () => {
     const it = db.prepare('SELECT locked FROM items WHERE item_id = ?').get(itemId) as { locked: number } | undefined;
     if (it?.locked && actor !== 'user') throw new LockedItem(`${itemId} is locked; only the user can forget it`);
     const recs = db.prepare('SELECT record_id FROM item_evidence WHERE item_id = ?').all(itemId) as { record_id: string }[];
-    return purge(db, recs.map((r) => r.record_id), [itemId], actor);
+    return purge(db, recs.map((r) => r.record_id), [itemId], actor, opts);
   });
 }
 
 /** "清空某段时间": forget every record, feedback row and audit text with from <= ts < to. */
-export function forgetRange(db: Db, fromTs: number, toTs: number, actor: Actor = 'user'): ForgetResult {
+export function forgetRange(db: Db, fromTs: number, toTs: number, actor: Actor = 'user', opts: ForgetOptions = {}): ForgetResult {
   return withTruncate(db, () => {
     const recs = db.prepare('SELECT record_id FROM records WHERE ts >= ? AND ts < ?').all(fromTs, toTs) as { record_id: string }[];
-    return purge(db, recs.map((r) => r.record_id), [], actor, [fromTs, toTs]);
+    return purge(db, recs.map((r) => r.record_id), [], actor, opts, [fromTs, toTs]);
   });
 }
 
@@ -115,7 +128,7 @@ function bumpForgetGeneration(db: Db): void {
 
 type QueueReason = 'forget' | 'forget_locked';
 
-function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Actor, range?: [number, number]): ForgetResult {
+function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Actor, opts: ForgetOptions, range?: [number, number]): ForgetResult {
   const recordIds = existing(db, 'records', 'record_id', recordIdsIn);
   const recSet = new Set(recordIds);
 
@@ -161,6 +174,10 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
       }
     }
   }
+  // 1b. forget-time sweep: remaining items holding a verbatim unit of a forgotten record, lineage or not.
+  const sweepHits = sweepItems(db, recordIds, new Set([...toDelete, ...queue.keys()]), opts.sweepDfMax ?? DEFAULT_SWEEP_DF_MAX);
+  for (const h of sweepHits) queue.set(h.item_id, isLocked(h.item_id) ? 'forget_locked' : 'forget');
+
   const deleted = [...toDelete];
   const tainted = new Set([...toDelete, ...queue.keys()]);
 
@@ -218,9 +235,11 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
     snapshotsDropped: snapshots.length,
     injectionsDropped,
     feedbackDropped,
+    itemsQueuedBySweep: sweepHits.length,
+    sweepHits,
     residueMayRemain: false,
   };
-  const { residueMayRemain: _r, ...counts } = res;
+  const { residueMayRemain: _r, sweepHits: _h, ...counts } = res;
   audit(db, actor, 'forget', 'records', undefined, counts);
   return res;
 }

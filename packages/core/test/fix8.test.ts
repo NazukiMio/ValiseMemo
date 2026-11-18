@@ -114,7 +114,8 @@ describe('H1: text copied from an uncited record does not survive forgetting', (
     const { db, session, path } = freshStore();
     const { secret } = seedH1(db, session);
     // "隐秘房间" for "密室", "塔下" for "钟楼背后": no verbatim window, no shared bigram.
-    await compile(db, h1Client({ gist: '用户喜欢散步，知道一处隐秘房间藏在高塔下' }));
+    // M-fix-10: "晓得", not "知道": the forget-time sweep catches any shared 2-gram, and 知道 is in the secret line.
+    await compile(db, h1Client({ gist: '用户喜欢散步，晓得一处隐秘房间藏在高塔下' }));
     const [it] = items(db);
     assert.ok(!evidenceOf(db, it!.item_id).some((e) => e.record_id === secret.record_id), 'no context link');
     forgetRecords(db, [secret.record_id]);

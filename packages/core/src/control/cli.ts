@@ -290,6 +290,7 @@ function printPreview(io: CliIo, what: string, p: ForgetPreview): void {
   io.out(`  profile snapshots dropped: ${r.snapshotsDropped}\n`);
   io.out(`  injection logs dropped: ${r.injectionsDropped}\n`);
   io.out(`  feedback rows dropped: ${r.feedbackDropped}\n`);
+  printSweep(io, r);
   if (p.expiredChildrenDeleted.length) {
     io.out(`WARNING: ${p.expiredChildrenDeleted.length} item(s) with expired evidence (no records left) go with their parent and cannot be rebuilt:\n`);
     for (const b of p.expiredChildrenDeleted) io.out(`    - ${briefLine(b)}\n`);
@@ -306,10 +307,18 @@ function printResult(io: CliIo, r: ForgetResult): void {
     `  records: ${r.records}   items deleted: ${r.itemsDeleted}   queued for rewrite: ${r.itemsQueuedForRewrite}   queued for you: ${r.itemsQueuedForUser}\n` +
       `  snapshots dropped: ${r.snapshotsDropped}   injections dropped: ${r.injectionsDropped}   feedback dropped: ${r.feedbackDropped}\n`,
   );
+  printSweep(io, r);
   io.out(`  residueMayRemain: ${r.residueMayRemain}\n`);
   if (r.residueMayRemain) {
     io.out('WARNING: the write-ahead log could not be truncated (another process has the store open). Close other readers and run any command again, or this removal may still be recoverable from the WAL file.\n');
   }
+}
+
+// The sweep (04 §4.6) shows which unit matched only by its length and kind, never its text.
+function printSweep(io: CliIo, r: ForgetResult): void {
+  io.out(`  of the queued items, found by the forget-time sweep (verbatim copies without lineage): ${r.itemsQueuedBySweep}\n`);
+  for (const h of r.sweepHits) io.out(`    - ${h.item_id}  matched a ${h.unit_len}-char ${h.unit_kind} unit\n`);
+  io.out('  Note: only verbatim copies are found. Paraphrased content is not tracked; check with `valise inspect items --text <words>`.\n');
 }
 
 function briefLine(b: ItemBrief): string {
