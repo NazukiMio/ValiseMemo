@@ -41,6 +41,8 @@ Tasks `M-fix-5` (blockers) and `M-fix-6` (hardening) are with Development; then 
 
 ## Design points worth your eye
 
+- **Sensitive facts do not become memories yet.** Compile marks health and similar facts `sensitive`, and 06 §6.2 says they need your consent before becoming items; the consent flow is not built. So "I'm allergic to peanuts" stays a candidate and will not be remembered next session. Decide how consent should work (ask in chat? a CLI step?) before real use.
+
 - Redaction is memory hygiene, not a security product (06 §6.2). Credentials: agent accounts are `account` items with a `secret_ref`; no vault (ideas archived in `future/`, off-limits to dev/audit).
 - A user's directive survives a session rollover only through compile (M2-min-1 compiles on rollover). Handoff cards are not built.
 - Fixture caveat: every compile behaviour was verified against recorded replies written by hand. Real models may extract differently; the real-model smoke is the first true test.
