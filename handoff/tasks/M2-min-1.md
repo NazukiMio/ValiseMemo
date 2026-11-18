@@ -21,6 +21,8 @@ Turn raw records into items so a later session can recall them. This is the smal
 5. Triggers: compile on logical-session end and every `compile_every_turns` user messages. Idempotent: a tick range is compiled once; re-running changes nothing. Write audit rows.
 6. Model access behind one interface (`complete(prompt, schema) -> json`) with two implementations: a recorded-reply replayer for tests, and a real provider chosen by config. Recording mode saves replies keyed by a hash of the request. No API keys in the repo; read them from the environment.
 
+7. **Drain the rewrite queue** (audit N12): for each queued item (`forget`, not `forget_locked`), rewrite gist/detail without the forgotten content (model call, recorded for tests), then scrub that item's old `update` audit rows of the old text and remove it from the queue. `forget_locked` items stay queued for the user (control plane shows them).
+
 ## Out of scope
 
 Handoff cards, commitments, periodic rules, persona layers, maintenance/archival, daily compile, pre_compact. Do not read `eval/datasets/` or `future/`.
@@ -29,6 +31,7 @@ Handoff cards, commitments, periodic rules, persona layers, maintenance/archival
 
 - Synthetic multi-turn fixture (invented, Chinese + English): after compile, expected items exist with the right kind/status; a repeated statement merges (evidence +1); a changed fact supersedes the old one; a stated exception becomes a child; a negative judgment from one message stays tentative; an assistant claim without a tool record stays tentative.
 - A new logical session's first injection contains the profile and recalled items from that fixture.
+- After forgetting one record that backs a multi-evidence item, then compiling, a byte search of DB/WAL finds the forgotten text nowhere (including old audit rows).
 - Running compile twice on the same range creates no new rows.
 - All model-dependent tests run from recorded replies, offline. `npm test` and `npm run typecheck` pass; paste real output.
 - Report says which behaviors were measured against recorded replies only (not a real model).

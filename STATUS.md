@@ -10,7 +10,7 @@ Finish line: synthetic multi-turn fixture compiles into items and a new session'
 
 Overnight rules (user-approved): the orchestrator approves dev plans that meet the task sheet's finish line, don't touch docs/, `eval/datasets/` or `future/`. Stop and wait for the user on: design conflicts, scope changes, deletion-type actions, Pi API vs docs mismatch, two failed acceptances of one task. Git: branch `mvp-1`, one commit per accepted task, no push. Morning summary goes in `MORNING.md`.
 
-Order: M0-audit-2 → M1-1 (Dev) ∥ M1-2 (Sonnet subagent, own worktree) → M1-3 → M2-min-1 → M3-min-1 (subagent) → M1-4 + real smoke → final audit.
+Order: M0-audit-2 (done) → M0-fix-4 → M1-1 (Dev) ∥ M1-2 (Sonnet subagent, own worktree) → M1-3 → M2-min-1 → M3-min-1 (subagent) → M1-4 + real smoke → final audit.
 
 ## Current milestone
 
@@ -25,7 +25,8 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M0-fix-1 | Redaction over-match, number rules, meta/injection redaction | dev | Opus, medium | — | accepted 2026-11-18 (follow-ups folded into fix-2 Part 0) | handoff/reports/M0-fix-1.md |
 | M0-fix-2 | Storage integrity (allowlist, source constraints, perms, export) | dev | Opus, medium | M0-fix-1 | accepted 2026-11-18 | handoff/reports/M0-fix-2.md |
 | M0-fix-3 | Forgetting (retention split, injection-log columns, residue) | dev | Opus, medium | M0-fix-2 | accepted 2026-11-18 (108 tests) | handoff/reports/M0-fix-3.md |
-| M0-audit-2 | Re-audit of fix-1..3 | audit | Opus, medium | M0-fix-3 | in progress (sent 2026-11-18) | reviews/M0-2.md |
+| M0-audit-2 | Re-audit of fix-1..3 | audit | Opus, medium | M0-fix-3 | done: 19/19 old items closed, 1 high / 5 medium / 6 low new | reviews/M0-2.md |
+| M0-fix-4 | Audit-2 findings (redaction N1/N4, enforcement N2/N6, N3, N5, feedback, tests) | dev | Opus, medium | M1-1 approved parts | queued behind M1-1 | — |
 | M1-1 | Pi lab and extension skeleton, injection log | dev | Opus, medium | M0-fix-3 | dispatched; awaiting plan (orchestrator approves) | — |
 | M1-2 | Retrieval, scoring, memory-block rendering | dev | Sonnet, high | M0-fix-2 | in progress (Sonnet subagent, own worktree) | — |
 | M1-3 | Directives, host text, logical-session rollover | dev | Opus, medium | M1-1 | open | — |

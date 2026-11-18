@@ -19,6 +19,8 @@ The user can look at what is remembered and remove it, from a terminal.
 3. `export`: wrap the existing `exportAll`.
 4. Plain text output, English labels, user content untouched. Exit codes: 0 ok, 1 error, 2 nothing matched.
 
+4. `inspect` flags an item whose evidence is all expired as "evidence expired" (04 §4.6) and warns before `forget` of a parent with such children.
+
 ## Out of scope
 
 `edit`, feedback entry, web UI, import. Do not read `eval/datasets/` or `future/`.
