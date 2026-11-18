@@ -1,11 +1,11 @@
 import type { Db } from '../store/db.ts';
-import type { ItemRow } from '../store/items.ts';
+import { aliasesOf, type ItemRow } from '../store/items.ts';
 import { currentTick } from '../store/records.ts';
 import { resolveConfig, type RetrieveConfig } from './config.ts';
 import { evaluateRule } from './rules.ts';
 import { score } from './score.ts';
 import { TextIndex } from './text-index.ts';
-import { analyze, relevanceOf, type Analysis } from './tokenize.ts';
+import { analyze, relevanceOf, topicMatch, type Analysis } from './tokenize.ts';
 import { renderEntryLines } from './render.ts';
 import { estimateTokens } from './tokens.ts';
 import type { RecallEntry, RecallResult, RecallTrigger } from './types.ts';
@@ -34,7 +34,8 @@ interface Pooled {
 
 function indexText(item: ItemRow): string {
   // `detail` of a rule item is its JSON spec, not prose.
-  return [item.gist, item.condition, item.kind === 'rule' ? null : item.detail].filter(Boolean).join(' \n ');
+  // Retrieval aliases (M-fix-14) are indexed with the text but never rendered.
+  return [item.gist, item.condition, item.kind === 'rule' ? null : item.detail, ...aliasesOf(item)].filter(Boolean).join(' \n ');
 }
 
 /**
@@ -100,8 +101,10 @@ export function recall(db: Db, input: RecallInput): RecallResult {
 
   const mayShow = (id: string, relevance: number): boolean => {
     const it = pool.get(id)!.item;
-    // The user themself brought the topic up: their own message, lexically relevant enough (05 §5.3).
-    const topic = input.trigger === 'user_message' && relevance >= cfg.use_relevance_threshold;
+    // The user themself brought the topic up: their own message touches the item's topic (05 §5.3, M-fix-14).
+    const topic =
+      input.trigger === 'user_message' &&
+      topicMatch(queryAnalysis, pool.get(id)!.text, cfg.use_relevance_threshold, aliasesOf(it).map(analyze));
     // 06 §6.2: sealed is never injected; private only on topic (M-priv-1).
     if (it.visibility === 'sealed') return false;
     if (it.visibility === 'private' && !topic) return false;

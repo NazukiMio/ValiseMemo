@@ -216,7 +216,7 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
   // Tombstone at once (04 §4.6, §4.14): a kept item must not hold the forgotten words while it waits for a
   // compile. Evidence and metadata stay; the rewrite restores text from the remaining evidence only. The
   // item's audit rows lose their text (update before/after images held the old gist).
-  const tomb = db.prepare('UPDATE items SET gist = ?, detail = NULL, condition = NULL, updated_ts = ?, version = version + 1 WHERE item_id = ?');
+  const tomb = db.prepare("UPDATE items SET gist = ?, detail = NULL, condition = NULL, aliases = '[]', updated_ts = ?, version = version + 1 WHERE item_id = ?");
   const scrub = db.prepare('UPDATE audit_log SET before = NULL, after = NULL WHERE target = ?');
   for (const [id, reason] of queue) {
     q.run(id, reason, nowTs());

@@ -24,7 +24,7 @@ import { PROFILE_DIRTY, profileEligible, profilePicks } from './profile.ts';
 import { callUsage, knownReason, type ModelClient, type ModelRequest } from './model.ts';
 import { detectDirective } from '../capture/directives.ts';
 import { redact } from '../capture/redact.ts';
-import { GIST_MAX_CHARS, type Visibility } from '../store/items.ts';
+import { GIST_MAX_CHARS, aliasesOf, type Visibility } from '../store/items.ts';
 import { buildRequest } from './prompts.ts';
 import { parseExtractReply, parseMerge, parseProfile, parseRewrite, type Candidate, type MergeDecision } from './schema.ts';
 
@@ -498,6 +498,7 @@ function fallbackDirective(text: string, recordId: string): Candidate {
     negative: false,
     assistant_action_claim: false,
     category: null,
+    aliases: [],
     claim_tool: null,
   };
 }
@@ -593,6 +594,7 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
     source_type: sourceType,
     status,
     ...(visibility !== 'open' && { visibility }),
+    ...(c.aliases.length && { aliases: c.aliases }),
     evidence: ev.map((r) => r.record_id),
   };
 
@@ -749,7 +751,9 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
     case 'supplement': {
       for (const id of input.evidence ?? []) addEvidence(db, target!.item_id, id, 'supports', 'compiler');
       const t = getItem(db, target!.item_id)!;
-      if (!t.locked) updateItem(db, t.item_id, t.version, { gist: d.gist!, ...(d.detail && { detail: d.detail }) }, 'compiler');
+      // Aliases of both sides, capped (M-fix-14).
+      const aliases = [...new Set([...aliasesOf(t), ...(input.aliases ?? [])])];
+      if (!t.locked) updateItem(db, t.item_id, t.version, { gist: d.gist!, ...(d.detail && { detail: d.detail }), aliases }, 'compiler');
       markDirty(t.item_id);
       res.supplemented++;
       return t.item_id;
@@ -926,7 +930,8 @@ async function drainOnce(db: Db, client: ModelClient): Promise<number> {
     guarded(db, run, () => {
       const cur = getItem(db, item_id);
       if (!cur) throw new ForgottenDuringCompile('rewrite target gone');
-      updateItem(db, item_id, cur.version, { gist: out.gist, detail: out.detail }, 'compiler');
+      // Old aliases may carry forgotten words; the rewrite gives none back (M-fix-14).
+      updateItem(db, item_id, cur.version, { gist: out.gist, detail: out.detail, aliases: [] }, 'compiler');
       // Old text lives in this item's earlier audit rows (and the before-image of the update just made).
       db.prepare('UPDATE audit_log SET before = NULL, after = NULL WHERE target = ?').run(item_id);
       db.prepare('DELETE FROM rewrite_queue WHERE item_id = ?').run(item_id);

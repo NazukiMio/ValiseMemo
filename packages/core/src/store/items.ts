@@ -34,6 +34,8 @@ export interface ItemRow {
   importance: number;
   source_type: SourceType;
   visibility: Visibility;
+  /** Retrieval aliases as a JSON array (M-fix-14): indexed for recall, never rendered, never audited. */
+  aliases: string;
   scope: string;
   parent_id: string | null;
   condition: string | null;
@@ -82,6 +84,30 @@ export function initialStatus(sourceType: SourceType): Status {
 export type Visibility = 'open' | 'private' | 'sealed';
 export const VISIBILITY_RANK: Readonly<Record<Visibility, number>> = { open: 0, private: 1, sealed: 2 };
 
+/** Most aliases an item keeps (extract gives at most 5; a supplement unions up to this). */
+export const ALIASES_MAX = 8;
+
+/** Redacted, trimmed, de-duplicated aliases as stored JSON; an alias that redaction touched is dropped. */
+export function cleanAliases(list: readonly string[] | undefined): string {
+  const out: string[] = [];
+  for (const a of list ?? []) {
+    const t = a.trim();
+    if (!t || redact(t).text !== t || out.includes(t)) continue;
+    out.push(t);
+    if (out.length >= ALIASES_MAX) break;
+  }
+  return JSON.stringify(out);
+}
+
+export function aliasesOf(item: Pick<ItemRow, 'aliases'>): string[] {
+  try {
+    const v = JSON.parse(item.aliases ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 export class VersionConflict extends Error {}
 export class LockedItem extends Error {}
 export class IllegalTransition extends Error {}
@@ -97,6 +123,8 @@ export interface CreateItemInput {
   detail?: string;
   importance?: 1 | 2 | 3 | 4;
   visibility?: Visibility;
+  /** Retrieval aliases (words the user might use for this topic). Redacted, capped, never rendered. */
+  aliases?: string[];
   scope?: string;
   parent_id?: string;
   condition?: string;
@@ -147,6 +175,7 @@ export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compi
       importance: input.importance ?? 2,
       source_type: input.source_type,
       visibility: input.visibility ?? 'open',
+      aliases: cleanAliases(input.aliases),
       scope: input.scope ?? 'global',
       parent_id: input.parent_id ?? null,
       condition: input.condition == null ? null : redact(input.condition).text,
@@ -175,7 +204,7 @@ export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compi
       );
     });
     // Metadata only: gist / detail / condition stay out of the audit log (M0-fix-3 H3).
-    const { gist: _g, detail: _d, condition: _c, ...meta } = row;
+    const { gist: _g, detail: _d, condition: _c, aliases: _a, ...meta } = row;
     audit(db, actor, 'create', row.item_id, undefined, meta);
     return row;
   });
@@ -193,12 +222,12 @@ function mustGet(db: Db, itemId: string): ItemRow {
 
 // ---- update ----
 
-export type ItemPatch = Partial<
+export type ItemPatch = { aliases?: string[] } & Partial<
   Pick<ItemRow, 'gist' | 'detail' | 'importance' | 'visibility' | 'scope' | 'condition' | 'valid_from_ts' | 'valid_to_ts' | 'suppressed' | 'locked'>
 >;
 
 const PATCHABLE: ReadonlySet<string> = new Set<keyof ItemPatch>([
-  'gist', 'detail', 'importance', 'visibility', 'scope', 'condition', 'valid_from_ts', 'valid_to_ts', 'suppressed', 'locked',
+  'gist', 'detail', 'importance', 'visibility', 'aliases', 'scope', 'condition', 'valid_from_ts', 'valid_to_ts', 'suppressed', 'locked',
 ]);
 
 /**
@@ -225,12 +254,15 @@ export function updateItem(db: Db, itemId: string, expectedVersion: number, patc
     }
     if (clean.gist !== undefined && [...clean.gist].length > GIST_MAX_CHARS) throw new Error(`gist longer than ${GIST_MAX_CHARS} chars`);
     const keys = Object.keys(clean) as (keyof ItemPatch)[];
+    const stored = (k: keyof ItemPatch) => (k === 'aliases' ? cleanAliases(clean.aliases) : (clean[k] ?? null));
     if (keys.length === 0) return before;
     db.prepare(
       `UPDATE items SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_ts = ?, version = version + 1 WHERE item_id = ?`,
-    ).run(...keys.map((k) => clean[k] ?? null), nowTs(), itemId);
+    ).run(...keys.map(stored), nowTs(), itemId);
     const after = mustGet(db, itemId);
-    audit(db, actor, 'update', itemId, pick(before, keys), pick(after, keys));
+    // Aliases are user-derived text: the audit row records only that they changed (their count).
+    const view = (r: ItemRow) => ({ ...pick(r, keys), ...(keys.includes('aliases') && { aliases: aliasesOf(r).length }) });
+    audit(db, actor, 'update', itemId, view(before), view(after));
     return after;
   });
 }

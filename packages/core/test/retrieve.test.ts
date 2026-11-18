@@ -261,7 +261,7 @@ test('use-count: assistant search / cite / edit and compile judgement count once
 function entry(item: Partial<ItemRow> & { gist: string }, extra: Partial<RecallEntry> = {}): RecallEntry {
   const base: ItemRow = {
     item_id: 'it_x', partition: 'user', kind: 'preference', detail: null, status: 'confirmed', importance: 2,
-    source_type: 'user_stated', visibility: 'open', scope: 'global', parent_id: null, condition: null,
+    source_type: 'user_stated', visibility: 'open', aliases: '[]', scope: 'global', parent_id: null, condition: null,
     supersedes_id: null, valid_from_ts: null, valid_to_ts: null, suppressed: 0, locked: 0, evidence_count: 1,
     use_count: 0, last_used_tick: null, last_evidence_tick: 0, created_tick: 0, updated_ts: NOW, version: 1,
     ...item,

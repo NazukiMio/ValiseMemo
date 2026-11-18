@@ -74,6 +74,7 @@ CREATE TABLE items (
     importance     INTEGER NOT NULL DEFAULT 2,  -- 1 低 | 2 普通 | 3 重要 | 4 核心
     source_type    TEXT NOT NULL,    -- user_stated | user_confirmed | assistant_inferred | subagent
     visibility     TEXT NOT NULL DEFAULT 'open',  -- open | private | sealed（见 06 §6.2；sealed 后续实现）
+    aliases        TEXT NOT NULL DEFAULT '[]',    -- 检索别名（JSON，≤ 8，已打码）：参与召回索引，不渲染，不写入审计文本；墓碑和遗忘改写会清空
     scope          TEXT NOT NULL DEFAULT 'global',  -- global | project:<id> | person:<代号>
     parent_id      TEXT REFERENCES items(item_id),  -- 非空：是父条目的例外
     condition      TEXT,             -- 例外成立的条件（自然语言）

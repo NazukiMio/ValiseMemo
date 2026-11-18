@@ -208,4 +208,7 @@ UPDATE items SET visibility = 'private' WHERE sensitivity = 'sensitive';
 UPDATE items SET status = 'tentative' WHERE sensitivity = 'sensitive' AND status = 'candidate';
 ALTER TABLE items DROP COLUMN sensitivity;
 `,
+  /* v5: retrieval aliases (M-fix-14): a JSON array, indexed for recall, never rendered. */ `
+ALTER TABLE items ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]';
+`,
 ];

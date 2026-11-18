@@ -1,5 +1,5 @@
 import type { Db } from './db.ts';
-import { PENDING_REWRITE } from './items.ts';
+import { PENDING_REWRITE, aliasesOf } from './items.ts';
 
 // Forget-time sweep (04 §4.6 "遗忘时再扫一遍", M-final-4 H1). Compile-time context links miss short verbatim
 // copies (a two-character name, an acronym, a full-width or space-split form). At forget time we can compare
@@ -96,12 +96,13 @@ export function sweepItems(db: Db, recordIds: string[], skip: Set<string>, dfMax
   for (const r of records) if (forgotten.has(r.record_id)) for (const u of sweepUnits(r.content)) units.set(u.text, u);
   if (!units.size) return { hits: [], unitsSupported: 0 };
 
-  const items = (db.prepare('SELECT item_id, gist, detail, condition FROM items').all() as {
+  const items = (db.prepare('SELECT item_id, gist, detail, condition, aliases FROM items').all() as {
     item_id: string;
     gist: string;
     detail: string | null;
     condition: string | null;
-  }[]).map((i) => ({ id: i.item_id, gist: i.gist, d: doc([i.gist, i.detail ?? '', i.condition ?? ''].join('\n')) }));
+    aliases: string;
+  }[]).map((i) => ({ id: i.item_id, gist: i.gist, d: doc([i.gist, i.detail ?? '', i.condition ?? '', ...aliasesOf(i)].join('\n')) }));
   const surviving = records.filter((r) => !forgotten.has(r.record_id)).map((r) => doc(r.content));
   const docs = [...surviving, ...items.map((i) => i.d)];
 

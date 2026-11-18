@@ -3,6 +3,7 @@
 
 import { GIST_MAX_CHARS, KINDS, type Kind, type Partition } from '../store/items.ts';
 import { PRIVACY_CATEGORIES, type PrivacyCategory } from '../retrieve/config.ts';
+import { analyze } from '../retrieve/tokenize.ts';
 
 export class SchemaError extends Error {
   override name = 'SchemaError';
@@ -25,6 +26,8 @@ export interface Candidate {
   assistant_action_claim: boolean;
   /** Sensitive category (06 §6.2), or null for ordinary memory. The preset maps it to a visibility. */
   category: PrivacyCategory | null;
+  /** Retrieval aliases (M-fix-14): optional; anything malformed is dropped, never failing the candidate. */
+  aliases: string[];
   /** For an action claim: the tool record the model says carried it out (alias, later a record id). */
   claim_tool: string | null;
 }
@@ -36,6 +39,23 @@ export interface MergeDecision {
   gist: string | null;
   detail: string | null;
   condition: string | null;
+}
+
+const ALIAS_MAX_CHARS = 12;
+const ALIASES_PER_CANDIDATE = 5;
+
+/** Tolerant: not an array, non-strings, empty, too long, stop-word-only and duplicates are dropped silently. */
+function looseAliases(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const a of v) {
+    if (typeof a !== 'string') continue;
+    const t = a.trim();
+    if (!t || [...t].length > ALIAS_MAX_CHARS || out.includes(t) || analyze(t).terms.length === 0) continue;
+    out.push(t);
+    if (out.length >= ALIASES_PER_CANDIDATE) break;
+  }
+  return out;
 }
 
 function obj(v: unknown, where: string): Record<string, unknown> {
@@ -93,6 +113,7 @@ function parseCandidate(c0: unknown, w: string, knownRecords: ReadonlySet<string
     // Older replies carry a bare boolean: sensitive without a category is "others" (M-priv-1).
     category: c.category != null ? oneOf(c.category, PRIVACY_CATEGORIES, `${w}.category`) : bool(c.sensitive, `${w}.sensitive`) ? 'others' : null,
     claim_tool: claimTool,
+    aliases: looseAliases(c.aliases),
   };
 }
 

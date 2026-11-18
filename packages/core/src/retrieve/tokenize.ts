@@ -106,3 +106,35 @@ export function coverage(text: Analysis, other: Analysis): number {
 export function relevanceOf(query: Analysis, item: Analysis): number {
   return Math.max(coverage(item, query), coverage(query, item));
 }
+
+/**
+ * The user's message touches the item's topic (gate for private and suppressed items, 06 §6.2, M-fix-14):
+ * - relevance ≥ threshold (the whole message against the whole item) with ≥ 2 shared terms: a short message of
+ *   one common word ("最近怎么样") or a lone name is fully covered by it and must not pass on that alone, or
+ * - a contiguous run of ≥ 2 shared terms in the message with ≥ 2 content atoms (最近睡得不好; two adjacent Latin
+ *   words), so a long question around the user's own words still matches but one common word, two separate
+ *   common words or a lone name do not, or
+ * - every term of one of the item's retrieval aliases appears in the message (an alias is a deliberate topic word).
+ */
+export function topicMatch(query: Analysis, item: Analysis, threshold: number, aliases: Analysis[] = []): boolean {
+  const itemTerms = new Set(item.terms.map((t) => t.term));
+  const shared = query.terms.filter((t) => itemTerms.has(t.term)).sort((a, b) => a.atoms[0]! - b.atoms[0]!);
+  if (new Set(shared.map((t) => t.term)).size >= 2 && relevanceOf(query, item) >= threshold) return true;
+  let chain: typeof shared = [];
+  const strong = (c: typeof shared) => {
+    if (c.length < 2) return false;
+    const atoms = new Set(c.flatMap((t) => t.atoms));
+    return [...atoms].filter((a) => query.atomWeights[a]! > 0).length >= 2;
+  };
+  for (const t of shared) {
+    const last = chain.at(-1);
+    if (last && t.atoms[0]! <= last.atoms.at(-1)! + 1) chain.push(t);
+    else {
+      if (strong(chain)) return true;
+      chain = [t];
+    }
+  }
+  if (strong(chain)) return true;
+  const queryTerms = new Set(query.terms.map((t) => t.term));
+  return aliases.some((a) => a.terms.length > 0 && a.terms.every((t) => queryTerms.has(t.term)));
+}
