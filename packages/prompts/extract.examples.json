@@ -18,5 +18,12 @@
       {"partition": "relation", "kind": "fact", "gist": "用户的姐妹 Mira 住在 Hobart，在海洋研究所上班", "detail": null, "condition": null, "importance": 2, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": null, "aliases": ["Mira", "姐妹", "Hobart", "塔斯马尼亚"]},
       {"partition": "user", "kind": "procedure", "gist": "用户的室友 Pavel 单数周倒垃圾", "detail": null, "condition": null, "importance": 2, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": null}
     ], "not_a_directive": []}
+  },
+  {
+    "records": "[r1] user/user: 我最近睡得不好\n[r2] assistant/assistant: 睡前别看手机，也可以试试泡脚。\n[r3] user/user: 泡脚我今晚试试",
+    "reply": {"candidates": [
+      {"partition": "user", "kind": "fact", "gist": "用户最近睡得不好", "detail": null, "condition": null, "importance": 2, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": "health", "aliases": ["失眠", "睡眠"]},
+      {"partition": "user", "kind": "plan", "gist": "用户打算今晚试试泡脚", "detail": null, "condition": null, "importance": 2, "evidence": ["r3", "r2"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": "health", "aliases": ["泡脚", "睡眠"]}
+    ], "not_a_directive": []}
   }
 ]

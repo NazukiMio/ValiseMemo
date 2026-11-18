@@ -349,8 +349,8 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
       io.out(`by task: ${count((c) => c.task)}\n`);
       io.out(`by outcome: ${count((c) => c.outcome)}\n`);
       if (all.some((c) => c.reasoning)) io.out(`by reasoning level: ${count((c) => `${c.task}/${c.reasoning ?? '-'}`)}\n`);
-      const runs = (db.prepare("SELECT after FROM audit_log WHERE action = 'compile'").all() as { after: string }[]).map((r) => JSON.parse(r.after) as { neutralized?: number });
-      io.out(`kinship terms neutralized: ${runs.reduce((a, r) => a + (r.neutralized ?? 0), 0)}\n`);
+      const runs = (db.prepare("SELECT after FROM audit_log WHERE action = 'compile'").all() as { after: string }[]).map((r) => JSON.parse(r.after) as { neutralized?: number; assistantClausesDropped?: number });
+      io.out(`kinship terms neutralized: ${runs.reduce((a, r) => a + (r.neutralized ?? 0), 0)}   assistant-advice clauses dropped: ${runs.reduce((a, r) => a + (r.assistantClausesDropped ?? 0), 0)}\n`);
       return EXIT_OK;
     }
     default:

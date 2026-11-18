@@ -19,7 +19,7 @@ import { recall } from '../retrieve/recall.ts';
 import { allEntries } from '../retrieve/types.ts';
 import { privacyLevel, resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
-import { neutralizeKinship } from './faithful.ts';
+import { dropAssistantClauses, neutralizeKinship } from './faithful.ts';
 import { PROFILE_DIRTY, profileEligible, profilePicks } from './profile.ts';
 import { callUsage, isReasoningLevel, knownReason, type ModelClient, type ModelRequest } from './model.ts';
 import { detectDirective } from '../capture/directives.ts';
@@ -126,6 +126,10 @@ export interface CompileResult {
   contextLinks: number;
   /** Elder/younger kinship terms no cited user record said, replaced by neutral ones (M-fix-11). */
   neutralized: number;
+  /** Clauses of user_stated items dropped because they were copied from the assistant's words (M-fix-16). */
+  assistantClausesDropped: number;
+  /** Per candidate with a dropped clause: the matching assistant record ids and all cited record ids (ids only). */
+  assistantClauseSources: { assistant: string[]; cited: string[] }[];
   skipped: number;
   rewritten: number;
   profileWritten: boolean;
@@ -296,7 +300,7 @@ function skipOldestTurn(db: Db, from: number): void {
 function emptyResult(watermark: number): CompileResult {
   return {
     noop: false, capped: false, records: 0, passed: 0, candidates: 0, created: 0, merged: 0, supplemented: 0, superseded: 0,
-    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, vetoed: 0, dropped: 0, alreadyApplied: 0, contextLinks: 0, neutralized: 0, skipped: 0, rewritten: 0,
+    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, vetoed: 0, dropped: 0, alreadyApplied: 0, contextLinks: 0, neutralized: 0, assistantClausesDropped: 0, assistantClauseSources: [], skipped: 0, rewritten: 0,
     profileWritten: false, watermark,
   };
 }
@@ -565,11 +569,39 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
       res.neutralized += n.count;
     }
   }
+  // The assistant's advice is not the user's memory (M-fix-16): a clause copied from an assistant record (cited
+  // or shown in this run) is dropped from a user_stated gist / detail; if the whole gist is the assistant's,
+  // the candidate becomes the assistant's inference below.
+  let adviceOnly = false;
+  if (c.partition === 'user' && c.source === 'user_stated') {
+    const shownIds = [...run.shown.keys()].filter((id) => !ev.some((r) => r.record_id === id));
+    const assistants = [...ev, ...evidenceRows(db, shownIds)].filter((r) => r.role === 'assistant').map((r) => ({ id: r.record_id, text: r.content }));
+    const hit = new Set<string>();
+    for (const k of ['gist', 'detail'] as const) {
+      const v = c[k];
+      if (!v) continue;
+      const d = dropAssistantClauses(v, userTexts, assistants);
+      if (d.allDropped) {
+        if (k === 'gist') adviceOnly = true;
+        else {
+          c.detail = null;
+          res.assistantClausesDropped++;
+          for (const a of assistants) hit.add(a.id);
+        }
+        continue;
+      }
+      if (!d.dropped.length) continue;
+      (c as { [K in typeof k]: string | null })[k] = d.text;
+      res.assistantClausesDropped += d.dropped.length;
+      for (const id of d.dropped) hit.add(id);
+    }
+    if (hit.size) res.assistantClauseSources.push({ assistant: [...hit], cited: ev.map((r) => r.record_id) });
+  }
   // "user_stated" only when the model's own first cited record is the user's (no reordering: the store rule
   // must see the real origin, M-final F4) and some cited user record says what the gist says. Otherwise the
   // candidate is kept as the assistant's inference, which starts tentative.
   const sourceType: SourceType =
-    c.source === 'user_stated' && ev[0]!.source === 'user' && ev.some((r) => r.source === 'user' && sharesContent(r.content, c)) ? 'user_stated' : 'assistant_inferred';
+    !adviceOnly && c.source === 'user_stated' && ev[0]!.source === 'user' && ev.some((r) => r.source === 'user' && sharesContent(r.content, c)) ? 'user_stated' : 'assistant_inferred';
   const toolBacked = c.assistant_action_claim && claimBacked(db, ev, c.claim_tool);
   // The assistant's identity is the user's to set (05 §5.12): compile proposes it, never confirms it.
   const identity = c.partition === 'self' || c.kind === 'persona';
