@@ -235,6 +235,8 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
       io.out(`total calls: ${all.length}   total ms: ${all.reduce((a, c) => a + c.ms, 0)}   tokens in ${sum('tokens_in')} out ${sum('tokens_out')}\n`);
       io.out(`by task: ${count((c) => c.task)}\n`);
       io.out(`by outcome: ${count((c) => c.outcome)}\n`);
+      const runs = (db.prepare("SELECT after FROM audit_log WHERE action = 'compile'").all() as { after: string }[]).map((r) => JSON.parse(r.after) as { neutralized?: number });
+      io.out(`kinship terms neutralized: ${runs.reduce((a, r) => a + (r.neutralized ?? 0), 0)}\n`);
       return EXIT_OK;
     }
     default:
@@ -342,6 +344,8 @@ function printSweep(io: CliIo, r: ForgetResult): void {
   io.out(`  of the queued items, found by the forget-time sweep (verbatim copies without lineage): ${r.itemsQueuedBySweep}\n`);
   for (const h of r.sweepHits) io.out(`    - ${h.item_id}  matched a ${h.unit_len}-char ${h.unit_kind} unit\n`);
   io.out('  Note: only verbatim copies are found. Paraphrased content is not tracked; check with `valise inspect items --text <words>`.\n');
+  // docs/06 §6.5: forgetting reaches only this store.
+  io.out('  Note: copies kept by the host (for example Pi session files) are not touched; delete them in the host.\n');
 }
 
 function briefLine(b: ItemBrief): string {

@@ -70,16 +70,17 @@ const env = {
   PI_SKIP_VERSION_CHECK: '1',
   PI_TELEMETRY: '0',
 };
-const run = (args) => {
+const run = (args, { openStdin = false, limitMs = 60_000 } = {}) => {
   // Async spawn so the in-process stub server can answer; stdin closed so --print does not wait for it.
   return new Promise((resolve) => {
     import('node:child_process').then(({ spawn }) => {
-      const p = spawn(join(LAB, 'run.sh'), ['-e', join(HERE, 'fake-provider.ts'), '--model', 'valise-fake/echo', ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      // openStdin: an inherited, never-closed, non-TTY stdin (a tool shell); run.sh must not wait on it (M-fix-11).
+      const p = spawn(join(LAB, 'run.sh'), ['-e', join(HERE, 'fake-provider.ts'), '--model', 'valise-fake/echo', ...args], { env, stdio: [openStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
       let out = '', err = '';
       p.stdout.on('data', (d) => (out += d));
       p.stderr.on('data', (d) => (err += d));
-      const killer = setTimeout(() => { err += '\n[e2e] killed after 60s'; p.kill('SIGKILL'); }, 60_000);
-      p.on('close', (code) => { clearTimeout(killer); resolve({ code, out, err }); });
+      const killer = setTimeout(() => { err += `\n[e2e] killed after ${limitMs} ms`; p.kill('SIGKILL'); }, limitMs);
+      p.on('close', (code) => { clearTimeout(killer); p.stdin?.destroy(); resolve({ code, out, err }); });
     });
   });
 };
@@ -106,6 +107,11 @@ try {
   results.push(await run(['--continue', '--print', '记住我养了一只猫叫年糕', '换个话题，周末去哪']));
   phase = 'run4';
   results.push(await run(['--continue', '--print', '我的猫叫什么']));
+  // An open stdin pipe that is never closed (as from a tool shell): -p must still finish.
+  phase = 'stdin';
+  const stdinRun = await run(['--continue', '--print', '再见'], { openStdin: true, limitMs: 30_000 });
+  console.log(`-p with an open, never-closed stdin: exit ${stdinRun.code}${/killed/.test(stdinRun.err) ? ' (HUNG, killed)' : ''}`);
+  results.push(stdinRun);
   for (const r of results) {
     if (r.code !== 0) console.error(r.err);
     assert.equal(r.code, 0, 'pi exited non-zero');
@@ -147,24 +153,24 @@ try {
     'run1 system prompt has seeded <memory-profile>': sys(chats[0]).includes(`<memory-profile>\n${PROFILE}\n</memory-profile>`),
     'run2 system prompt has compiled profile (爬山)': /<memory-profile>[^<]*用户喜欢爬山/.test(sys(chats[1])),
     'run3 turn 2 (rollover) profile has 年糕, turn 1 does not': [chats[2], chats[3]].map((q) => /<memory-profile>[^<]*年糕/.test(sys(q))).join(','),
-    'run3 rollover turn injection uses the new snapshot': injSnap.at(-2)?.snapshot_id !== injSnap.at(-3)?.snapshot_id,
+    'run3 rollover turn injection uses the new snapshot': injSnap[3]?.snapshot_id !== injSnap[2]?.snapshot_id,
     'coding framing in system prompt': chats.some((q) => /coding assistant|read, bash, edit/i.test(sys(q))),
   };
   for (const [k, v] of Object.entries(checks)) console.log(`${k}: ${v}`);
   if (process.env.VALISE_E2E_DUMP) (await import('node:fs')).writeFileSync(process.env.VALISE_E2E_DUMP, JSON.stringify(requests, null, 2));
   console.log('--- last injection as logged ---\n' + injections.at(-1)?.rendered);
 
-  assert.deepEqual(records.map((r) => r.role), Array(5).fill(['user', 'assistant']).flat());
-  assert.equal(tick, 5);
-  assert.equal(injections.length, 5);
+  assert.deepEqual(records.map((r) => r.role), Array(6).fill(['user', 'assistant']).flat());
+  assert.equal(tick, 6);
+  assert.equal(injections.length, 6);
   assert.equal(checks['secret stored in plaintext'], false);
   assert.equal(checks['secret sent in a compile request'], false);
-  assert.equal(chats.length, 5);
+  assert.equal(chats.length, 6);
   assert.ok(chats.every((q) => !q.tools || q.tools.length === 0), 'model must see no tools');
-  assert.equal(checks['last message is the <memory now> block'], 'true,true,true,true,true');
-  assert.equal(checks['<memory now> blocks per request'], '1,1,1,1,1', 'block must not pile up');
+  assert.equal(checks['last message is the <memory now> block'], 'true,true,true,true,true,true');
+  assert.equal(checks['<memory now> blocks per request'], '1,1,1,1,1,1', 'block must not pile up');
   assert.equal(checks['coding framing in system prompt'], false);
-  assert.equal(checks['system prompt has <memory-guide>'], 'true,true,true,true,true');
+  assert.equal(checks['system prompt has <memory-guide>'], 'true,true,true,true,true,true');
   assert.equal(checks['run1 system prompt has seeded <memory-profile>'], true);
   assert.equal(errors.length, 0, 'no compile errors');
   assert.equal(callLog.length, compiles.length, 'one compile_call row per real model call');

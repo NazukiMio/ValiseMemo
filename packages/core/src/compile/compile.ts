@@ -19,6 +19,7 @@ import { recall } from '../retrieve/recall.ts';
 import { allEntries } from '../retrieve/types.ts';
 import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
+import { neutralizeKinship } from './faithful.ts';
 import { callUsage, knownReason, type ModelClient, type ModelRequest } from './model.ts';
 import { detectDirective } from '../capture/directives.ts';
 import { redact } from '../capture/redact.ts';
@@ -123,6 +124,8 @@ export interface CompileResult {
   capped: boolean;
   /** Context-evidence links written this run (records whose words an item copied without citing them). */
   contextLinks: number;
+  /** Elder/younger kinship terms no cited user record said, replaced by neutral ones (M-fix-11). */
+  neutralized: number;
   skipped: number;
   rewritten: number;
   profileWritten: boolean;
@@ -290,7 +293,7 @@ function skipOldestTurn(db: Db, from: number): void {
 function emptyResult(watermark: number): CompileResult {
   return {
     noop: false, capped: false, records: 0, passed: 0, candidates: 0, created: 0, merged: 0, supplemented: 0, superseded: 0,
-    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, vetoed: 0, dropped: 0, alreadyApplied: 0, contextLinks: 0, skipped: 0, rewritten: 0,
+    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, vetoed: 0, dropped: 0, alreadyApplied: 0, contextLinks: 0, neutralized: 0, skipped: 0, rewritten: 0,
     profileWritten: false, watermark,
   };
 }
@@ -544,6 +547,17 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
     res.skipped++;
     return;
   }
+  // Faithfulness (M-fix-11): a sibling's seniority the user never stated is neutralized; the fact is kept.
+  const userTexts = ev.filter((r) => r.source === 'user').map((r) => r.content);
+  for (const k of ['gist', 'detail', 'condition'] as const) {
+    const v = c[k];
+    if (!v) continue;
+    const n = neutralizeKinship(v, userTexts);
+    if (n.count) {
+      (c as { [K in typeof k]: string | null })[k] = n.text;
+      res.neutralized += n.count;
+    }
+  }
   // "user_stated" only when the model's own first cited record is the user's (no reordering: the store rule
   // must see the real origin, M-final F4) and some cited user record says what the gist says. Otherwise the
   // candidate is kept as the assistant's inference, which starts tentative.
@@ -678,14 +692,17 @@ function claimBacked(db: Db, ev: RecRow[], claimTool: string | null): boolean {
 
 /** Applies one merge decision; returns the item whose text was written (for context lineage), if any. */
 function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Candidate, toolBacked: boolean, now: number, res: CompileResult): string | null {
-  const markDirty = (importance: number) => {
-    if (importance >= 3 || !latestSnapshot(db)) setFlag(db, PROFILE_DIRTY, '1');
+  // 05 §5.4 step 5 (M-fix-11): rewrite the profile when a touched item is in the latest snapshot or eligible
+  // for it, whatever its importance (the profile also holds importance < 3 items).
+  const markDirty = (...ids: string[]) => {
+    const snap = latestSnapshot(db);
+    if (!snap || ids.some((id) => snap.item_ids.includes(id) || profileEligible(db, id))) setFlag(db, PROFILE_DIRTY, '1');
   };
   const create = (extra: Partial<CreateItemInput> = {}): ItemRow => {
     const it = createItem(db, { ...input, ...extra }, 'compiler');
     if (c.assistant_action_claim && toolBacked && it.status === 'tentative') setStatus(db, it.item_id, 'confirmed', 'compiler');
     if (it.status === 'candidate') res.pendingConsent++;
-    markDirty(it.importance);
+    markDirty(it.item_id, ...(it.parent_id ? [it.parent_id] : []));
     return it;
   };
   const target = d.target ? getItem(db, d.target) : undefined;
@@ -716,7 +733,7 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
         t.status === 'tentative' &&
         ((input.source_type === 'user_stated' && !c.negative && !c.assistant_action_claim) || (c.negative && t.evidence_count >= 2));
       if (promote) setStatus(db, t.item_id, 'confirmed', 'compiler');
-      markDirty(t.importance);
+      markDirty(t.item_id);
       res.merged++;
       return null;
     }
@@ -724,13 +741,13 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
       for (const id of input.evidence ?? []) addEvidence(db, target!.item_id, id, 'supports', 'compiler');
       const t = getItem(db, target!.item_id)!;
       if (!t.locked) updateItem(db, t.item_id, t.version, { gist: d.gist!, ...(d.detail && { detail: d.detail }) }, 'compiler');
-      markDirty(t.importance);
+      markDirty(t.item_id);
       res.supplemented++;
       return t.item_id;
     }
     case 'time_update': {
       const it = supersede(db, target!.item_id, { ...input, gist: d.gist!, ...(d.detail && { detail: d.detail }) }, 'compiler', now);
-      markDirty(Math.max(it.importance, target!.importance));
+      markDirty(it.item_id, target!.item_id);
       res.superseded++;
       return it.item_id;
     }
@@ -742,7 +759,7 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
     case 'unsure': {
       for (const id of input.evidence ?? []) addEvidence(db, target!.item_id, id, 'contradicts', 'compiler');
       if (canTransition(target!.status, 'contested')) setStatus(db, target!.item_id, 'contested', 'compiler');
-      markDirty(target!.importance);
+      markDirty(target!.item_id);
       res.contested++;
       return null;
     }
@@ -837,6 +854,16 @@ function linkContext(db: Db, run: RunCtx, itemId: string): number {
 }
 
 // ---- step 5: profile rewrite ----
+
+/** The rewrite's selection filter (status, sensitivity, top level), without the ranking. */
+function profileEligible(db: Db, itemId: string): boolean {
+  return !!db
+    .prepare(
+      `SELECT 1 FROM items WHERE item_id = ? AND status = 'confirmed' AND sensitivity = 'normal' AND suppressed = 0 AND parent_id IS NULL
+         AND item_id NOT IN (SELECT item_id FROM rewrite_queue)`,
+    )
+    .get(itemId);
+}
 
 async function rewriteProfile(db: Db, client: ModelClient, budget: number, run: RunCtx): Promise<boolean> {
   const items = db

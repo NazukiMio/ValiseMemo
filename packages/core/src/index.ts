@@ -18,3 +18,4 @@ export * from './compile/model.ts';
 export * from './compile/schema.ts';
 export * from './compile/prompts.ts';
 export * from './compile/compile.ts';
+export * from './compile/faithful.ts';
