@@ -41,6 +41,7 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M3-min-1 | Minimal inspect/forget CLI | subagent | Sonnet, high | M2-min-1 | accepted 2026-11-18 (163 tests; feedback cleanup duplicated in CLI until M0-fix-4 lands) | handoff/reports/M3-min-1.md |
 | M-fix-10 | Forget-time sweep for short verbatim copies | dev | Opus, medium | M-fix-9 | plan approved 2026-11-18, in progress | handoff/reports/M-fix-10.md |
 | M-pi-1 | Pi adapter end to end + real-model smoke | dev | Opus, medium | M-fix-10 | task written, not started | handoff/reports/M-pi-1.md |
+| T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 started 2026-11-18 | handoff/reports/T-smoke-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |
 
 States: open → in progress → in review → accepted / rejected. Task sheets: `handoff/tasks/`. Dev reports: `handoff/reports/`. Audit findings: `reviews/`.
@@ -57,7 +58,7 @@ Dev tasks run one at a time while they touch the same files (fix-1 → fix-2 →
 | Conventions for all sessions | `CLAUDE.md` |
 | Core library | `packages/core/` |
 | Task sheets / dev reports / audits | `handoff/tasks/`, `handoff/reports/`, `reviews/` |
-| Persistent sessions | Audit `local_0c370979-8936-4546-8394-a836b5fccf1c`, Development `local_7e9e6b84-acbc-42a9-ac62-eccce9b0e82d` |
+| Persistent sessions | Test `local_798b21ff-01b0-4632-9ad4-06cd3d28c660` (Sonnet, medium; smoke runs, no product edits), Audit `local_0c370979-8936-4546-8394-a836b5fccf1c`, Development `local_7e9e6b84-acbc-42a9-ac62-eccce9b0e82d` |
 
 ## Recent decisions
 

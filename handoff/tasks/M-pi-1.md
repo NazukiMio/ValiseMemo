@@ -1,4 +1,4 @@
-# M-pi-1: wire the Pi adapter end to end (hooks, compile through Pi's model, smoke run)
+# M-pi-1: wire the Pi adapter end to end (hooks, compile through Pi's model; real-model smoke is run by the Test session)
 
 Role: dev. Report to `handoff/reports/M-pi-1.md`. Do not commit.
 Suggested: Opus, medium. Plan first and wait for approval before editing.
@@ -21,6 +21,5 @@ In the stripped Pi lab, with the user's real Grok login: what the user says in o
 
 - `npm test` and `npm run typecheck` pass; new tests cover the bridge with a fake registry (success, quota error, malformed JSON, abort) and the rollover-inside-turn path.
 - Existing e2e (`node lab/pi/e2e/e2e.mjs`, stub model) still passes with the compile-aware adapter.
-- **Smoke run with the real model** (user's Grok through Pi), budget: stop after 15 model calls in total or at the first quota error, whichever is first. Script: an invented persona, about 8 user turns across 2 sessions (a preference, a correction, a fact, a rotation rule, one thing to forget), then a fresh session. Report, as measured numbers: calls made, tokens if Pi exposes them, items created (by kind), how many of the invented facts landed correctly / wrongly / not at all, whether the second session's first injection contained them, forget residue bytes, wall time. Quote only invented content.
-- If a quota error stops the run, say so in the report and stop; the user will add a custom provider.
+- The real-model smoke run is NOT part of this task: the Test session runs it (`handoff/tasks/T-smoke-1.md`, `eval/smoke/`). You deliver a build that is ready for it and say in the report exactly how to launch it.
 - Report lists anything in docs/03, 05 that the real run contradicted. Do not edit docs/.

@@ -25,13 +25,14 @@ Long-term memory layer for personal-assistant / companion agents. The design liv
 
 ## Sessions
 
-Three kinds of session work on this repo. Stay in your own role.
+Four kinds of session work on this repo. Stay in your own role.
 
 | Role | Does | Does not |
 |---|---|---|
 | Orchestrator | Maintains `docs/`, the decision log, `STATUS.md`; writes task sheets; reviews reports and accepts or rejects work | Write product code |
 | Dev | Picks up one task sheet, implements it with tests, writes a report | Edit `docs/` (flag design conflicts in the report instead) or start work no task sheet covers |
 | Audit | Reviews code or docs against the design and writes findings | Fix what it finds |
+| Test | Runs lab scenarios and real-model smoke runs, measures, writes `handoff/reports/T-<id>.md`; may add files under `eval/smoke/` | Edit product code, `docs/` or existing tests; fix what it finds |
 
 If the design and the task disagree, or the design is wrong, stop and say so in the report. Do not silently deviate.
 
