@@ -20,6 +20,12 @@ export interface RetrieveConfig {
   timezone: string;
   /** How many FTS candidates to pull before scoring. */
   candidate_limit: number;
+  /**
+   * Standing instructions (confirmed directive/boundary items, importance >= 3) are shown in the first
+   * this-many injections of a logical session even without keyword overlap, unless the frozen profile
+   * already holds them. Stopgap until handoff cards exist (M-final F2).
+   */
+  standing_injections: number;
 }
 
 export const DEFAULT_CONFIG: RetrieveConfig = {
@@ -37,6 +43,7 @@ export const DEFAULT_CONFIG: RetrieveConfig = {
   day_boundary_hour: 4,
   timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   candidate_limit: 50,
+  standing_injections: 5,
 };
 
 export function resolveConfig(partial?: Partial<RetrieveConfig>): RetrieveConfig {

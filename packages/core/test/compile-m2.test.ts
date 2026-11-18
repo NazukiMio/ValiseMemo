@@ -69,7 +69,8 @@ const S1: [string, string][] = [
   ['我的攀岩教练叫老周。', '好的。'],
 ];
 const S2: [string, string][] = [
-  ['周六去哪攀岩好？先给结论。', '结论：去室内攀岩馆。'],
+  // No word shared with what the first-injection test asserts (M-final F2, section 4).
+  ['早上好，今天喝点什么？', '来杯热茶吧。'],
   ['我周六一般去攀岩。', '对，你说过。'],
   ['我换工作了，现在在巴塞罗那做UI设计。', '恭喜！'],
   ['下雨的周六我就去健身房。', '明白。'],
@@ -117,11 +118,12 @@ describe('M2-min-1 compile on the fixture conversation (offline replay)', () => 
 
   test("new session's first injection: profile exists and the old directive is recalled", async () => {
     const { db, first } = await runFixture();
-    assert.match(first.rendered, /先给结论/, 'directive from before the rollover is in the first injection');
-    assert.match(first.rendered, /攀岩/);
+    for (const w of ['结论', '回答', '攀岩', '阿澄']) assert.ok(!S2[0]![0].includes(w), `first message shares no word with "${w}"`);
+    assert.match(first.rendered, /先给结论/, 'directive from before the rollover is in the first injection (standing)');
     const snap = latestSnapshot(db);
     assert.ok(snap, 'a profile snapshot was written');
     assert.match(snap.content, /阿澄/);
+    assert.match(snap.content, /攀岩/);
     const next = sessionStart(db, { hostSessionId: 'pi-2' });
     assert.equal(next.profile, snap.content);
     assert.ok(next.profileItemIds.length > 0);

@@ -4,7 +4,7 @@
 // Profile snapshots and handoff cards come from compile (M2).
 
 import { type Db, tx, nowTs } from './store/db.ts';
-import { addStaging, appendRecord, openSession, sessionDirectives, type EndReason, type RecordRow } from './store/records.ts';
+import { addStaging, appendRecord, closeSession, openSession, sessionDirectives, type EndReason, type RecordRow } from './store/records.ts';
 import { classifyIncoming, type HostRule } from './capture/host.ts';
 import { detectDirective, detectNewSessionRequest } from './capture/directives.ts';
 import { checkRollover, rollover, type RolloverConfig } from './capture/rollover.ts';
@@ -13,7 +13,8 @@ import { HandleMap, renderMemoryBlock } from './retrieve/render.ts';
 import { resolveConfig, type RetrieveConfig } from './retrieve/config.ts';
 import { recall } from './retrieve/recall.ts';
 import { countUserTopicUse } from './retrieve/use.ts';
-import { allEntries } from './retrieve/types.ts';
+import { allEntries, type RecallResult } from './retrieve/types.ts';
+import type { ItemRow } from './store/items.ts';
 import type { ModelClient } from './compile/model.ts';
 import { compile, recordCompileError, uncompiledUserTurns, type CompileOptions, type CompileResult } from './compile/compile.ts';
 
@@ -30,8 +31,18 @@ export interface SessionStartResult {
   handles: HandleMap;
 }
 
-export function sessionStart(db: Db, opts: { hostSessionId?: string } = {}): SessionStartResult {
-  const session_id = openSession(db, opts.hostSessionId);
+/**
+ * A new host session ends every logical session still open (end_reason host_new, 05 §5.11): one host
+ * conversation at a time, and yesterday's session must not stay open forever (M-final F1).
+ */
+function closeOpenSessions(db: Db, now: number): string[] {
+  const open = db.prepare('SELECT session_id, start_ts FROM sessions WHERE end_ts IS NULL').all() as { session_id: string; start_ts: number }[];
+  for (const s of open) closeSession(db, s.session_id, 'host_new', undefined, true, Math.max(now, s.start_ts));
+  return open.map((s) => s.session_id);
+}
+
+function openFresh(db: Db, hostSessionId: string | undefined, now: number): SessionStartResult {
+  const session_id = openSession(db, hostSessionId, now);
   const snap = latestSnapshot(db);
   return {
     session_id,
@@ -41,6 +52,34 @@ export function sessionStart(db: Db, opts: { hostSessionId?: string } = {}): Ses
     handoff: null,
     handles: new HandleMap(),
   };
+}
+
+/** Synchronous start for hosts without a compiler: closes open sessions, opens one, reads the snapshot. */
+export function sessionStart(db: Db, opts: { hostSessionId?: string; now?: number } = {}): SessionStartResult {
+  const now = opts.now ?? nowTs();
+  return tx(db, () => {
+    closeOpenSessions(db, now);
+    return openFresh(db, opts.hostSessionId, now);
+  });
+}
+
+/**
+ * Start with compile: close the open logical sessions, compile them, then open the new one and read the
+ * snapshot, so the new session's frozen profile already holds what was said before. A compile failure is
+ * audited and the session still starts (with the older profile).
+ */
+export async function startSession(
+  db: Db,
+  input: { hostSessionId?: string; now?: number } = {},
+  opts: { compiler?: ModelClient; compileOptions?: CompileOptions } = {},
+): Promise<SessionStartResult> {
+  const now = input.now ?? nowTs();
+  const closed = tx(db, () => closeOpenSessions(db, now));
+  if (opts.compiler && closed.length) {
+    await inflight.get(db);
+    await safeCompile(db, opts.compiler, { now, ...opts.compileOptions });
+  }
+  return tx(db, () => openFresh(db, input.hostSessionId, now));
 }
 
 /** Body of the frozen system-prompt section. Hosts that wrap sections themselves use the body only. */
@@ -146,6 +185,7 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
       exclude: input.profileItemIds ?? [],
     });
     if (isUser) countUserTopicUse(db, recalled, config);
+    addStanding(db, recalled, sessionId, now, config, input.profileItemIds ?? []);
 
     const staged = sessionDirectives(db, sessionId);
     const block = renderMemoryBlock({ now, config, handles, recalled, directives: staged.map((d) => d.directive) });
@@ -161,6 +201,31 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
     });
     return { session_id: sessionId, handles, rolledOver, source: incoming.source, record, directive, rendered: block.text, injection_id };
   });
+}
+
+/**
+ * Standing instructions for the first K injections of a logical session (M-final F2). They are added to the
+ * recalled entries (not counted as use), so the injection log lists them and forgetting still reaches them.
+ */
+function addStanding(db: Db, recalled: RecallResult, sessionId: string, now: number, config: RetrieveConfig, profileIds: string[]): void {
+  if (config.standing_injections <= 0) return;
+  const shown = (db.prepare('SELECT count(*) n FROM injections WHERE session_id = ?').get(sessionId) as { n: number }).n;
+  if (shown >= config.standing_injections) return;
+  const skip = new Set([...profileIds, ...allEntries(recalled).map((e) => e.item.item_id)]);
+  const standing = (
+    db
+      .prepare(
+        `SELECT * FROM items WHERE kind IN ('directive', 'boundary') AND status = 'confirmed' AND importance >= 3
+           AND sensitivity = 'normal' AND suppressed = 0 AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
+         ORDER BY importance DESC, created_tick ASC`,
+      )
+      .all(now) as unknown as ItemRow[]
+  ).filter((i) => !skip.has(i.item_id));
+  if (!standing.length) return;
+  recalled.entries = [
+    ...standing.map((item) => ({ item, score: 1, relevance: 0, children: [], ruleToday: null, counterclaim: null })),
+    ...recalled.entries,
+  ];
 }
 
 export interface ToolEvent {

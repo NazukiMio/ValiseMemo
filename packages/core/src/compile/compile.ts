@@ -13,6 +13,7 @@ import {
   type CreateItemInput, type ItemRow, type SourceType, type Status,
 } from '../store/items.ts';
 import { latestSnapshot, saveSnapshot } from '../store/injections.ts';
+import { forgetGeneration } from '../store/forget.ts';
 import { recall } from '../retrieve/recall.ts';
 import { allEntries } from '../retrieve/types.ts';
 import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
@@ -22,6 +23,21 @@ import { detectDirective } from '../capture/directives.ts';
 import { GIST_MAX_CHARS } from '../store/items.ts';
 import { buildRequest } from './prompts.ts';
 import { parseExtract, parseMerge, parseProfile, parseRewrite, type Candidate, type MergeDecision } from './schema.ts';
+
+export class ForgottenDuringCompile extends Error {
+  override name = 'ForgottenDuringCompile';
+}
+
+/**
+ * A write transaction of a compile run. If anything was forgotten since the run started, the run's pending
+ * writes may carry forgotten text (a gist, a profile line), so the run aborts with nothing written.
+ */
+function guarded<T>(db: Db, gen: number, fn: () => T): T {
+  return tx(db, () => {
+    if (forgetGeneration(db) !== gen) throw new ForgottenDuringCompile('something was forgotten while compile awaited the model');
+    return fn();
+  });
+}
 
 export const WATERMARK = 'compiled_through_rowid';
 const PROFILE_DIRTY = 'profile_dirty';
@@ -94,7 +110,8 @@ export async function compile(db: Db, client: ModelClient, opts: CompileOptions 
     exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, skipped: 0, rewritten: 0, profileWritten: false, watermark: compiledThrough(db),
   };
 
-  res.rewritten = await drainRewriteQueue(db, client);
+  const gen = forgetGeneration(db);
+  res.rewritten = await drainRewriteQueue(db, client, gen);
 
   const from = compiledThrough(db);
   const rows = db
@@ -131,8 +148,8 @@ export async function compile(db: Db, client: ModelClient, opts: CompileOptions 
       res.fallbacks++;
     }
     res.candidates = candidates.length;
-    for (const c of candidates) await applyCandidate(db, client, c, now, config, res);
-    tx(db, () => {
+    for (const c of candidates) await applyCandidate(db, client, c, now, config, res, gen);
+    guarded(db, gen, () => {
       // Compiled only once covered: some item now cites the directive's record. A directive a store rule
       // refused stays uncompiled and is tried again with the next range.
       db.prepare(
@@ -144,7 +161,9 @@ export async function compile(db: Db, client: ModelClient, opts: CompileOptions 
         `UPDATE sessions SET compiled = 1 WHERE compiled = 0 AND end_ts IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM records r WHERE r.session_id = sessions.session_id AND r.rowid > ?)`,
       ).run(to);
-      setFlag(db, WATERMARK, String(to));
+      // Never above the highest rowid that still exists (forget clamps too; this covers any later delete).
+      const max = (db.prepare('SELECT coalesce(max(rowid), 0) m FROM records').get() as { m: number }).m;
+      setFlag(db, WATERMARK, String(Math.min(to, max)));
       const { noop: _n, watermark: _w, profileWritten: _p, ...counts } = res;
       audit(db, 'compiler', 'compile', 'records', undefined, { from_rowid: from, to_rowid: to, ...counts });
     });
@@ -152,7 +171,7 @@ export async function compile(db: Db, client: ModelClient, opts: CompileOptions 
   }
 
   if (getFlag(db, PROFILE_DIRTY) === '1') {
-    res.profileWritten = await rewriteProfile(db, client, opts.profileBudgetTokens ?? 2000);
+    res.profileWritten = await rewriteProfile(db, client, opts.profileBudgetTokens ?? 2000, gen);
   }
 
   res.noop = res.records === 0 && res.rewritten === 0 && !res.profileWritten;
@@ -189,6 +208,12 @@ function filterRecords(db: Db, rows: RecRow[]): { text: string; alias: Map<strin
       // so the assistant's claims about its own actions can be checked (05 §5.4 step 4).
       const ok = !(JSON.parse(r.meta ?? '{}') as { is_error?: boolean }).is_error;
       out.push(`[${name(r.record_id)}] tool/${r.source.slice(5)}: (${ok ? 'ok' : 'error'})`);
+      continue;
+    }
+    if (r.role === 'external' || r.role === 'subagent') {
+      // Text from outside (web pages, mail, RSS, sub-agents) can carry instructions ("记住：…"). Extraction
+      // only sees that it arrived; what is worth keeping from it goes through intake (06 §6.3, M-final F4).
+      out.push(`[${name(r.record_id)}] ${r.role}/${r.source}: (content hidden)`);
       continue;
     }
     if (!flat) continue;
@@ -253,20 +278,52 @@ function evidenceRows(db: Db, ids: string[]): RecRow[] {
     .filter((r): r is RecRow => !!r);
 }
 
+/**
+ * Cheap check that a user record actually says what a candidate says: shared CJK character bigrams and
+ * latin words (2+ chars) between the record and the candidate's gist + detail + condition. The third-person
+ * subject ("用户", "user") does not count. Threshold: SHARED_MIN keys, or every key when the candidate has
+ * fewer. Cross-language candidates (English line, Chinese gist) fail it and stay tentative; the extract
+ * prompt asks the model to keep the user's language.
+ */
+export const SHARED_MIN = 2;
+const SUBJECT = new Set(['用户', 'user', 'the', 'and']);
+
+export function contentKeys(text: string): Set<string> {
+  const keys = new Set<string>();
+  const t = text.toLowerCase();
+  for (const run of t.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu) ?? []) {
+    const ch = [...run];
+    if (ch.length === 1) keys.add(ch[0]!);
+    for (let i = 0; i + 1 < ch.length; i++) keys.add(ch[i]! + ch[i + 1]!);
+  }
+  for (const w of t.match(/[a-z0-9]{2,}/g) ?? []) keys.add(w);
+  for (const k of SUBJECT) keys.delete(k);
+  return keys;
+}
+
+export function sharesContent(recordText: string, c: Pick<Candidate, 'gist' | 'detail' | 'condition'>): boolean {
+  const want = contentKeys([c.gist, c.detail, c.condition].filter(Boolean).join(' '));
+  const have = contentKeys(recordText);
+  let shared = 0;
+  for (const k of want) if (have.has(k)) shared++;
+  return shared >= Math.min(SHARED_MIN, want.size);
+}
+
 function successfulTool(r: RecRow): boolean {
   return r.source.startsWith('tool:') && !(JSON.parse(r.meta ?? '{}') as { is_error?: boolean }).is_error;
 }
 
-async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: number, config: RetrieveConfig, res: CompileResult): Promise<void> {
+async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: number, config: RetrieveConfig, res: CompileResult, gen: number): Promise<void> {
   const ev = evidenceRows(db, c.evidence);
   if (!ev.length) {
     res.skipped++;
     return;
   }
-  // "user_stated" only when a user record can be the origin; it goes first (store rule, fix-4 N2).
-  const userIdx = ev.findIndex((r) => r.source === 'user');
-  const sourceType: SourceType = c.source === 'user_stated' && userIdx >= 0 ? 'user_stated' : 'assistant_inferred';
-  if (userIdx > 0) ev.unshift(...ev.splice(userIdx, 1));
+  // "user_stated" only when the model's own first cited record is the user's (no reordering: the store rule
+  // must see the real origin, M-final F4) and some cited user record says what the gist says. Otherwise the
+  // candidate is kept as the assistant's inference, which starts tentative.
+  const sourceType: SourceType =
+    c.source === 'user_stated' && ev[0]!.source === 'user' && ev.some((r) => r.source === 'user' && sharesContent(r.content, c)) ? 'user_stated' : 'assistant_inferred';
   const toolBacked = ev.some(successfulTool);
 
   // Step 4: initial status.
@@ -308,8 +365,14 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
   }
 
   try {
-    tx(db, () => applyDecision(db, decision, input, c, toolBacked, now, res));
+    guarded(db, gen, () => {
+      // Every cited record and the merge target must still exist at write time.
+      if (evidenceRows(db, input.evidence ?? []).length !== (input.evidence ?? []).length) throw new ForgottenDuringCompile('cited record gone');
+      if (decision.target && !getItem(db, decision.target)) throw new ForgottenDuringCompile('merge target gone');
+      applyDecision(db, decision, input, c, toolBacked, now, res);
+    });
   } catch (err) {
+    if (err instanceof ForgottenDuringCompile) throw err;
     // A store rule refused this candidate (e.g. trust or lock rules). Skip it, keep the run going.
     res.skipped++;
     audit(db, 'compiler', 'compile_skip', decision.target ?? 'candidate', undefined, { relation: decision.relation, error: (err as Error).name });
@@ -378,7 +441,7 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
 
 // ---- step 5: profile rewrite ----
 
-async function rewriteProfile(db: Db, client: ModelClient, budget: number): Promise<boolean> {
+async function rewriteProfile(db: Db, client: ModelClient, budget: number, gen: number): Promise<boolean> {
   const items = db
     .prepare(
       `SELECT * FROM items WHERE status = 'confirmed' AND sensitivity = 'normal' AND suppressed = 0 AND parent_id IS NULL
@@ -398,7 +461,12 @@ async function rewriteProfile(db: Db, client: ModelClient, budget: number): Prom
   const text = parseProfile(await client.complete(req));
   const tokens = estimateTokens(text);
   if (tokens > budget) throw Object.assign(new Error('profile over budget'), { name: 'SchemaError', task: 'profile' });
-  tx(db, () => {
+  guarded(db, gen, () => {
+    // Every picked item must still exist with the text the model saw; otherwise the text may describe something forgotten.
+    for (const i of picked) {
+      const cur = getItem(db, i.item_id);
+      if (!cur || cur.gist !== i.gist || cur.condition !== i.condition) throw new ForgottenDuringCompile('profile item changed');
+    }
     saveSnapshot(db, text, picked.map((i) => i.item_id), tokens);
     db.prepare('DELETE FROM flags WHERE name = ?').run(PROFILE_DIRTY);
   });
@@ -407,7 +475,7 @@ async function rewriteProfile(db: Db, client: ModelClient, budget: number): Prom
 
 // ---- forget rewrite queue (04 §4.14, audit N12) ----
 
-async function drainRewriteQueue(db: Db, client: ModelClient): Promise<number> {
+async function drainRewriteQueue(db: Db, client: ModelClient, gen: number): Promise<number> {
   const queued = db.prepare("SELECT item_id FROM rewrite_queue WHERE reason = 'forget' ORDER BY queued_ts, rowid").all() as { item_id: string }[];
   let n = 0;
   for (const { item_id } of queued) {
@@ -421,8 +489,9 @@ async function drainRewriteQueue(db: Db, client: ModelClient): Promise<number> {
       records: recs.map((r, n) => `[r${n + 1}] ${r.role}/${r.source}: ${r.content.replace(/\s+/g, ' ').trim()}`).join('\n') || '(none)',
     });
     const out = parseRewrite(await client.complete(req));
-    tx(db, () => {
-      const cur = getItem(db, item_id)!;
+    guarded(db, gen, () => {
+      const cur = getItem(db, item_id);
+      if (!cur) throw new ForgottenDuringCompile('rewrite target gone');
       updateItem(db, item_id, cur.version, { gist: out.gist, detail: out.detail }, 'compiler');
       // Old text lives in this item's earlier audit rows (and the before-image of the update just made).
       db.prepare('UPDATE audit_log SET before = NULL, after = NULL WHERE target = ?').run(item_id);

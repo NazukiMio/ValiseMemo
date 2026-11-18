@@ -77,7 +77,10 @@ export function expireRecords(db: Db, beforeTs: number, actor: Actor = 'compiler
 
 function withTruncate<T extends { residueMayRemain: boolean }>(db: Db, fn: () => T): T {
   const nested = db.isTransaction;
-  const res = tx(db, fn);
+  const res = tx(db, () => {
+    bumpForgetGeneration(db);
+    return fn();
+  });
   if (nested) {
     // Checkpointing inside a transaction fails; do it once the outermost tx() commits.
     setFlag(db, WAL_PENDING, '1');
@@ -87,6 +90,20 @@ function withTruncate<T extends { residueMayRemain: boolean }>(db: Db, fn: () =>
     res.residueMayRemain = !truncateWal(db);
   }
   return res;
+}
+
+/**
+ * Every forget or expiry bumps this counter. A compile that awaited the model while it changed may hold
+ * forgotten text in its pending writes, so it aborts instead of writing (compile/compile.ts, M-final F3).
+ */
+export const FORGET_GENERATION = 'forget_generation';
+
+export function forgetGeneration(db: Db): number {
+  return Number(getFlag(db, FORGET_GENERATION) ?? 0);
+}
+
+function bumpForgetGeneration(db: Db): void {
+  setFlag(db, FORGET_GENERATION, String(forgetGeneration(db) + 1));
 }
 
 type QueueReason = 'forget' | 'forget_locked';

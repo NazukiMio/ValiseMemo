@@ -3,7 +3,7 @@
 // Keys come from the environment only; nothing here or in fixtures holds a key.
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export type CompileTask = 'extract' | 'merge' | 'profile' | 'rewrite';
@@ -54,8 +54,8 @@ export class ReplayClient implements ModelClient {
     const file = join(this.dir, req.task, `${hash}.json`);
     if (existsSync(file)) return (JSON.parse(readFileSync(file, 'utf8')) as { reply: unknown }).reply;
     if (this.dumpDir) {
-      mkdirSync(join(this.dumpDir, req.task), { recursive: true });
-      writeFileSync(join(this.dumpDir, req.task, `${hash}.request.json`), JSON.stringify(req, null, 2));
+      assertSynthetic('dumping a missed request');
+      writePrivate(join(this.dumpDir, req.task), `${hash}.request.json`, JSON.stringify(req, null, 2));
     }
     throw new MissingReply(req.task, hash);
   }
@@ -71,9 +71,9 @@ export class RecordingClient implements ModelClient {
   }
 
   async complete(req: ModelRequest): Promise<unknown> {
+    assertSynthetic('recording model replies'); // before the (paid) call
     const reply = await this.inner.complete(req);
-    mkdirSync(join(this.dir, req.task), { recursive: true });
-    writeFileSync(join(this.dir, req.task, `${requestHash(req)}.json`), JSON.stringify({ task: req.task, reply }, null, 2) + '\n');
+    writePrivate(join(this.dir, req.task), `${requestHash(req)}.json`, JSON.stringify({ task: req.task, reply }, null, 2) + '\n');
     return reply;
   }
 }
@@ -117,6 +117,31 @@ export class OpenAICompatibleClient implements ModelClient {
       throw new ModelReplyError('reply is not JSON');
     }
   }
+}
+
+export class RecordingRefused extends Error {
+  override name = 'RecordingRefused';
+}
+
+/**
+ * Recorded replies and dumped requests hold user content on disk where forgetting never reaches
+ * (M-final F8). They are allowed only for stores of invented test data, declared with
+ * VALISE_RECORD_SYNTHETIC=1 for the process.
+ */
+function assertSynthetic(what: string): void {
+  if (process.env.VALISE_RECORD_SYNTHETIC !== '1') {
+    throw new RecordingRefused(
+      `${what} is refused: these files are outside forgetting. Set VALISE_RECORD_SYNTHETIC=1 only when the store holds invented test data.`,
+    );
+  }
+}
+
+/** Owner-only: directories 0700, files 0600 (also when overwriting an existing file). */
+function writePrivate(dir: string, file: string, content: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, file);
+  writeFileSync(path, content, { mode: 0o600 });
+  chmodSync(path, 0o600);
 }
 
 export class ModelHttpError extends Error {
