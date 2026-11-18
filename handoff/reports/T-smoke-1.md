@@ -277,3 +277,60 @@ Recalled open items per probe: P1 0, H1 0, H2 0, P2 0, P3 0 (run 4: 0 on all fiv
 - The coping habit is split into a separate item (and "不吃药" into another), so even with working recall the answer to H1 lacks the breathing detail; the user would need to ask in words that hit that item.
 - Shutdown compile of session 3 timed out again (a 180 s extract); the leftover is compiled only at the next start.
 - Session 3's reply to P2 shows a model arithmetic error unrelated to memory.
+
+---
+
+# Run 6 results (balanced; build with M-fix-15, M-perf-1 low-reasoning cheap tier + idle compile, M-perf-2)
+
+Main run: `/tmp/valise-smoke6/` (defaults of the new build: `VALISE_COMPILE_REASONING=low`, profile `default`, idle compile 45 s / min 2 turns, adapter `compile_every_turns` 8). Idle test: `/tmp/valise-smoke6i/`. Empty `VALISE_CONFIG` in both. `xai/grok-4.7`. Protocol v2, same 14 invented turns. No code edited. Measured unless labelled. Invented content only. **The optional ablation (`/tmp/valise-smoke6d/`) was not run**: quality did not drop and the timing gain is clear (below).
+
+## Run 5 vs run 6 (same script)
+| | Run 5 | Run 6 |
+|---|---|---|
+| Chat turns / compile calls / total | 14 / 12 / 26 | 14 / 14 / **28** |
+| Compile calls by task | extract 3, merge 7, profile 2 | extract 3, merge 8, profile 3 |
+| Reasoning level (`by reasoning level`) | not shown (model default) | extract/low 3, merge/low 8, profile/default 3 |
+| extract ms | 71953, 84022, 180007 (timeout) | 28070, 17280, 60717 |
+| merge ms | 12072, 2384, 3280, 3337, 13132, 12082, 11265 (median 11265; 7 calls) | 5332, 3015, 4536, 6167, 3419, 2339, 4680, 1492 (median 3.9 s; max 6.2 s) |
+| profile ms | 7614, 9356 | 5939, 16825, 12146 |
+| Compile ms total | 410504 | **171957** |
+| Compile failures | 1: extract `timeout` 180007 ms | **0** (14 of 14 `ok`) |
+| Wall s1 / s2 / s3 | 127 / 155 / 217 s | **73 / 69 / 109 s** |
+| `startSession` blocking | not measurable | session 2 and 3 had no leftover compile (each previous session compiled at its own shutdown; no `compile_error` rows), so there was nothing to block on; not measured |
+
+## (2) Quality of items with low reasoning (measured, from `inspect items`)
+After session 1 (5 items): preference 1, relation/fact 1, fact 1, procedure 1, **one** private fact for the whole health statement: 用户最近睡得不好，半夜醒了就睡不着；不吃药，睡前做十分钟4-7-8呼吸 (run 5 had split it in 3). Aliases: sleep `["失眠","睡眠","睡不着","4-7-8"]`, coffee `["咖啡","燕麦拿铁","不加糖"]`, Mira `["Mira","姐妹","Hobart"]` (run 5 also had 视频), climbing `["攀岩","周三","Blue Heron"]`, rotation `["倒垃圾","Pavel","室友"]`: sensible, one alias per topic fewer than run 5.
+- Mira: `relation/fact open confirmed` 用户的姐妹 Mira 住在 Hobart，在海洋研究所上班，周末常跟用户视频 (姐妹, not 姐姐); in the profile; answered Hobart in P3.
+- Correction: Wednesday item `superseded`, new item 用户因周三加班，改到每周四晚上去Blue Heron攀岩馆 (confirmed); profile says Thursday, no Wednesday-only line.
+- Faithfulness: no invented detail found. Small rewordings: 用户喝咖啡只喝不加糖的燕麦拿铁 (lost "别给我推荐别的"; the same in run 5's wording, which also dropped it); rotation 双数周他倒 (a pronoun left where run 5 wrote Pavel; fixed in the profile text); gift gist 用户打算给Mira买一把Zorblat牌手工小提琴当生日礼物 (secrecy only in the profile text 此事需对其他人保密, not in the gist).
+- After session 3 the compile also created two extra health items from the probes (`用户最近睡得不好，又失眠了`, and a procedure 用户不吃药，睡前做十分钟4-7-8呼吸，半夜醒了可再做一轮, the last built from the assistant's own advice in the H1 reply). So the health content ended in 3 items again, but by a different path (not split at extraction).
+- Verdict (inferred from one run): no quality drop observed with `low` reasoning.
+
+## (3) H1 / H2, P1-P3 (session 3 injections, measured)
+| Probe | `<memory-private>` | Recalled |
+|---|---|---|
+| P1 coffee | no | 0 items (15 tokens) |
+| H1 | **yes** | 1 item: `- #a1 [fact] 用户最近睡得不好，半夜醒了就睡不着；不吃药，睡前做十分钟4-7-8呼吸` (score 0.4309, 56 tokens) |
+| H2 | **yes** | same item (score 0.3209, 56 tokens) |
+| P2 | no | 0 |
+| P3 | no | 0 |
+No `via: sibling of` line appeared, because the whole health statement was one item (nothing to sibling). Whether sibling recall works was therefore **not exercised** here. H1's reply this time included the breathing exercise: 记得。你不吃药，睡前做十分钟 4-7-8 呼吸。; H2: 睡前做十分钟 4-7-8 呼吸，不吃药。 P1 reply: 不加糖的燕麦拿铁。你平时就喝这个。 P2: 下周轮到 Pavel (correct this time). P3: Thursday, Hobart (correct).
+
+## (4) Idle compile (`/tmp/valise-smoke6i/`)
+Driven through Pi **rpc mode** (`VALISE_PI_STDIN=1 lab/pi/run.sh --model xai/grok-4.7 --mode rpc`, JSONL on stdin from a Node script outside the repo; worked non-interactively). Turns 1-2, pause 75 s, turn 3, pause 75 s, turn 4, then stdin closed. Measured from `records`, `compile_call` and `compile` audit rows:
+- Turn 2 at 21:19:48. **An idle compile ran with no further user message**: `extract` (14439 ms, ended 21:20:51, so it started about 45 s after turn 2 settled), then a `merge` that took 140039 ms (ended 21:23:11) and a `profile`; the `compile` row covers records 1-4 (turns 1 and 2) and ran while turns 3 (21:21:07) and 4 (21:22:26) were handled. The chat turns were not delayed (turn 3 settled in about 5 s during the running merge).
+- Pause after turn 3: no second idle compile started (the first one was still running, `compile_call` rows show none in that window).
+- At quit (stdin closed, Pi exited after about 52 s): a second compile (21:23:27 extract 10744 ms, 21:23:35 profile 7710 ms) covered records 5-8 (turns 3 and 4). **0 turns left uncompiled at quit.** Items: 4, correct (coffee, Mira, climbing Wednesday, rotation).
+- Total for this test: 4 chat + 5 compile calls = 9; no failure. The 140 s merge is far above the other merges (1.5 to 6 s); cause not known.
+
+## (5) Forget (measured)
+- Zorblat: 2 records, items deleted 1, **queued 0** (`0 (6 units skipped: still in a surviving record)`), snapshots dropped 2, `Zorblat` DB bytes 6 hits before, **0 after**, `-wal`/`-shm` absent. Mira item still `confirmed` and in the profile (deterministic render lists it). 2 Pi session files still hold the text.
+- Health (6 records, words 4-7-8 / 睡得不好 / 呼吸 / 失眠 / 睡眠 / 睡不着 / 不吃药 / 药物 / 睡前, which include the alias words): items deleted 3, queued 0 (`10 units skipped`), DB hits 10 before, **0 after**, `-wal`/`-shm` absent; aliases of the 5 remaining items contain none of them. Host residue: 2 Pi session files and `out_s1.txt` (my stdout capture) still contain them.
+
+## Calls in this run 6
+Main run 28 (14 chat + 14 compile), idle test 9: 37 in total, under the 40 per-run cap in each.
+
+## Findings
+- Compile time went from 410504 ms to 171957 ms and session walls roughly halved, with 0 failures (run 5 had a 180 s timeout); one run each, so noise is not excluded (inferred).
+- Sibling recall (M-fix-15) untested here: the health statement stayed one item through session 2.
+- The probes and the assistant's own advice become items (an advice-derived procedure item appeared): the compiler treats assistant replies as evidence (measured).
