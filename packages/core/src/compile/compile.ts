@@ -19,7 +19,7 @@ import { recall } from '../retrieve/recall.ts';
 import { allEntries } from '../retrieve/types.ts';
 import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
-import type { ModelClient } from './model.ts';
+import { callUsage, knownReason, type ModelClient, type ModelRequest } from './model.ts';
 import { detectDirective } from '../capture/directives.ts';
 import { redact } from '../capture/redact.ts';
 import { GIST_MAX_CHARS } from '../store/items.ts';
@@ -151,12 +151,53 @@ export function uncompiledUserTurns(db: Db): number {
 
 /** Audit row for a failed compile: error class only, never record text. The watermark is not moved. */
 export function recordCompileError(db: Db, err: unknown): void {
-  const e = err as { name?: unknown; task?: unknown; status?: unknown };
+  const e = err as { name?: unknown; task?: unknown; status?: unknown; reason?: unknown };
   audit(db, 'compiler', 'compile_error', 'compile', undefined, {
     error: typeof e?.name === 'string' ? e.name : 'Error',
     ...(typeof e?.task === 'string' && { task: e.task }),
-    ...(typeof e?.status === 'number' && { status: e.status }),
+    ...(typeof e?.status === 'number' && e.status > 0 && { status: e.status }),
+    // Fixed vocabulary only (M-pi-2): free text from a provider can quote the request.
+    ...(e?.reason !== undefined && { reason: knownReason(e.reason) }),
   });
+}
+
+/**
+ * Calls the model and parses the reply, writing one compile_call audit row per call (M-pi-2): task, tier,
+ * duration, outcome and token counts; numbers and fixed codes only, never content.
+ */
+async function ask<T>(db: Db, client: ModelClient, req: ModelRequest, parse: (reply: unknown) => T): Promise<T> {
+  const t0 = performance.now();
+  let outcome = 'ok';
+  try {
+    return parse(await client.complete(req));
+  } catch (err) {
+    outcome = callOutcome(err);
+    throw err;
+  } finally {
+    const u = callUsage.get(req);
+    try {
+      audit(db, 'compiler', 'compile_call', 'compile', undefined, {
+        task: req.task,
+        tier: req.tier,
+        ms: Math.round(performance.now() - t0),
+        outcome,
+        ...(typeof u?.input === 'number' && { tokens_in: u.input }),
+        ...(typeof u?.output === 'number' && { tokens_out: u.output }),
+        ...(typeof u?.reasoning === 'number' && { tokens_reasoning: u.reasoning }),
+      });
+    } catch {
+      // The store was closed under a late call (host shutdown); nothing left to log to.
+    }
+  }
+}
+
+function callOutcome(err: unknown): string {
+  const e = err as { name?: unknown; status?: unknown; reason?: unknown };
+  if (e?.name === 'SchemaError') return 'schema';
+  if (e?.name === 'ModelReplyError') return 'bad_json';
+  if (e?.reason !== undefined) return knownReason(e.reason);
+  if (e?.name === 'ModelHttpError' && typeof e.status === 'number' && e.status > 0) return `http_${e.status}`;
+  return 'other';
 }
 
 // ---- retry caps (M-final F5, M-final-2 N3 / N7) ----
@@ -211,7 +252,8 @@ async function compileRange(db: Db, client: ModelClient, opts: CompileOptions): 
     const next: Failures = f ?? { from, tick, transport: 0, content: 0, aborts: 0 };
     next.tick = tick;
     if (err instanceof ForgottenDuringCompile) {
-      if (++next.aborts === MAX_FORGET_ABORTS) audit(db, 'compiler', 'compile_error', 'compile', undefined, { error: 'AbortCapReached', from_rowid: from });
+      // A pause marker, not a failed call: its own action so compile_error rows count failed calls (M-pi-2).
+      if (++next.aborts === MAX_FORGET_ABORTS) audit(db, 'compiler', 'compile_paused', 'compile', undefined, { error: 'AbortCapReached', from_rowid: from });
     } else if (CONTENT_ERRORS.has(name)) {
       if (++next.content >= MAX_CONTENT_FAILURES) {
         skipOldestTurn(db, from);
@@ -221,7 +263,7 @@ async function compileRange(db: Db, client: ModelClient, opts: CompileOptions): 
     } else {
       // An outage must not drop memory: transport errors only pause.
       next.transport = quiet ? next.transport + 1 : 1;
-      if (next.transport === MAX_RANGE_FAILURES) audit(db, 'compiler', 'compile_error', 'compile', undefined, { error: 'RetryCapReached', from_rowid: from });
+      if (next.transport === MAX_RANGE_FAILURES) audit(db, 'compiler', 'compile_paused', 'compile', undefined, { error: 'RetryCapReached', from_rowid: from });
     }
     setFlag(db, FAILURES, JSON.stringify(next));
     throw err;
@@ -286,7 +328,7 @@ async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {
         directives: directives.length ? directives.map((d) => `- [${lines.aliasOf.get(d.record_id) ?? 'earlier'}] ${d.directive}`).join('\n') : '(none)',
         records: lines.text,
       });
-      const reply = parseExtractReply(await client.complete(req), new Set(lines.alias.keys()));
+      const reply = await ask(db, client, req, (r) => parseExtractReply(r, new Set(lines.alias.keys())));
       candidates = reply.candidates.map((c) => ({
         ...c,
         evidence: c.evidence.map((a) => lines.alias.get(a)!),
@@ -553,7 +595,7 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
       candidate: `[${c.kind}] ${c.gist}${c.condition ? ` | if: ${c.condition}` : ''}`,
       existing: similar.map((i, n) => `[m${n + 1}] [${i.kind}, ${i.status}] ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`).join('\n'),
     });
-    const d = parseMerge(await client.complete(req), new Set(similar.map((_, n) => `m${n + 1}`)));
+    const d = await ask(db, client, req, (r) => parseMerge(r, new Set(similar.map((_, n) => `m${n + 1}`))));
     decision = { ...d, target: d.target ? similar[Number(d.target.slice(1)) - 1]!.item_id : null };
   }
 
@@ -814,7 +856,7 @@ async function rewriteProfile(db: Db, client: ModelClient, budget: number, run: 
     budget: String(budget),
     items: picked.map((i) => `[${i.kind}, ${i.importance}] ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`).join('\n'),
   });
-  const text = parseProfile(await client.complete(req));
+  const text = await ask(db, client, req, parseProfile);
   const tokens = estimateTokens(text);
   if (tokens > budget) throw Object.assign(new Error('profile over budget'), { name: 'SchemaError', task: 'profile' });
   guarded(db, run, () => {
@@ -861,7 +903,7 @@ async function drainOnce(db: Db, client: ModelClient): Promise<number> {
       kind: item.kind,
       records: recs.map((r, n) => `[r${n + 1}] ${r.role}/${r.source}: ${r.content.replace(/\s+/g, ' ').trim()}`).join('\n') || '(none)',
     });
-    const out = parseRewrite(await client.complete(req));
+    const out = await ask(db, client, req, parseRewrite);
     guarded(db, run, () => {
       const cur = getItem(db, item_id);
       if (!cur) throw new ForgottenDuringCompile('rewrite target gone');

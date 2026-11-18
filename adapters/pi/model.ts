@@ -2,13 +2,20 @@
 // provider and its auth; this file never reads a key, token or auth file. Structural types only, so core's
 // typecheck and tests can use it without Pi installed.
 
-import { ModelHttpError, ModelReplyError, type ModelClient, type ModelRequest } from '../../packages/core/src/index.ts';
+import { ModelHttpError, ModelReplyError, callUsage, type HostErrorReason, type ModelClient, type ModelRequest } from '../../packages/core/src/index.ts';
+
+/** Per compile model call. A reasoning model can take minutes (first Grok run, M-pi-2). */
+export const DEFAULT_COMPILE_TIMEOUT_MS = 180_000;
+/** Total wait for the compile at host shutdown; longer than one call, so one slow call still fits. */
+export const DEFAULT_SHUTDOWN_COMPILE_MS = 240_000;
 
 /** The subset of Pi's AssistantMessage we read. */
 export interface PiAssistantMessage {
   content: Array<{ type: string; text?: string }>;
   stopReason: string;
+  /** Never read: provider text can quote the request. */
   errorMessage?: string;
+  usage?: { input?: number; output?: number; reasoning?: number };
 }
 
 /** The subset of Pi's ExtensionContext we use. */
@@ -23,15 +30,20 @@ export interface PiModelContext {
 export interface PiModelOptions {
   /** "provider/modelId" for the cheap tier (extract, merge, rewrite); default: the active model. */
   cheapModel?: string;
-  /** Per call; default 60 s. */
+  /** Per call; default DEFAULT_COMPILE_TIMEOUT_MS. */
   timeoutMs?: number;
 }
 
-/** A model failure that is not the reply's content: no model, provider error, quota, abort, timeout. */
+/**
+ * A model failure that is not the reply's content (no model, provider error, quota, abort, timeout). Transport
+ * class for compile: it pauses, never skips a turn. `reason` is from core's fixed vocabulary.
+ */
 export class HostModelError extends ModelHttpError {
   override name = 'HostModelError';
-  constructor(reason: string) {
+  readonly reason: HostErrorReason;
+  constructor(reason: HostErrorReason) {
     super(0);
+    this.reason = reason;
     this.message = `host model unavailable: ${reason}`;
   }
 }
@@ -52,13 +64,20 @@ export class PiModelClient implements ModelClient {
     this.#shutdown.abort();
   }
 
+  get timeoutMs(): number {
+    return this.opts.timeoutMs ?? DEFAULT_COMPILE_TIMEOUT_MS;
+  }
+
   async complete(req: ModelRequest): Promise<unknown> {
-    if (this.#shutdown.signal.aborted) throw new HostModelError('extension shut down');
+    if (this.#shutdown.signal.aborted) throw new HostModelError('aborted_by_shutdown');
     const ctx = this.getCtx();
-    if (!ctx) throw new HostModelError('no session context');
+    if (!ctx) throw new HostModelError('no_context');
     const model = this.pick(ctx, req.tier);
-    if (!model) throw new HostModelError('no active model');
-    const signal = AbortSignal.any([this.#shutdown.signal, AbortSignal.timeout(this.opts.timeoutMs ?? 60_000)]);
+    if (!model) throw new HostModelError('no_model');
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const signal = AbortSignal.any([this.#shutdown.signal, timeout]);
+    const failed = (): HostModelError =>
+      new HostModelError(this.#shutdown.signal.aborted ? 'aborted_by_shutdown' : timeout.aborted ? 'timeout' : 'thrown');
     let msg: PiAssistantMessage;
     try {
       msg = await ctx.modelRegistry.complete(
@@ -66,11 +85,16 @@ export class PiModelClient implements ModelClient {
         { systemPrompt: req.system, messages: [{ role: 'user', content: [{ type: 'text', text: req.user }], timestamp: Date.now() }] },
         { signal },
       );
-    } catch (err) {
-      throw new HostModelError(signal.aborted ? 'aborted or timed out' : errorName(err));
+    } catch {
+      throw failed();
     }
-    // Error text from a provider can quote the request; keep only the stop reason.
-    if (msg.stopReason === 'error' || msg.stopReason === 'aborted') throw new HostModelError(`stopReason ${msg.stopReason}`);
+    const u = msg.usage;
+    if (u) callUsage.set(req, { ...(num(u.input) && { input: u.input }), ...(num(u.output) && { output: u.output }), ...(num(u.reasoning) && { reasoning: u.reasoning }) });
+    // Provider error text can quote the request; keep only the stop reason as a code.
+    if (msg.stopReason === 'aborted') throw signal.aborted ? failed() : new HostModelError('stop_reason_aborted');
+    if (msg.stopReason === 'error') throw signal.aborted ? failed() : new HostModelError('stop_reason_error');
+    // Out of output tokens (a reasoning model can spend them all thinking): the JSON is cut off.
+    if (msg.stopReason === 'length') throw new HostModelError('stop_reason_length');
     const text = msg.content.filter((c) => c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('');
     if (!text.trim()) throw new ModelReplyError('no text in reply');
     return parseJsonReply(text);
@@ -83,7 +107,7 @@ export class PiModelClient implements ModelClient {
         const m = ctx.modelRegistry.find(this.opts.cheapModel.slice(0, i), this.opts.cheapModel.slice(i + 1));
         if (m) return m;
       }
-      throw new HostModelError(`cheap model ${this.opts.cheapModel} not found`);
+      throw new HostModelError('cheap_model_missing');
     }
     return ctx.model ?? undefined;
   }
@@ -100,6 +124,4 @@ export function parseJsonReply(text: string): unknown {
   }
 }
 
-function errorName(err: unknown): string {
-  return err instanceof Error ? err.name : 'unknown error';
-}
+const num = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);

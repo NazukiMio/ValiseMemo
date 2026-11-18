@@ -8,15 +8,15 @@
 //   - session_shutdown: endSession (close + best-effort compile, bounded), then close the store.
 // Compile runs on Pi's active model through ctx.modelRegistry (adapters/pi/model.ts); Pi resolves auth.
 //
-// Env: VALISE_DB, VALISE_TZ, VALISE_CHEAP_MODEL ("provider/id"), VALISE_COMPILE_TIMEOUT_MS (60000),
-// VALISE_SHUTDOWN_COMPILE_MS (20000).
+// Env: VALISE_DB, VALISE_TZ, VALISE_CHEAP_MODEL ("provider/id"), VALISE_COMPILE_TIMEOUT_MS (180000),
+// VALISE_SHUTDOWN_COMPILE_MS (240000).
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Box, Text } from '@earendil-works/pi-tui';
 import {
   openStore, startSession, turn, endSession, postTurn, sessionInjections, STATIC_INSTRUCTIONS, type Db, type HandleMap, type ToolEvent,
 } from '../../packages/core/src/index.ts';
-import { PiModelClient, type PiModelContext } from './model.ts';
+import { PiModelClient, DEFAULT_COMPILE_TIMEOUT_MS, DEFAULT_SHUTDOWN_COMPILE_MS, type PiModelContext } from './model.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -43,8 +43,8 @@ export default function valisememo(pi: ExtensionAPI): void {
   let lastCtx: PiModelContext | undefined;
   let compiler: PiModelClient | undefined;
   let background: Promise<void> | null = null;
-  const timeoutMs = num(process.env.VALISE_COMPILE_TIMEOUT_MS, 60_000);
-  const shutdownMs = num(process.env.VALISE_SHUTDOWN_COMPILE_MS, 20_000);
+  const timeoutMs = num(process.env.VALISE_COMPILE_TIMEOUT_MS, DEFAULT_COMPILE_TIMEOUT_MS);
+  const shutdownMs = num(process.env.VALISE_SHUTDOWN_COMPILE_MS, DEFAULT_SHUTDOWN_COMPILE_MS);
 
   const store = (): Db => (db ??= openStore(dbPath));
   const track = (ctx: unknown) => void (lastCtx = ctx as PiModelContext);

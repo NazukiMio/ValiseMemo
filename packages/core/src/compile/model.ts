@@ -16,6 +16,35 @@ export interface ModelRequest {
   user: string;
 }
 
+/**
+ * Why a host-model call failed, from a fixed vocabulary (M-pi-2). Audit rows store only these codes, never
+ * provider, request or reply text, which can hold user content. Anything else is stored as `other`.
+ */
+export const HOST_ERROR_REASONS = [
+  'no_context',
+  'no_model',
+  'cheap_model_missing',
+  'timeout',
+  'aborted_by_shutdown',
+  'stop_reason_error',
+  'stop_reason_aborted',
+  'stop_reason_length',
+  'thrown',
+] as const;
+export type HostErrorReason = (typeof HOST_ERROR_REASONS)[number];
+
+export function knownReason(r: unknown): HostErrorReason | 'other' {
+  return HOST_ERROR_REASONS.includes(r as HostErrorReason) ? (r as HostErrorReason) : 'other';
+}
+
+/** Token counts a client may report for one request (numbers only), read by the compile call log. */
+export interface CallUsage {
+  input?: number;
+  output?: number;
+  reasoning?: number;
+}
+export const callUsage = new WeakMap<ModelRequest, CallUsage>();
+
 export interface ModelClient {
   /** Returns the parsed JSON reply. Callers validate it against their schema. */
   complete(req: ModelRequest): Promise<unknown>;

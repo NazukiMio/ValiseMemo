@@ -32,6 +32,7 @@ export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (
   inspect injection <injection_id>
   inspect profile
   inspect queue
+  inspect compile-calls [--limit N]   one line per compile model call (task, tier, ms, outcome, tokens)
   forget item <item_id> [--yes]
   forget record <record_id>... [--yes]
   forget range [--from TIME] [--to TIME] [--yes]     (from inclusive, to exclusive)
@@ -212,6 +213,28 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
         io.out(`${e.reason === 'forget_locked' ? 'NEEDS YOU' : 'rewrite  '}  ${e.item_id}  ${e.reason}  queued ${fmtTs(e.queued_ts)}${e.locked ? '  [locked]' : ''}  ${e.gist}\n`);
       }
       if (q.some((e) => e.reason === 'forget_locked')) io.out('forget_locked: the compiler cannot change these; edit or forget them yourself.\n');
+      return EXIT_OK;
+    }
+    case 'compile-calls': {
+      // Numbers and fixed codes only (M-pi-2); the rows hold no content.
+      const all = (db.prepare("SELECT ts, after FROM audit_log WHERE action = 'compile_call' ORDER BY rowid").all() as { ts: number; after: string }[]).map(
+        (r) => ({ ts: r.ts, ...(JSON.parse(r.after) as { task: string; tier: string; ms: number; outcome: string; tokens_in?: number; tokens_out?: number; tokens_reasoning?: number }) }),
+      );
+      if (!all.length) return nothing(io, 'No compile model calls logged.');
+      const limit = parseLimit(f.limit);
+      for (const c of limit ? all.slice(-limit) : all) {
+        const tok = c.tokens_in !== undefined || c.tokens_out !== undefined ? `  tokens in ${c.tokens_in ?? '?'} out ${c.tokens_out ?? '?'}${c.tokens_reasoning !== undefined ? ` (reasoning ${c.tokens_reasoning})` : ''}` : '';
+        io.out(`${fmtTs(c.ts)}  ${c.task.padEnd(7)} ${c.tier.padEnd(5)} ${String(c.ms).padStart(7)} ms  ${c.outcome}${tok}\n`);
+      }
+      const count = (key: (c: (typeof all)[number]) => string) => {
+        const m = new Map<string, number>();
+        for (const c of all) m.set(key(c), (m.get(key(c)) ?? 0) + 1);
+        return [...m].map(([k, n]) => `${k} ${n}`).join(', ');
+      };
+      const sum = (k: 'tokens_in' | 'tokens_out') => all.reduce((a, c) => a + (c[k] ?? 0), 0);
+      io.out(`total calls: ${all.length}   total ms: ${all.reduce((a, c) => a + c.ms, 0)}   tokens in ${sum('tokens_in')} out ${sum('tokens_out')}\n`);
+      io.out(`by task: ${count((c) => c.task)}\n`);
+      io.out(`by outcome: ${count((c) => c.outcome)}\n`);
       return EXIT_OK;
     }
     default:

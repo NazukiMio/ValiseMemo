@@ -63,7 +63,7 @@ describe('F5: one invalid candidate does not block the run; retries are capped',
     };
     for (let i = 0; i < 5; i++) await compile(db, failing).catch(() => undefined);
     assert.equal(extracts, 3);
-    const cap = auditRows(db, 'compile_error').filter((r) => r.after?.includes('RetryCapReached'));
+    const cap = auditRows(db, 'compile_paused').filter((r) => r.after?.includes('RetryCapReached'));
     assert.equal(cap.length, 1);
     user(db, session, '我下个月去波尔图');
     await compile(db, failing).catch(() => undefined);

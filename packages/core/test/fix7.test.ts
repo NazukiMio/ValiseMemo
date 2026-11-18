@@ -119,7 +119,7 @@ describe('N3: only a forget that touches what the run read aborts it', () => {
       await compile(db, interleave(inner, 'extract', () => victim && forgetRecords(db, [victim.record_id]))).catch(() => undefined);
     }
     assert.equal(extracts, 5);
-    assert.equal(auditAfter(db, 'compile_error').filter((a) => a.includes('AbortCapReached')).length, 1);
+    assert.equal(auditAfter(db, 'compile_paused').filter((a) => a.includes('AbortCapReached')).length, 1);
     user(db, session, '新的一条');
     await compile(db, inner).catch(() => undefined);
     assert.equal(extracts, 6);

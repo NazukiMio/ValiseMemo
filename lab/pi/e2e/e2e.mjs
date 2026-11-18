@@ -117,6 +117,7 @@ try {
   const sessions = db.prepare('SELECT session_id, end_reason, compiled FROM sessions ORDER BY rowid').all();
   const items = db.prepare('SELECT gist, kind FROM items ORDER BY rowid').all();
   const errors = db.prepare("SELECT after FROM audit_log WHERE action = 'compile_error'").all();
+  const callLog = db.prepare("SELECT after FROM audit_log WHERE action = 'compile_call' ORDER BY rowid").all().map((r) => JSON.parse(r.after));
   const injSnap = db.prepare('SELECT i.snapshot_id FROM injections i JOIN records r ON r.record_id = i.record_id ORDER BY r.tick').all();
   db.close();
 
@@ -133,6 +134,8 @@ try {
     'items': items.map((i) => `${i.kind}:${i.gist}`).join(' | '),
     'compile_error rows': errors.map((e) => e.after).join(' | ') || 0,
     'compile calls per run (shutdown compile lands in the same run)': ['run1', 'run2', 'run3', 'run4'].map((p) => `${p}=${byPhase(p)}`).join(', '),
+    'compile_call rows (task/outcome)': callLog.map((c) => `${c.task}/${c.outcome}`).join(', '),
+    'compile_call rows = compile requests seen by the stub': callLog.length === compiles.length,
     'secret stored in plaintext': records.some((r) => r.content.includes('Tr0ub4dor')),
     // Pi itself sends the user's own message to the chat model; compile requests are built from redacted records.
     'secret sent in a compile request': compiles.some((q) => q.raw.includes('Tr0ub4dor')),
@@ -164,6 +167,9 @@ try {
   assert.equal(checks['system prompt has <memory-guide>'], 'true,true,true,true,true');
   assert.equal(checks['run1 system prompt has seeded <memory-profile>'], true);
   assert.equal(errors.length, 0, 'no compile errors');
+  assert.equal(callLog.length, compiles.length, 'one compile_call row per real model call');
+  assert.deepEqual(callLog.map((c) => c.task), compiles.map((q) => q.task));
+  assert.ok(callLog.every((c) => c.outcome === 'ok'));
   assert.ok(items.some((i) => i.gist === '用户喜欢爬山'), 'compiled through Pi');
   assert.ok(items.some((i) => i.gist === '用户养了一只猫叫年糕'));
   assert.equal(checks['run2 system prompt has compiled profile (爬山)'], true);

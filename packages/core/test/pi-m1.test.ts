@@ -77,23 +77,25 @@ describe('M-pi-1 bridge: PiModelClient over a fake registry', () => {
     const hang = (_m: unknown, _c: unknown, signal?: AbortSignal) =>
       new Promise<PiAssistantMessage>((_, rej) => signal?.addEventListener('abort', () => rej(new Error('AbortError'))));
     const { ctx } = fakeCtx(hang);
-    await assert.rejects(new PiModelClient(() => ctx, { timeoutMs: 20 }).complete(req()), /aborted or timed out/);
+    await assert.rejects(new PiModelClient(() => ctx, { timeoutMs: 20 }).complete(req()), /timeout/);
     const c = new PiModelClient(() => ctx);
     const p = c.complete(req());
     c.close();
     await assert.rejects(p, HostModelError);
-    await assert.rejects(c.complete(req()), /shut down/);
-    await assert.rejects(new PiModelClient(() => undefined).complete(req()), /no session context/);
+    await assert.rejects(c.complete(req()), /aborted_by_shutdown/);
+    await assert.rejects(new PiModelClient(() => undefined).complete(req()), /no_context/);
   });
 
-  test('through compile: a quota error writes a compile_error row, keeps the watermark, never skips a turn', async () => {
+  test('through compile: a quota error is logged per call, keeps the watermark, never skips a turn, then pauses', async () => {
     const { db, session } = freshStore();
     for (const t of ['我住在里斯本', '我喜欢喝绿茶']) appendRecord(db, { session_id: session, role: 'user', source: 'user', content: t });
     const { ctx, calls } = fakeCtx(async () => ({ content: [], stopReason: 'error', errorMessage: 'quota' }));
     const c = new PiModelClient(() => ctx);
     for (let i = 0; i < 5; i++) await compile(db, c).catch(() => undefined);
-    const errs = db.prepare("SELECT count(*) n FROM audit_log WHERE action = 'compile_error'").get() as { n: number };
-    assert.ok(errs.n >= 1);
+    // compile() itself writes no compile_error row (the hooks' safeCompile does); M-pi-2 logs each call and the pause.
+    const failed = db.prepare("SELECT count(*) n FROM audit_log WHERE action = 'compile_call' AND after LIKE '%stop_reason_error%'").get() as { n: number };
+    assert.equal(failed.n, calls.length);
+    assert.equal((db.prepare("SELECT count(*) n FROM audit_log WHERE action = 'compile_paused'").get() as { n: number }).n, 1);
     assert.equal(db.prepare("SELECT count(*) n FROM audit_log WHERE action = 'compile_skip_records'").get()!.n, 0);
     assert.equal(db.prepare("SELECT value FROM flags WHERE name = 'compiled_through_rowid'").get()?.value ?? '0', '0');
     assert.ok(calls.length <= 3, `paused after the transport cap: ${calls.length} calls`);
