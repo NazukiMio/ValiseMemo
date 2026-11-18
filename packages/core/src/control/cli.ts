@@ -331,13 +331,13 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
     case 'compile-calls': {
       // Numbers and fixed codes only (M-pi-2); the rows hold no content.
       const all = (db.prepare("SELECT ts, after FROM audit_log WHERE action = 'compile_call' ORDER BY rowid").all() as { ts: number; after: string }[]).map(
-        (r) => ({ ts: r.ts, ...(JSON.parse(r.after) as { task: string; tier: string; ms: number; outcome: string; tokens_in?: number; tokens_out?: number; tokens_reasoning?: number }) }),
+        (r) => ({ ts: r.ts, ...(JSON.parse(r.after) as { task: string; tier: string; ms: number; outcome: string; tokens_in?: number; tokens_out?: number; tokens_reasoning?: number; reasoning?: string }) }),
       );
       if (!all.length) return nothing(io, 'No compile model calls logged.');
       const limit = parseLimit(f.limit);
       for (const c of limit ? all.slice(-limit) : all) {
         const tok = c.tokens_in !== undefined || c.tokens_out !== undefined ? `  tokens in ${c.tokens_in ?? '?'} out ${c.tokens_out ?? '?'}${c.tokens_reasoning !== undefined ? ` (reasoning ${c.tokens_reasoning})` : ''}` : '';
-        io.out(`${fmtTs(c.ts)}  ${c.task.padEnd(7)} ${c.tier.padEnd(5)} ${String(c.ms).padStart(7)} ms  ${c.outcome}${tok}\n`);
+        io.out(`${fmtTs(c.ts)}  ${c.task.padEnd(7)} ${c.tier.padEnd(5)} ${String(c.ms).padStart(7)} ms  ${c.outcome}${c.reasoning ? `  reasoning ${c.reasoning}` : ''}${tok}\n`);
       }
       const count = (key: (c: (typeof all)[number]) => string) => {
         const m = new Map<string, number>();
@@ -348,6 +348,7 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
       io.out(`total calls: ${all.length}   total ms: ${all.reduce((a, c) => a + c.ms, 0)}   tokens in ${sum('tokens_in')} out ${sum('tokens_out')}\n`);
       io.out(`by task: ${count((c) => c.task)}\n`);
       io.out(`by outcome: ${count((c) => c.outcome)}\n`);
+      if (all.some((c) => c.reasoning)) io.out(`by reasoning level: ${count((c) => `${c.task}/${c.reasoning ?? '-'}`)}\n`);
       const runs = (db.prepare("SELECT after FROM audit_log WHERE action = 'compile'").all() as { after: string }[]).map((r) => JSON.parse(r.after) as { neutralized?: number });
       io.out(`kinship terms neutralized: ${runs.reduce((a, r) => a + (r.neutralized ?? 0), 0)}\n`);
       return EXIT_OK;

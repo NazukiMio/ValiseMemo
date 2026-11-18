@@ -13,5 +13,5 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["src", "test", "../../eval/scenarios", "../../adapters/pi/model.ts"]
+  "include": ["src", "test", "../../eval/scenarios", "../../adapters/pi/model.ts", "../../adapters/pi/idle.ts"]
 }

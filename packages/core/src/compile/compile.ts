@@ -21,7 +21,7 @@ import { privacyLevel, resolveConfig, type RetrieveConfig } from '../retrieve/co
 import { estimateTokens } from '../retrieve/tokens.ts';
 import { neutralizeKinship } from './faithful.ts';
 import { PROFILE_DIRTY, profileEligible, profilePicks } from './profile.ts';
-import { callUsage, knownReason, type ModelClient, type ModelRequest } from './model.ts';
+import { callUsage, isReasoningLevel, knownReason, type ModelClient, type ModelRequest } from './model.ts';
 import { detectDirective } from '../capture/directives.ts';
 import { redact } from '../capture/redact.ts';
 import { GIST_MAX_CHARS, aliasesOf, type Visibility } from '../store/items.ts';
@@ -188,6 +188,8 @@ async function ask<T>(db: Db, client: ModelClient, req: ModelRequest, parse: (re
         ...(typeof u?.input === 'number' && { tokens_in: u.input }),
         ...(typeof u?.output === 'number' && { tokens_out: u.output }),
         ...(typeof u?.reasoning === 'number' && { tokens_reasoning: u.reasoning }),
+        // Fixed vocabulary only (M-perf-1): what the client asked for, not what the provider used.
+        ...(isReasoningLevel(u?.reasoning_level) && { reasoning: u.reasoning_level }),
       });
     } catch {
       // The store was closed under a late call (host shutdown); nothing left to log to.

@@ -37,11 +37,22 @@ export function knownReason(r: unknown): HostErrorReason | 'other' {
   return HOST_ERROR_REASONS.includes(r as HostErrorReason) ? (r as HostErrorReason) : 'other';
 }
 
-/** Token counts a client may report for one request (numbers only), read by the compile call log. */
+/**
+ * Reasoning level a client requested for one call (M-perf-1). `default` = no level sent (the model's own);
+ * `off` = the provider-neutral option sent without a level. Values are Pi's names; the provider may clamp them.
+ */
+export const REASONING_LEVELS = ['default', 'off', 'minimal', 'low', 'medium', 'high'] as const;
+export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
+export function isReasoningLevel(v: unknown): v is ReasoningLevel {
+  return REASONING_LEVELS.includes(v as ReasoningLevel);
+}
+
+/** Token counts and the requested reasoning level a client may report for one request, read by the compile call log. */
 export interface CallUsage {
   input?: number;
   output?: number;
   reasoning?: number;
+  reasoning_level?: ReasoningLevel;
 }
 export const callUsage = new WeakMap<ModelRequest, CallUsage>();
 

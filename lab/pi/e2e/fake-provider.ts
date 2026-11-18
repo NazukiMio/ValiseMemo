@@ -12,7 +12,8 @@ export default function (pi: ExtensionAPI) {
         type: 'chat',
         id: 'echo',
         name: 'Echo',
-        reasoning: false,
+        // A reasoning model, so the compile bridge's reasoning level reaches the request (M-perf-1).
+        reasoning: true,
         input: ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 32000,

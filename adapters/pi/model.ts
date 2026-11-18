@@ -2,7 +2,9 @@
 // provider and its auth; this file never reads a key, token or auth file. Structural types only, so core's
 // typecheck and tests can use it without Pi installed.
 
-import { ModelHttpError, ModelReplyError, callUsage, type HostErrorReason, type ModelClient, type ModelRequest } from '../../packages/core/src/index.ts';
+import {
+  ConfigError, ModelHttpError, ModelReplyError, REASONING_LEVELS, callUsage, isReasoningLevel, type HostErrorReason, type ModelClient, type ModelRequest, type ReasoningLevel,
+} from '../../packages/core/src/index.ts';
 
 /** Per compile model call. A reasoning model can take minutes (first Grok run, M-pi-2). */
 export const DEFAULT_COMPILE_TIMEOUT_MS = 180_000;
@@ -18,13 +20,32 @@ export interface PiAssistantMessage {
   usage?: { input?: number; output?: number; reasoning?: number };
 }
 
+/** Default reasoning per tier (M-perf-1): cheap calls (extract, merge, rewrite) think little; profile keeps the model's own. */
+export const DEFAULT_CHEAP_REASONING: ReasoningLevel = 'low';
+export const DEFAULT_MAIN_REASONING: ReasoningLevel = 'default';
+
+type PiContext = { systemPrompt?: string; messages: unknown[] };
+
 /** The subset of Pi's ExtensionContext we use. */
 export interface PiModelContext {
   model: unknown;
   modelRegistry: {
     find(provider: string, modelId: string): unknown;
-    complete(model: never, context: { systemPrompt?: string; messages: unknown[] }, options?: { signal?: AbortSignal }): Promise<PiAssistantMessage>;
+    complete(model: never, context: PiContext, options?: { signal?: AbortSignal }): Promise<PiAssistantMessage>;
+    /**
+     * Pi 1.5.2: the provider-neutral path; `reasoning` is a Pi thinking level (omitted = off), clamped by Pi to
+     * what the model supports (a non-reasoning model gets off). Optional here: without it the bridge uses complete().
+     */
+    streamSimple?(model: never, context: PiContext, options?: { signal?: AbortSignal; reasoning?: string }): { result(): Promise<PiAssistantMessage> };
   };
+}
+
+/** Parses VALISE_COMPILE_REASONING / VALISE_PROFILE_REASONING; unset or empty = the default; anything else invalid throws. */
+export function reasoningFromEnv(name: string, v: string | undefined, dflt: ReasoningLevel): ReasoningLevel {
+  if (v === undefined || v.trim() === '') return dflt;
+  const t = v.trim().toLowerCase();
+  if (isReasoningLevel(t)) return t;
+  throw new ConfigError(`${name}: ${JSON.stringify(v)} must be one of ${REASONING_LEVELS.join(', ')}`);
 }
 
 export interface PiModelOptions {
@@ -32,6 +53,10 @@ export interface PiModelOptions {
   cheapModel?: string;
   /** Per call; default DEFAULT_COMPILE_TIMEOUT_MS. */
   timeoutMs?: number;
+  /** Reasoning for the cheap tier; default DEFAULT_CHEAP_REASONING. */
+  cheapReasoning?: ReasoningLevel;
+  /** Reasoning for the main tier (profile); default DEFAULT_MAIN_REASONING. */
+  mainReasoning?: ReasoningLevel;
 }
 
 /**
@@ -78,18 +103,22 @@ export class PiModelClient implements ModelClient {
     const signal = AbortSignal.any([this.#shutdown.signal, timeout]);
     const failed = (): HostModelError =>
       new HostModelError(this.#shutdown.signal.aborted ? 'aborted_by_shutdown' : timeout.aborted ? 'timeout' : 'thrown');
+    const context: PiContext = { systemPrompt: req.system, messages: [{ role: 'user', content: [{ type: 'text', text: req.user }], timestamp: Date.now() }] };
+    const wanted = req.tier === 'cheap' ? (this.opts.cheapReasoning ?? DEFAULT_CHEAP_REASONING) : (this.opts.mainReasoning ?? DEFAULT_MAIN_REASONING);
+    // `default` and a registry without streamSimple: complete(), no level sent (logged as default).
+    const simple = wanted !== 'default' && typeof ctx.modelRegistry.streamSimple === 'function';
+    const level: ReasoningLevel = simple ? wanted : 'default';
+    callUsage.set(req, { reasoning_level: level });
     let msg: PiAssistantMessage;
     try {
-      msg = await ctx.modelRegistry.complete(
-        model as never,
-        { systemPrompt: req.system, messages: [{ role: 'user', content: [{ type: 'text', text: req.user }], timestamp: Date.now() }] },
-        { signal },
-      );
+      msg = simple
+        ? await ctx.modelRegistry.streamSimple!(model as never, context, { signal, ...(level !== 'off' && { reasoning: level }) }).result()
+        : await ctx.modelRegistry.complete(model as never, context, { signal });
     } catch {
       throw failed();
     }
     const u = msg.usage;
-    if (u) callUsage.set(req, { ...(num(u.input) && { input: u.input }), ...(num(u.output) && { output: u.output }), ...(num(u.reasoning) && { reasoning: u.reasoning }) });
+    if (u) callUsage.set(req, { reasoning_level: level, ...(num(u.input) && { input: u.input }), ...(num(u.output) && { output: u.output }), ...(num(u.reasoning) && { reasoning: u.reasoning }) });
     // Provider error text can quote the request; keep only the stop reason as a code.
     if (msg.stopReason === 'aborted') throw signal.aborted ? failed() : new HostModelError('stop_reason_aborted');
     if (msg.stopReason === 'error') throw signal.aborted ? failed() : new HostModelError('stop_reason_error');

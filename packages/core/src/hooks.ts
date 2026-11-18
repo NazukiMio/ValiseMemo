@@ -435,6 +435,21 @@ export async function turn(db: Db, input: PreTurnInput, opts: TurnOptions = {}):
 }
 
 /**
+ * Idle compile (M-perf-1): the host calls this when the user has been idle for a while after a reply. Starts an
+ * incremental compile in the background when at least `minTurns` user messages are uncompiled and no compile is
+ * running on this database (the same one-at-a-time rule as turn(); endSession and rollovers wait for it).
+ * Returns the running compile, or null when nothing was started. It never rejects.
+ */
+export function idleCompile(db: Db, client: ModelClient, opts: { compileOptions?: CompileOptions; minTurns?: number } = {}): Promise<void> | null {
+  if (inflight.has(db) || uncompiledUserTurns(db) < (opts.minTurns ?? 2)) return null;
+  const p = (async () => {
+    await safeCompile(db, client, opts.compileOptions);
+  })().finally(() => inflight.delete(db));
+  inflight.set(db, p);
+  return p;
+}
+
+/**
  * Host shutdown (Pi session_shutdown): close the open logical sessions and, with a compiler, compile them now,
  * after any background compile, so the next start needs no catch-up. Best effort: a failure is audited
  * like any compile failure, and the next startSession / turn() compiles instead.

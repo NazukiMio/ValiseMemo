@@ -10,20 +10,28 @@
 //
 // Env: VALISE_DB, VALISE_TZ, VALISE_CONFIG (~/.valisememo/config.json), VALISE_PRIVACY_MODE (balanced), VALISE_MODEL_LOCATION (cloud), VALISE_PRIVACY
 // ("health=open,…"), VALISE_CHEAP_MODEL ("provider/id"), VALISE_COMPILE_TIMEOUT_MS (180000),
-// VALISE_SHUTDOWN_COMPILE_MS (240000).
+// VALISE_SHUTDOWN_COMPILE_MS (240000), VALISE_COMPILE_REASONING (low: extract/merge/rewrite), VALISE_PROFILE_REASONING
+// (default: the model's own), VALISE_IDLE_COMPILE_S (45; 0 = off), VALISE_IDLE_MIN_TURNS (2), VALISE_COMPILE_EVERY_TURNS (8).
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Box, Text } from '@earendil-works/pi-tui';
 import {
-  openStore, startSession, turn, endSession, loadEffectiveConfig, type RetrieveConfig, postTurn, sessionInjections, STATIC_INSTRUCTIONS, type Db, type HandleMap, type ToolEvent,
+  openStore, startSession, turn, endSession, idleCompile, loadEffectiveConfig, type RetrieveConfig, postTurn, sessionInjections, STATIC_INSTRUCTIONS, type Db, type HandleMap, type ToolEvent,
 } from '../../packages/core/src/index.ts';
-import { PiModelClient, DEFAULT_COMPILE_TIMEOUT_MS, DEFAULT_SHUTDOWN_COMPILE_MS, type PiModelContext } from './model.ts';
+import {
+  PiModelClient, DEFAULT_CHEAP_REASONING, DEFAULT_COMPILE_TIMEOUT_MS, DEFAULT_MAIN_REASONING, DEFAULT_SHUTDOWN_COMPILE_MS, reasoningFromEnv, type PiModelContext,
+} from './model.ts';
+import { IdleTimer } from './idle.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const VIEW_ENTRY = 'valisememo-injection';
 const BLOCK_TYPE = 'valisememo-memory';
 // Pi wraps each section in <name>…</name>, so pass the guide without its own outer tag.
+/** M-perf-1 defaults for this adapter (core's compile_every_turns default stays 20). */
+export const DEFAULT_IDLE_COMPILE_S = 45;
+export const DEFAULT_IDLE_MIN_TURNS = 2;
+export const DEFAULT_PI_COMPILE_EVERY_TURNS = 8;
 const GUIDE_BODY = STATIC_INSTRUCTIONS.replace(/^<memory-guide>\n/, '').replace(/\n<\/memory-guide>$/, '');
 
 interface ViewData {
@@ -52,13 +60,32 @@ export default function valisememo(pi: ExtensionAPI): void {
   let background: Promise<void> | null = null;
   const timeoutMs = num(process.env.VALISE_COMPILE_TIMEOUT_MS, DEFAULT_COMPILE_TIMEOUT_MS);
   const shutdownMs = num(process.env.VALISE_SHUTDOWN_COMPILE_MS, DEFAULT_SHUTDOWN_COMPILE_MS);
+  // Invalid values throw at load, like the privacy config.
+  const cheapReasoning = reasoningFromEnv('VALISE_COMPILE_REASONING', process.env.VALISE_COMPILE_REASONING, DEFAULT_CHEAP_REASONING);
+  const mainReasoning = reasoningFromEnv('VALISE_PROFILE_REASONING', process.env.VALISE_PROFILE_REASONING, DEFAULT_MAIN_REASONING);
+  const idleS = num(process.env.VALISE_IDLE_COMPILE_S, DEFAULT_IDLE_COMPILE_S, true);
+  const idleMinTurns = num(process.env.VALISE_IDLE_MIN_TURNS, DEFAULT_IDLE_MIN_TURNS);
+  const compileEveryTurns = num(process.env.VALISE_COMPILE_EVERY_TURNS, DEFAULT_PI_COMPILE_EVERY_TURNS);
+  // Armed at agent_end, cleared at before_agent_start and shutdown: never starts during the host's turn.
+  let idle: IdleTimer | undefined;
 
   const store = (): Db => (db ??= openStore(dbPath));
   const track = (ctx: unknown) => void (lastCtx = ctx as PiModelContext);
 
   pi.on('session_start', async (_event, ctx) => {
     track(ctx);
-    compiler = new PiModelClient(() => lastCtx, { timeoutMs, ...(process.env.VALISE_CHEAP_MODEL && { cheapModel: process.env.VALISE_CHEAP_MODEL }) });
+    compiler = new PiModelClient(() => lastCtx, {
+      timeoutMs,
+      cheapReasoning,
+      mainReasoning,
+      ...(process.env.VALISE_CHEAP_MODEL && { cheapModel: process.env.VALISE_CHEAP_MODEL }),
+    });
+    idle?.stop();
+    idle = new IdleTimer(idleS * 1000, () => {
+      if (!db || !compiler) return;
+      const p = idleCompile(db, compiler, { compileOptions, minTurns: idleMinTurns });
+      if (p) background = p;
+    });
     const s = await startSession(store(), { hostSessionId: ctx.sessionManager.getSessionId() }, { compiler, compileOptions });
     session = { session_id: s.session_id, profile: s.profile, snapshot_id: s.snapshot_id, profileItemIds: s.profileItemIds, handles: s.handles };
     currentBlock = undefined;
@@ -66,6 +93,7 @@ export default function valisememo(pi: ExtensionAPI): void {
 
   pi.on('before_agent_start', async (event, ctx) => {
     track(ctx);
+    idle?.cancel();
     if (event.messageType !== 'user' || !session) return;
     const r = await turn(
       store(),
@@ -77,7 +105,7 @@ export default function valisememo(pi: ExtensionAPI): void {
         handles: session.handles,
         config,
       },
-      { ...(compiler && { compiler }), compileOptions },
+      { ...(compiler && { compiler }), compileOptions, compileEveryTurns },
     );
     // Rollover inside the turn: a new logical session with its own handles and frozen profile.
     session.session_id = r.session_id;
@@ -119,12 +147,15 @@ export default function valisememo(pi: ExtensionAPI): void {
       }
     }
     postTurn(store(), { session_id: session.session_id, assistantText, toolEvents });
+    idle?.arm();
   });
 
   // Close and compile the open session, so tomorrow's start needs no catch-up. Bounded: on timeout the
   // compiler is closed (its call aborts, the failure is audited) and the next startSession compiles instead.
   pi.on('session_shutdown', async (_event, ctx) => {
     track(ctx);
+    idle?.stop();
+    idle = undefined;
     if (db && compiler) {
       const c = compiler;
       const store = db;
@@ -168,9 +199,9 @@ export default function valisememo(pi: ExtensionAPI): void {
   });
 }
 
-function num(v: string | undefined, dflt: number): number {
+function num(v: string | undefined, dflt: number, zeroOk = false): number {
   const n = Number(v);
-  return v && Number.isFinite(n) && n > 0 ? n : dflt;
+  return v && Number.isFinite(n) && (n > 0 || (zeroOk && n === 0)) ? n : dflt;
 }
 
 /** Waits for p, at most ms. Never rejects (endSession and background compiles never reject). */

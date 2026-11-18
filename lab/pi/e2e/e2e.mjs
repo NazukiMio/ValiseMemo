@@ -146,6 +146,9 @@ try {
     'compile calls per run (shutdown compile lands in the same run)': ['run1', 'run2', 'run3', 'run4'].map((p) => `${p}=${byPhase(p)}`).join(', '),
     'compile_call rows (task/outcome)': callLog.map((c) => `${c.task}/${c.outcome}`).join(', '),
     'compile_call rows = compile requests seen by the stub': callLog.length === compiles.length,
+    // M-perf-1: cheap-tier calls ask for low reasoning; profile (main tier) keeps the model's own (no field).
+    'reasoning_effort seen by the stub (task/effort)': compiles.map((q) => `${q.task}/${q.reasoning_effort ?? '-'}`).join(', '),
+    'compile_call reasoning (task/level)': callLog.map((c) => `${c.task}/${c.reasoning ?? '-'}`).join(', '),
     'secret stored in plaintext': records.some((r) => r.content.includes('Tr0ub4dor')),
     // Pi itself sends the user's own message to the chat model; compile requests are built from redacted records.
     'secret sent in a compile request': compiles.some((q) => q.raw.includes('Tr0ub4dor')),
@@ -180,6 +183,9 @@ try {
   assert.equal(callLog.length, compiles.length, 'one compile_call row per real model call');
   assert.deepEqual(callLog.map((c) => c.task), compiles.map((q) => q.task));
   assert.ok(callLog.every((c) => c.outcome === 'ok'));
+  assert.ok(compiles.some((q) => q.task === 'profile') && compiles.some((q) => q.task !== 'profile'));
+  for (const q of compiles) assert.equal(q.reasoning_effort, q.task === 'profile' ? undefined : 'low', `${q.task} reasoning_effort`);
+  assert.deepEqual(callLog.map((c) => c.reasoning), compiles.map((q) => (q.task === 'profile' ? 'default' : 'low')));
   assert.ok(items.some((i) => i.gist === '用户喜欢爬山'), 'compiled through Pi');
   assert.ok(items.some((i) => i.gist === '用户养了一只猫叫年糕'));
   assert.equal(checks['run2 system prompt has compiled profile (爬山)'], true);
