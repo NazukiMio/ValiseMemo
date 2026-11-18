@@ -125,3 +125,47 @@ Items by kind (final, after forget): preference 1, fact 3 (one superseded), proc
 
 ## Cleanup
 Left in place: `/tmp/valise-smoke2/` (DB, Pi sessions, `out_*.txt` reply tails) and `/tmp/valise-smoke/`. Both hold invented data only. Delete with `rm -rf /tmp/valise-smoke /tmp/valise-smoke2` when no longer needed.
+
+---
+
+# Part 2, run 3 (build with M-fix-11; dir `/tmp/valise-smoke3/`, runs 1 and 2 untouched)
+
+Same script, same mode (`run.sh -p` with several messages per process), no `</dev/null` needed (no hang). `VALISE_TZ=Asia/Shanghai`. No code edited. All numbers measured. Invented content only.
+
+## Side by side, run 2 vs run 3
+| | Run 2 | Run 3 |
+|---|---|---|
+| Chat turns | 11 | 11 |
+| Compile calls | 12 (extract 3, merge 8, profile 1) | 13 (extract 3, merge 7, profile 3) |
+| Total calls (cap 40) | 23 | 24 |
+| Compile failures | 0 | 0 |
+| Compile ms total / tokens in, out | 196533 / 8431, 14472 | 225127 / 8261, 17452 |
+| Slowest call | extract 59866 ms | extract 46635 ms |
+| Wall: session 1 / 2 / 3 | 94 / 73 / 95 s | 84 / 107 / 81 s |
+| Profile call after session 2's compile | **no** | **yes** (merge ... then profile 14941 ms) |
+| Session 3's frozen profile | stale: Wednesday, no gift, no Thursday | **Thursday**, no Wednesday (see below) |
+| Mira item | 用户的姐姐 Mira 住在 Hobart ... (`candidate`) | 用户的姐妹 Mira 住在 Hobart ... (`candidate`) |
+| `kinship terms neutralized` | not available | **0** |
+| Gift item gist states confidentiality | no (`sensitivity: normal`) | gist no; stored in `condition` field (below) |
+| Forget: host-copies note | absent | **present** (2 lines) |
+| Forget: DB bytes left | 0 | 0 |
+| Pi session files still hold the text | yes (1 file) | yes (2 files) |
+| P1 / P2 / P3-climbing | correct / correct / correct | correct / correct / correct |
+| P3-Mira city (Hobart) | missed | missed |
+
+Per-call ms, run 3: session 1 compile 46635 (extract), 13188, 2389, 1970 (merges), 5379 (profile main); session 2 compile 36694, 8572, 3764, 28714, then profile 14941; session 3 compile 42098, 7324, profile 13459. All `ok`, no timeout, no abort.
+
+## The five checks
+1. **Frozen profile of session 3 (fixed).** A `profile` call ran after session 2's compile (18:00:36, 14.9 s); snapshot `snap_82d711c123d4` (4 items) was the one session 3 injected (all 3 injections show it). Its content: "用户因周三加班，改为每周四晚上去 Blue Heron 攀岩馆" plus the oat latte and the rotation; no Wednesday-only line. The Mira item is not in it (still `candidate`).
+2. **Mira.** The compiler wrote 姐妹 by itself: item text 用户的姐妹 Mira 住在 Hobart，在海洋研究所上班，周末常跟用户视频, so the neutralizer had nothing to do (`kinship terms neutralized: 0`). Not exercised by this run (the rule ran in no case): no evidence yet that the neutralizer works with Grok's output. Status stays `candidate` (consent pending), so it is in neither profile nor recall: P3 again said Mira's city was not on record (the candidate/consent finding is unchanged, not worked around).
+3. **Gift item.** `it_1f4c9c13f4e9` user/plan confirmed, importance 3, sensitivity `normal`: gist 用户打算给Mira买一把Zorblat牌手工小提琴当生日礼物。 (no confidentiality in the gist); the request landed in the **condition** field: 用户要求对其他人保密. The profile text built from it reads 在用户要求对其他人保密时，用户打算给Mira买一把Zorblat牌手工小提琴当生日礼物 (after session 2 it read 若用户要求对其他人保密，这件事需要对其他人保密 after the Zorblat sentence). So it states the request, but as a condition ("when the user asks for secrecy"), which is semantically odd; and an importance-3, `normal` item with a secrecy note now sits in every new session's system prompt (it is in the frozen profile), which is the opposite of keeping it quiet.
+4. **Forget.** `valise forget record rec_1f503656a795 rec_80f66099f3c9 --yes` (user turn 6 and the assistant reply that repeated Zorblat): records 2, items deleted 1, **profile snapshots dropped 2**, injection logs dropped 1, queued 0, `residueMayRemain: false`, exit 0. Host-copies line printed twice (preview and result): "copies kept by the host (for example Pi session files) are not touched; delete them in the host." Byte check after: `memory.db` 184320 bytes, `Zorblat` 0 (strings and grep -c), `violin` 0, `小提琴` 0, `保密` 0; `-wal`/`-shm` absent; `inspect items --text Zorblat` exit 2; 0 hits in the remaining injections, profile and items. `grep -rl -a Zorblat /tmp/valise-smoke3` still lists two Pi session files (as the note says).
+5. **Counts and ms vs run 2:** table above. One more profile call (3 vs 1), one more call overall (24 vs 23), compile time +14 %, slower sessions 2 (107 vs 73 s) because of the profile call and a 28.7 s merge.
+
+## New findings (measured)
+- After forget, the profile fell back to the **old** snapshot `snap_51444b784c2a` (session 1's: **Wednesday** climbing, no Thursday), shown as `[dirty: rebuild pending]`. Both newer snapshots were dropped because they held the gift. Until a rebuild runs (the next compile), a new session would be given the stale Wednesday profile again. Not rebuilt in this run because no further compile ran (no spare turn spent).
+- Session 3's first injection again had 0 recalled items for the coffee question; P1 and P2 were answered from the profile alone. Profile freshness therefore decides these answers.
+- P2 reply this time: 下周是第 48 周，双数周，轮到 Pavel。 (correct).
+
+## Cleanup
+`/tmp/valise-smoke/`, `/tmp/valise-smoke2/`, `/tmp/valise-smoke3/` hold invented data only; delete with `rm -rf` when not needed.
