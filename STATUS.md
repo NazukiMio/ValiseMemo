@@ -12,6 +12,12 @@ Overnight rules (user-approved): the orchestrator approves dev plans that meet t
 
 Order: M0-audit-2 (done) → M0-fix-4 → M1-1 (Dev) ∥ M1-2 (Sonnet subagent, own worktree) → M1-3 → M2-min-1 → M3-min-1 (subagent) → M1-4 + real smoke → final audit.
 
+## Milestone A (set 2026-11-18, user: report at each milestone end, no free-running Dev/Audit loop)
+
+**A = Pi end to end with the real model.** Tasks: M-fix-10 (forget-time sweep) then M-pi-1 (adapter wiring, compile through Pi's model, smoke run with the user's Grok login, quota stop at 15 calls). Audit M-final-5 is NOT dispatched inside A. At the end of A I stop and give the user a metrics report; Audit and the next milestone wait for the user's word.
+
+Decisions 2026-11-18: Pi hook approved (03 §3.5, 08 §8.4 updated); compile uses the host's model via Pi (no key in ValiseMemo); if quota runs out the user adds a custom provider.
+
 ## Current milestone
 
 **M0 data and storage**: implemented in `packages/core/` (uncommitted; 44 tests pass on 2026-11-18). The first audit (`reviews/M0.md`, 5 high / 6 medium / 8 low) found issues; M0 is accepted only after M0-fix-1..3 and a re-audit.
@@ -33,6 +39,8 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M1-4 | Synthetic smoke scenarios (M1 exit) | dev | Sonnet, high | M1-1..3 | core scenarios accepted 2026-11-18 (317 tests); Pi transcript + real-model smoke deferred | — | handoff/reports/M1-4.md |
 | M2-min-1 | Minimal compile (extract, merge, profile rewrite) | dev | Opus, medium | M1-3 | accepted 2026-11-18 (306 tests; replay-only, never run against a real model); M2-min-1b (directive fallback) accepted, 311 tests | — | handoff/reports/M2-min-1.md |
 | M3-min-1 | Minimal inspect/forget CLI | subagent | Sonnet, high | M2-min-1 | accepted 2026-11-18 (163 tests; feedback cleanup duplicated in CLI until M0-fix-4 lands) | handoff/reports/M3-min-1.md |
+| M-fix-10 | Forget-time sweep for short verbatim copies | dev | Opus, medium | M-fix-9 | plan approved 2026-11-18, in progress | handoff/reports/M-fix-10.md |
+| M-pi-1 | Pi adapter end to end + real-model smoke | dev | Opus, medium | M-fix-10 | task written, not started | handoff/reports/M-pi-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |
 
 States: open → in progress → in review → accepted / rejected. Task sheets: `handoff/tasks/`. Dev reports: `handoff/reports/`. Audit findings: `reviews/`.
