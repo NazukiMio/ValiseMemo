@@ -10,7 +10,7 @@ Complete synthetic Pi reply recording and one recorded Grok smoke, then audit th
 
 | Stage | Branch | Entry condition and start SHA | Acceptance and checkpoint |
 | --- | --- | --- | --- |
-| Pi compile recording and diagnostic smoke | `codex/pi-compile-recording` | User-approved plan and isolated worktree from `394332ac085ec7e84d2088010912aa18cd939186` | M-pi-3 accepted on 2026-11-19. npm test: 673 passed. npm run typecheck and Pi stub E2E passed. [Development report](handoff/reports/M-pi-3.md). [T-smoke-2](handoff/tasks/T-smoke-2.md) is pending. |
+| Pi compile recording and diagnostic smoke | `codex/pi-compile-recording` | User-approved plan and isolated worktree from `394332ac085ec7e84d2088010912aa18cd939186` | Accepted 2026-11-19. Verified implementation SHA `f1b4181f1ee97e6e54aa11802c67d3f1fcb3f138`. npm test: 673 passed. npm run typecheck and Pi stub E2E passed. [Recorded Grok smoke](handoff/reports/T-smoke-2.md): 15 chat + 7 compile calls, 100.371 s compile time, zero failures, and seven exact offline replay hits. The earlier sleep-wake loss did not reproduce. The model omitted the frequency and perceived benefit at extraction. The report records an unintended Pi global settings write and the separate coffee boundary omission. |
 | Pi MVP audit and closure | `codex/pi-mvp-audit` | Start from the accepted recording checkpoint | Pending. Review the changes since the measured M-final-4 baseline `cd0231a`, verify any in-scope fixes, and record the conclusions. |
 | Local-model evaluation | `codex/local-model-eval` | Accepted audit checkpoint and a user-provided local runtime | Deferred beyond the current Goal. Compare the synthetic smoke against Grok. |
 
