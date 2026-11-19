@@ -33,6 +33,7 @@ export function configPath(env: Record<string, string | undefined>): string {
 function parsePrivacyEnv(v: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   for (const part of (v ?? '').split(',').map((p) => p.trim()).filter(Boolean)) {
+    if (part.indexOf('=') !== part.lastIndexOf('=')) throw new ConfigError('VALISE_PRIVACY: each entry must contain exactly one equals sign');
     const [k, val] = part.split('=').map((x) => x.trim());
     out[k ?? ''] = val ?? '';
   }

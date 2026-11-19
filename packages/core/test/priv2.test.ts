@@ -179,6 +179,19 @@ describe('M-priv-2 config file and precedence', () => {
     assert.throws(() => loadEffectiveConfig({ VALISE_CONFIG: join(dir, 'missing.json'), VALISE_MODEL_LOCATION: 'edge' }), ConfigError);
   });
 
+  test('privacy environment entries reject extra equals without exposing their values', async () => {
+    const path = join(dir, 'missing.json');
+    const env = { VALISE_CONFIG: path, VALISE_PRIVACY: 'health=open=private' };
+    const valid = loadEffectiveConfig({ VALISE_CONFIG: path, VALISE_PRIVACY: ' , health = open , , money = private, ' });
+    assert.equal(valid.levels.health, 'open');
+    assert.equal(valid.levels.money, 'private');
+    assert.throws(() => loadEffectiveConfig(env), ConfigError);
+    const result = await cli(undefined, ['privacy', 'show'], env);
+    assert.equal(result.code, 1);
+    assert.match(result.err, /VALISE_PRIVACY/);
+    assert.doesNotMatch(result.out + result.err, /health|open|private/);
+  });
+
   test('a file readable by others is a warning, not an error', () => {
     const r = loadEffectiveConfig({ VALISE_CONFIG: file('f.json', { privacy_mode: 'local' }, 0o644) });
     assert.equal(r.config.privacy_mode, 'local');
