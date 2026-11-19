@@ -2,6 +2,8 @@
 
 Maintained by the orchestrator session. Last updated: 2026-11-18.
 
+**Handoff:** `handoff/orchestrator-handoff.md` (2026-11-19) has the full state, open items, how to run things and next moves; `MORNING.md` is stale.
+
 ## Goal (set 2026-11-18, user-approved)
 
 MVP: in Pi, what the user says today (preferences, facts) is remembered in a new session tomorrow; every turn's injection is inspectable; "forget this" deletes completely.
