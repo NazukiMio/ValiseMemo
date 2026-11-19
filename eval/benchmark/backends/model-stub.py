@@ -29,68 +29,18 @@ def extracted(text):
     return [fact for marker, fact in FACTS.items() if marker in text]
 
 
-def simple_schema(schema, root):
-    if "$ref" in schema:
-        return simple_schema(root["$defs"][schema["$ref"].rsplit("/", 1)[1]], root)
-    if "const" in schema:
-        return schema["const"]
-    if "enum" in schema:
-        return schema["enum"][0]
-    if "anyOf" in schema:
-        if any(part.get("type") == "null" for part in schema["anyOf"]):
-            return None
-        return simple_schema(schema["anyOf"][0], root)
-    match schema.get("type"):
-        case "object":
-            return {key: simple_schema(schema["properties"][key], root) for key in schema.get("required", [])}
-        case "array":
-            return []
-        case "number" | "integer":
-            return 0
-        case "boolean":
-            return False
-        case "string":
-            return "No additional qualification evidence."
-        case _:
-            return None
-
-
 def completion(body):
     last = body["messages"][-1].get("content") or ""
     if not isinstance(last, str):
         last = " ".join(part.get("text", "") for part in last)
     response_format = body.get("response_format") or {}
-    if response_format.get("type") == "json_object":
-        content = last.split("## New Messages\n")[-1].split("\n\n## Observation Date")[0]
-        if "## New Messages\n" in last:
-            result = {"memory": [
-                {"id": str(index), "text": fact, "attributed_to": "user"}
-                for index, fact in enumerate(extracted(content))
-            ]}
-        else:
-            result = {"facts": [
-                {"what": fact, "when": "N/A", "where": "N/A", "who": "User", "why": "N/A",
-                 "fact_type": "world", "fact_kind": "conversation", "entities": []}
-                for fact in extracted(last)
-            ]}
-    elif response_format.get("type") == "json_schema":
-        schema = response_format["json_schema"]["schema"]
-        result = simple_schema(schema, schema)
-        if isinstance(result, dict) and "facts" in result:
-            fact_schema = schema["properties"]["facts"]["items"]
-            result["facts"] = []
-            for text in extracted(last):
-                fact = simple_schema(fact_schema, schema)
-                fact.update({
-                    "what": text, "when": "N/A", "where": "N/A", "who": "User", "why": "N/A",
-                    "fact_type": "world", "fact_kind": "conversation",
-                })
-                target = fact_schema
-                if "$ref" in target:
-                    target = schema["$defs"][target["$ref"].rsplit("/", 1)[1]]
-                result["facts"].append({k: v for k, v in fact.items() if k in target.get("properties", {})})
-    else:
+    if response_format.get("type") != "json_object":
         return "Qualification stub reply."
+    content = last.split("## New Messages\n")[-1].split("\n\n## Observation Date")[0]
+    result = {"memory": [
+        {"id": str(index), "text": fact, "attributed_to": "user"}
+        for index, fact in enumerate(extracted(content))
+    ]}
     return json.dumps(result, ensure_ascii=False)
 
 
@@ -111,9 +61,6 @@ class Stub(BaseHTTPRequestHandler):
         self.wfile.write(value)
 
     def do_GET(self):
-        if self.path == "/info":
-            self.send_json(200, {"model_id": "benchmark-reranker"})
-            return
         if self.path == "/metrics":
             with LOCK:
                 self.send_json(200, {"sources": COUNTS})
@@ -123,7 +70,7 @@ class Stub(BaseHTTPRequestHandler):
     def do_POST(self):
         started = perf_counter()
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        model = body.get("model", "benchmark-reranker")
+        model = body.get("model", "benchmark-memory")
         response_format = (body.get("response_format") or {}).get("type") or "plain"
         if self.path.endswith("/chat/completions") and not body.get("stream"):
             name = "capture"
@@ -151,22 +98,17 @@ class Stub(BaseHTTPRequestHandler):
                 ],
                 "usage": tokens,
             }
-        elif self.path.endswith("/rerank"):
-            name = "reranking"
-            tokens = None
-            result = [{"index": i, "score": 1 / (i + 1)} for i, _ in enumerate(body["texts"])]
         else:
             self.send_json(400, {"error": {"message": "Unsupported qualification protocol"}})
             return
         with LOCK:
             metrics = COUNTS.setdefault(name, {
-                "calls": 0, "inputTokens": 0 if tokens else None, "outputTokens": 0 if tokens else None,
+                "calls": 0, "inputTokens": 0, "outputTokens": 0,
                 "reasoningTokens": None, "wallMs": 0.0, "requestShapes": {},
             })
             metrics["calls"] += 1
-            if tokens:
-                metrics["inputTokens"] += tokens["prompt_tokens"]
-                metrics["outputTokens"] += tokens["completion_tokens"]
+            metrics["inputTokens"] += tokens["prompt_tokens"]
+            metrics["outputTokens"] += tokens["completion_tokens"]
             metrics["wallMs"] += (perf_counter() - started) * 1000
             shape = f"{model} {response_format} {','.join(sorted(body))}"
             metrics["requestShapes"][shape] = metrics["requestShapes"].get(shape, 0) + 1

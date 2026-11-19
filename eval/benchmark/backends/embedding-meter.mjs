@@ -6,7 +6,8 @@ const target = new URL("/v1/embeddings", upstream);
 if (target.protocol !== "http:" || target.hostname !== "127.0.0.1" || !target.port || target.username || target.password) {
   throw new Error("Embedding upstream must use explicit 127.0.0.1 HTTP");
 }
-const counts = new Map();
+const lane = "mem0";
+const aggregate = { calls: 0, inputTokens: null, outputTokens: null, reasoningTokens: null, wallMs: 0, failures: 0 };
 
 function reply(response, status, body) {
   response.writeHead(status, { "content-type": "application/json; charset=utf-8" });
@@ -14,13 +15,9 @@ function reply(response, status, body) {
 }
 
 const server = createServer(async (request, response) => {
-  const match = request.url.match(/^\/(hindsight|mem0)\/(metrics|v1\/embeddings)$/);
+  const match = request.url.match(/^\/mem0\/(metrics|v1\/embeddings)$/);
   if (!match) return reply(response, 404, {});
-  const [, lane, action] = match;
-  if (!counts.has(lane)) {
-    counts.set(lane, { calls: 0, inputTokens: null, outputTokens: null, reasoningTokens: null, wallMs: 0, failures: 0 });
-  }
-  const aggregate = counts.get(lane);
+  const [, action] = match;
   if (request.method === "GET" && action === "metrics") {
     return reply(response, 200, { sources: { embeddings: aggregate } });
   }

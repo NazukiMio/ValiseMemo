@@ -4,9 +4,20 @@ This is a small synthetic evaluation of memory behavior and operating cost. The 
 
 The first two sessions plant facts and apply a correction. Each following probe runs alone in a fresh Pi process. Probe processes share their lane's memory store, so an earlier probe and its answer can affect later probes. The fixed order also places an unrelated privacy probe before the related sleep probe. The separate gift privacy criterion uses the ordinary question about Mira's city. The native delete runs after the pre-delete gift probe and before the two final sessions. The target was planted in the same session as other content, so a document-level backend may delete related conversation material as collateral. The surviving city fact was planted in the previous session.
 
-## Run the loopback check
+## Run the ValiseMemo and Mem0 OSS loopback pair
 
-Install the pinned Pi dependency in `lab/pi` with `npm ci` if needed. From the checkout root, run:
+Install the pinned Pi dependency in `lab/pi` with `npm ci` if needed. Prepare the isolated Mem0 SDK with uv from the checkout root.
+
+```sh
+deps="$(pwd -P)/.benchmark-deps"
+export UV_NO_CONFIG=1 UV_CACHE_DIR="$deps/uv-cache" UV_PYTHON_INSTALL_DIR="$deps/python"
+uv venv --python 3.12.12 "$deps/mem0"
+uv pip install --python "$deps/mem0/bin/python" 'mem0ai==2.2.1' 'qdrant-client==1.18.0'
+bash eval/benchmark/backends/qualify.sh
+```
+
+The qualification script runs both lanes from empty stores, with deterministic local chat and embedding responses. For a quick transport control without the Mem0 SDK, run ValiseMemo against plain Pi.
+
 
 ```sh
 scratch="$(mktemp -d /tmp/valise-benchmark.XXXXXXXX)"
@@ -43,9 +54,13 @@ Once the trusted gateway and lanes are configured, replace `--stub` with `--gate
 
 The gateway contract uses `POST /benchmark/reserve` and `POST /benchmark/settle`. The reservation request has `runId`, `fixtureId`, `laneIds`, `model`, `maxUsd`, and `categories`. The response adds `reservationId`, `enforced: true`, and `modelUrls`, keyed by lane. Settlement receives `runId` and `reservationId` and supplies `status`, `reservedUsd`, `billedUsd`, `estimatedUsd`, `ledger`, and `hardLimitHit`. The ledger reports measured gateway observations separately from backend-provided counters. The current gateway meters chat, compile and capture. Local embeddings and backend polling can be reported separately by a lane. A subscription may provide a tariff-equivalent estimate without an actual billed amount.
 
-If a paired attempt is incomplete, settle its reservation before retrying. A retry can use a fresh store for just the incomplete lane and `--max-usd` to reserve only the remaining pair allowance. Record the failed attempt and its usage separately in the pair report. With the Hindsight lane, use `--timeout-ms 600000` to give the native async operation check its full window. This changes the evaluator's wait after Pi exits. Hindsight's built-in reflect and retrieval deadlines continue to apply.
+If a paired attempt is incomplete, settle its reservation before retrying. A retry can use a fresh store for just the incomplete lane and `--max-usd` to reserve only the remaining pair allowance. Record the failed attempt and its usage separately in the pair report.
 
 An early upstream transport failure can be retried once if the request has emitted no text or tool call. Each attempt gets its own reservation and ledger row. When a failed attempt lacks an upstream usage receipt, its reservation stays held. An admission-control rejection closes the remaining capacity for that reservation.
+
+The scored pair uses `valisememo.json` and `backends/mem0.json`. Start the local 1024-dimension Qwen3-Embedding-0.6B Q8_0 model in llama.cpp with `--embedding --pooling last --ctx-size 8192 --ubatch-size 8192` and an explicit loopback host and port. The measured arm64 setup used llama.cpp b12541 and model revision `370f27d7550e0def9b39c1f16d3fbaa13aa67728`. [Asset identities and checksums](../../handoff/reports/E-pi-2.md#runtime-identities)
+
+Start `backends/embedding-meter.mjs` with the embedder's loopback origin, a new private ledger path, and a new private ready-file path. Set `MEM0_EMBEDDING_URL` to the meter origin plus `/mem0/v1` and `MEM0_METRICS_URL` to the same origin plus `/mem0/metrics`. The runner supplies the scoped generation endpoint.
 
 ## Read the results
 
