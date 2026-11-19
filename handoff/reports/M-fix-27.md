@@ -27,3 +27,20 @@ node --test --experimental-sqlite --no-warnings --test-name-pattern='named venue
 ## Limits and handoff
 
 The lexical checks require recognizable wording for the requested attribute and evidence for it in both versions. An implicit recurring schedule or a value expressed with different vocabulary can therefore be omitted. Scope, privacy, the retrieval budget, and forgetting passed their existing regressions. The measurements use synthetic stores and local stubs. Live-model answer quality was outside this run. No design conflict was found. Dev changes are confined to the two retrieval files, the regression test, and this report.
+
+## Attendance audit follow-up at `5e03f7d`
+
+`packages/core/src/retrieve/history.ts` checks affirmative attendance in the same clause as the recurring schedule. The check excludes closure language and post-verbal inability such as `去不了` and `去不成`. An explicit attendance action triggers the check even with an omitted subject. A separate closure aside leaves a supported schedule clause eligible, and a question about venue hours can still retrieve a prior closure.
+
+Three new hook tests in `packages/core/test/recall-history-private.test.ts` failed on the recheck baseline and passed after the fix. They cover closure-only and mixed stores using the exact frozen question, an unavailable predecessor with a separate reason, a subjectless attendance question, and a venue-hours control.
+
+| Command | Measured result |
+| --- | --- |
+| `node --test --experimental-sqlite --no-warnings --test-name-pattern='post-verbal\|inability predecessor\|subjectless question' packages/core/test/recall-history-private.test.ts` | Three failures before the fix |
+| `node --test --experimental-sqlite --no-warnings packages/core/test/recall-history-private.test.ts` | 27 passed after the fix |
+| `node --test --experimental-sqlite --no-warnings packages/core/test/recall-history-private.test.ts packages/core/test/retrieve.test.ts packages/core/test/retrieve-tokenizer.test.ts packages/core/test/hooks.test.ts packages/core/test/forget.test.ts packages/core/test/forget-fix3.test.ts` | 85 passed |
+| `npm test` | 725 passed |
+| `npm run typecheck` | Passed |
+| `git diff --check` and `git diff --exit-code HEAD -- eval/benchmark/fixture.json eval/benchmark/rubric.json eval/benchmark/system.md` | Passed with empty output |
+
+The assertion boundaries remain lexical and clause-local. These runs used synthetic data and the local compile stub.

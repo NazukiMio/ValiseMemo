@@ -21,9 +21,9 @@ const WEEKDAY_QUESTION = /哪(?:一)?[天日]|(?:星期|礼拜|周)几(?!点|时
 const CLOCK_QUESTION = /几(?:点钟?|时)|什么(?:时间|钟点)|\b(?:which|what) time\b/iu;
 const QUALIFIED_QUESTION = /是否|是不是|吗|^(?:was|were|did)\b/iu;
 const NAMED_ATTRIBUTE = /颜色|色值|名称|名字|姓名|称呼|地址|住址|地点|编号|号码|型号|尺寸|价格|金额|费用|容量|重量|\b(?:colou?r|name|address|location|number|model|size|price|fee|capacity|weight)\b/iu;
-const FIRST_PERSON = /我|咱|\b(?:i|we|my|our)\b/iu;
 const ATTENDANCE = /去(?!年|除|掉|世|向)|到(?:达|场|访)|到(?=\s*[\p{L}])(?!(?:期|时|点|了|周|星期|礼拜|底))|参加|练(?:习|舞|球|跑|攀岩)|攀岩(?!馆|场|中心|店)|\b(?:go(?:es|ing)?|went|visit(?:s|ed|ing)?|attend(?:s|ed|ing)?|climb(?:s|ed)?)\b/iu;
 const NEGATED_ATTENDANCE = /(?:不(?:能|会|想|再|要|用|必)?|没(?:有)?|别)\s*(?:去|到|参加|练|攀岩)|\b(?:never|not|(?:don|doesn|didn|can|couldn|won)['’]t)\s+(?:go|visit|attend|climb)\b/iu;
+const ATTENDANCE_UNAVAILABLE = /(?:去|到|参加|练(?:习)?|攀岩)\s*不(?:了|成)|休馆|闭馆|停业|关门|不营业|\b(?:closed|closes|closure)\b/iu;
 
 const RECURRING = /每\s*(?:个\s*)?(?:周|星期|礼拜|天|日)|固定|定期|通常|\b(?:weekly|daily|regularly|usually|every|each)\b/iu;
 const WEEKDAY_VALUE = /(?:每\s*(?:个\s*)?)?(?:星期|礼拜|周)\s*(?:[一二三四五六天1-7]|日(?!程))(?![次个回趟\d])|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/iu;
@@ -51,7 +51,8 @@ export function supportsHistoryValue(topic: HistoryTopic, item: ItemRow): boolea
   const value = topic.value === 'weekday' ? WEEKDAY_VALUE : CLOCK_VALUE;
   return gist.split(/[，,。；;\n]/u).some((clause) => {
     if (!value.test(clause) || !(RECURRING.test(clause) || PLURAL_WEEKDAY.test(clause))) return false;
-    return !topic.attendance || (ATTENDANCE.test(clause) && !NEGATED_ATTENDANCE.test(clause));
+    // Availability is local to this claim, so a separate closure note cannot veto a real schedule.
+    return !topic.attendance || (ATTENDANCE.test(clause) && !NEGATED_ATTENDANCE.test(clause) && !ATTENDANCE_UNAVAILABLE.test(clause));
   });
 }
 
@@ -92,7 +93,7 @@ export function historyTopic(query: string): HistoryTopic | null {
   const named = NAMED_ATTRIBUTE.exec(subject)?.[0];
   const value = weekday ? 'weekday' : clock ? 'clock' : named ? analyze(named) : null;
   if (!value) return null; // A venue or name alone cannot identify what changed.
-  const attendance = typeof value === 'string' && FIRST_PERSON.test(subject) && ATTENDANCE.test(subject);
+  const attendance = typeof value === 'string' && ATTENDANCE.test(subject);
   if (weekday) subject = subject.replace(WEEKDAY_QUESTION, ' ').replace(WEEKDAY_VALUE, ' ');
   if (clock) subject = subject.replace(CLOCK_QUESTION, ' ').replace(CLOCK_VALUE, ' ');
   subject = subject.replace(TOPIC_FILLER, ' ');

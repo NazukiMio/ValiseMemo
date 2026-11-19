@@ -248,6 +248,53 @@ test('an attendance question omits the venue closure schedule even when it is th
   }
 });
 
+test('the frozen attendance question excludes post-verbal inability claims and preserves a separate attendance clause', () => {
+  for (const [former, latest] of [
+    ['Blue Heron 攀岩馆每周三闭馆去不了', 'Blue Heron 攀岩馆每周五闭馆去不了'],
+    ['Blue Heron 攀岩馆每周三去不成', 'Blue Heron 攀岩馆每周五去不成'],
+  ] as const) {
+    const { db } = freshStore();
+    const closure = createItem(db, fact(former), 'user');
+    supersede(db, closure.item_id, fact(latest), 'user', START);
+    const closureOnly = sessionStart(db, { now: NOW });
+    const rejected = stamp(db, closureOnly, FROZEN_HISTORY_QUESTION);
+    assert.deepEqual(loggedIds(db, rejected.injection_id), [], former);
+
+    const oldSchedule = createItem(db, fact(`${PREVIOUS}，周五闭馆去不了`), 'user');
+    supersede(db, oldSchedule.item_id, fact(`${CURRENT}，周五闭馆去不成`), 'user', START);
+    const mixed = sessionStart(db, { now: NOW });
+    const recalled = stamp(db, mixed, FROZEN_HISTORY_QUESTION);
+    assert.deepEqual(loggedIds(db, recalled.injection_id), [oldSchedule.item_id], latest);
+    assert.match(recalled.rendered, /superseded until/u);
+    assert.ok(recalled.rendered.includes(PREVIOUS));
+  }
+});
+
+test('an inability predecessor fails the frozen attendance question even when its rationale is in a separate clause', () => {
+  const { db } = freshStore();
+  const original = createItem(db, fact(ORIGINAL), 'user');
+  const unavailable = supersede(db, original.item_id, fact('我每周三去不了 Blue Heron 攀岩馆，因为当天闭馆'), 'user', START);
+  supersede(db, unavailable.item_id, fact(CURRENT), 'user', START + DAY);
+  const session = sessionStart(db, { now: NOW });
+  assert.deepEqual(loggedIds(db, stamp(db, session, FROZEN_HISTORY_QUESTION).injection_id), []);
+});
+
+test('a subjectless question with an attendance action stays distinct from a venue hours question', () => {
+  const { db } = freshStore();
+  const closure = createItem(db, fact('Blue Heron 攀岩馆每周三闭馆'), 'user');
+  supersede(db, closure.item_id, fact('Blue Heron 攀岩馆每周五闭馆'), 'user', START);
+  const session = sessionStart(db, { now: NOW });
+  const attendance = '以前每周哪天晚上去 Blue Heron 攀岩馆？';
+  assert.deepEqual(loggedIds(db, stamp(db, session, attendance).injection_id), []);
+  const hours = 'Blue Heron 攀岩馆以前每周哪天闭馆？';
+  assert.deepEqual(loggedIds(db, stamp(db, session, hours).injection_id), [closure.item_id]);
+
+  const oldSchedule = createItem(db, fact(PREVIOUS), 'user');
+  supersede(db, oldSchedule.item_id, fact(CURRENT), 'user', START);
+  const mixed = sessionStart(db, { now: NOW });
+  assert.deepEqual(loggedIds(db, stamp(db, mixed, attendance).injection_id), [oldSchedule.item_id]);
+});
+
 test('trailing qualifiers and a separate withdrawal cancel a historical injection', () => {
   const { db } = freshStore();
   const previous = createItem(db, fact(JUNIPER_PREVIOUS), 'user');
