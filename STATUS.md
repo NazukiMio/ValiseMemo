@@ -4,6 +4,14 @@ Maintained by the orchestrator session. Last updated: 2026-11-19.
 
 **Handoff:** the Codex stage table below has the current state. [The earlier handoff](handoff/orchestrator-handoff.md) explains the history through Grok Run 9. `MORNING.md` predates that handoff.
 
+## Pi recall hardening
+
+| Stage | Branch and entry | Verification and checkpoint |
+| --- | --- | --- |
+| Retire the Hindsight lane | `codex/pi-benchmark-mem0` from `b2b2e9b6195baf34352aaab1e2cdaf2d358f191d`, the completed prior benchmark. The user approved active retirement and historical retention. | Accepted implementation `35aa3607d6817d1f59dd348ae9b71f042f8033e1`. `bash eval/benchmark/backends/qualify.sh` completed 17 turns in 12 Pi sessions on each of ValiseMemo and Mem0. Both native forget receipts succeeded. `rg -i hindsight eval/benchmark` found no active entries. See [retirement report](handoff/reports/E-pi-retire.md). |
+
+Use ValiseMemo and Mem0 for active paired comparisons. Graphify stays in the archive evaluation. The earlier benchmark reports and raw synthetic evidence are retained.
+
 ## Pi open-source memory benchmark (results recorded 2026-11-19)
 
 The approved stage used paired, isolated Pi 1.5.2 lanes started from empty stores with one fixed synthetic evaluation and a USD 5 API-equivalent allowance per pair. Graphify had a separate archive control. The entry condition was the accepted Pi audit and the user's evaluation plan. Branch `codex/pi-memory-benchmark` starts at `83d77763f84b6168ba648032f8c3881fec6fe1ac`. The measured evaluation checkpoint is `8a356f2a4de068c5445614f28a677304f0105f9b`.
