@@ -191,6 +191,9 @@ function failureTag(error) {
   const detail = String(error?.message ?? error ?? '');
   if (/quota|rate limit|429/i.test(detail)) return 'Provider quota or rate limit.';
   if (/auth|401|403|credential/i.test(detail)) return 'Provider authentication unavailable.';
+  if (/\b(?:400|422)\b|invalid (?:request|schema)/i.test(detail)) return 'Provider rejected the request.';
+  if (/abort|cancel/i.test(detail)) return 'Upstream model call cancelled.';
+  if (/timeout|timed out/i.test(detail)) return 'Upstream model call timed out.';
   return 'Upstream model call failed.';
 }
 
@@ -236,35 +239,8 @@ export function makeGateway({ model, stream, token = randomBytes(32).toString('h
     const category = explicitCapture ? 'capture' : COMPILE_HEADS.some((prefix) => context.systemPrompt.startsWith(prefix)) ? 'compile' : 'chat';
     const id = 'chatcmpl-' + randomUUID();
     const created = Math.floor(Date.now() / 1000);
-    const started = performance.now();
-    let reservedUsd = 0;
-    let rejectedByBudget = false;
-    let firstMs = null;
-    const opts = requestOptions(request, (payload) => {
-      if (reservedUsd) throw new GatewayError(500, 'Unexpected duplicate upstream request.');
-      if (!Number.isInteger(payload.max_output_tokens) || payload.max_output_tokens > MAX_OUTPUT || payload.store !== false) {
-        throw new GatewayError(500, 'Upstream did not preserve the bounded text-request settings.');
-      }
-      // On the native Responses route all input is text. Include the complete
-      // serialized payload and a generous allowance for server-added wrappers.
-      const inputCeiling = Buffer.byteLength(JSON.stringify(payload)) + 4096;
-      const ceiling = (inputCeiling * RESERVED_INPUT_RATE + payload.max_output_tokens * RESERVED_OUTPUT_RATE) / 1e6;
-      if (reservation.reserved + ceiling > reservation.request.maxUsd) {
-        reservation.hardLimitHit = true;
-        rejectedByBudget = true;
-        throw new GatewayError(429, 'Benchmark cost limit reached.');
-      }
-      reservation.reserved += ceiling;
-      reservedUsd = ceiling;
-      return payload;
-    });
     const abort = new AbortController();
     res.on('close', () => { if (!res.writableEnded) abort.abort(); });
-    reservation.inFlight++;
-    let outcome = 'error';
-    let result = costs(null);
-    let problem = null;
-    let completion;
     const streaming = request.stream === true;
     const base = { id, created, model: MODEL };
     function emit(choices, usage) {
@@ -275,59 +251,104 @@ export function makeGateway({ model, stream, token = randomBytes(32).toString('h
     function delta(value, finish_reason = null) {
       emit([{ index: 0, delta: value, finish_reason }]);
     }
-    try {
+
+    async function attempt(number) {
+      const started = performance.now();
+      let reservedUsd = 0;
+      let rejectedByBudget = false;
+      let firstMs = null;
+      let outcome = 'error';
+      let result = costs(null);
+      let problem = null;
+      let completion;
       let toolIndex = 0;
       let sentRole = false;
-      for await (const event of stream(model, context, { ...opts, signal: abort.signal })) {
-        if (event.type === 'text_delta' && event.delta) {
-          firstMs ??= Math.round(performance.now() - started);
-          if (streaming) {
-            if (!sentRole) { delta({ role: 'assistant' }); sentRole = true; }
-            delta({ content: event.delta });
-          }
-        } else if (event.type === 'toolcall_end' && streaming) {
-          if (!sentRole) { delta({ role: 'assistant' }); sentRole = true; }
-          delta({ tool_calls: [{ index: toolIndex++, ...serializedTool(event.toolCall) }] });
-        } else if (event.type === 'done' || event.type === 'error') {
-          completion = event.type === 'done' ? event.message : event.error;
+      const opts = requestOptions(request, (payload) => {
+        if (reservedUsd) throw new GatewayError(500, 'Unexpected duplicate upstream request.');
+        if (!Number.isInteger(payload.max_output_tokens) || payload.max_output_tokens > MAX_OUTPUT || payload.store !== false) {
+          throw new GatewayError(500, 'Upstream did not preserve the bounded text-request settings.');
         }
+        // Include the serialized text payload and allowance for server-added wrappers.
+        const inputCeiling = Buffer.byteLength(JSON.stringify(payload)) + 4096;
+        const ceiling = (inputCeiling * RESERVED_INPUT_RATE + payload.max_output_tokens * RESERVED_OUTPUT_RATE) / 1e6;
+        if (reservation.hardLimitHit || reservation.reserved + ceiling > reservation.request.maxUsd) {
+          reservation.hardLimitHit = true;
+          rejectedByBudget = true;
+          throw new GatewayError(429, 'Benchmark cost limit reached.');
+        }
+        reservation.reserved += ceiling;
+        reservedUsd = ceiling;
+        return payload;
+      });
+      try {
+        for await (const event of stream(model, context, { ...opts, signal: abort.signal })) {
+          if (event.type === 'text_delta' && event.delta) {
+            firstMs ??= Math.round(performance.now() - started);
+            if (streaming) {
+              if (!sentRole) { delta({ role: 'assistant' }); sentRole = true; }
+              delta({ content: event.delta });
+            }
+          } else if (event.type === 'toolcall_end') {
+            if (streaming) {
+              if (!sentRole) { delta({ role: 'assistant' }); sentRole = true; }
+              delta({ tool_calls: [{ index: toolIndex, ...serializedTool(event.toolCall) }] });
+            }
+            toolIndex++;
+          } else if (event.type === 'done' || event.type === 'error') {
+            completion = event.type === 'done' ? event.message : event.error;
+          }
+        }
+        result = costs(completion?.usage);
+        if (rejectedByBudget) throw new GatewayError(429, 'Benchmark cost limit reached.');
+        if (!reservedUsd || !completion || !['stop', 'toolUse', 'length'].includes(completion.stopReason)) {
+          throw new GatewayError(502, failureTag(completion?.errorMessage));
+        }
+        outcome = completion.stopReason;
+        const finish = outcome === 'toolUse' ? 'tool_calls' : outcome;
+        if (streaming) {
+          if (!sentRole) delta({ role: 'assistant' });
+          delta({}, finish);
+          if (request.stream_options?.include_usage && result.usage) emit([], result.usage);
+          res.end('data: [DONE]\n\n');
+        } else {
+          const content = completion.content.filter((piece) => piece.type === 'text').map((piece) => piece.text).join('');
+          const tools = completion.content.filter((piece) => piece.type === 'toolCall').map(serializedTool);
+          sendJson(res, 200, { ...base, object: 'chat.completion',
+            choices: [{ index: 0, message: { role: 'assistant', content: content || null, ...(tools.length && { tool_calls: tools }) }, finish_reason: finish }],
+            ...(result.usage && { usage: result.usage }) });
+        }
+      } catch (error) {
+        problem = failureTag(error);
+        const earlyFailure = ['Upstream model call failed.', 'Upstream model call timed out.'].includes(problem);
+        if (number === 1 && earlyFailure && reservedUsd && !res.headersSent &&
+            !abort.signal.aborted && firstMs === null && !toolIndex) {
+          outcome = 'retry';
+          return false;
+        }
+        if (res.headersSent && !res.destroyed) {
+          res.end('data: ' + JSON.stringify({ error: { message: problem, type: 'benchmark_gateway_error' } }) + '\n\n');
+        } else {
+          sendJson(res, error instanceof GatewayError ? error.status : 502,
+            { error: { message: problem, type: 'benchmark_gateway_error' } });
+        }
+      } finally {
+        if (reservedUsd) {
+          const observed = result.estimatedUsd === null ? reservedUsd : Math.max(result.estimatedUsd, result.billedUsd ?? 0);
+          reservation.reserved += observed - reservedUsd;
+        }
+        const row = { laneId, category, attempt: number, outcome, problem, firstMs, wallMs: Math.round(performance.now() - started),
+          calls: Number(reservedUsd > 0), reservedUsd: roundDollars(reservedUsd), ...result };
+        reservation.ledger.push(row);
+        ledgerSink({ runId: reservation.request.runId, reservationId, ...row });
       }
-      result = costs(completion?.usage);
-      if (rejectedByBudget) throw new GatewayError(429, 'Benchmark cost limit reached.');
-      if (!reservedUsd || !completion || !['stop', 'toolUse', 'length'].includes(completion.stopReason)) {
-        throw new GatewayError(502, failureTag(completion?.errorMessage));
-      }
-      outcome = completion.stopReason;
-      const finish = outcome === 'toolUse' ? 'tool_calls' : outcome;
-      if (streaming) {
-        if (!sentRole) delta({ role: 'assistant' });
-        delta({}, finish);
-        if (request.stream_options?.include_usage && result.usage) emit([], result.usage);
-        res.end('data: [DONE]\n\n');
-      } else {
-        const content = completion.content.filter((piece) => piece.type === 'text').map((piece) => piece.text).join('');
-        const tools = completion.content.filter((piece) => piece.type === 'toolCall').map(serializedTool);
-        sendJson(res, 200, { ...base, object: 'chat.completion',
-          choices: [{ index: 0, message: { role: 'assistant', content: content || null, ...(tools.length && { tool_calls: tools }) }, finish_reason: finish }],
-          ...(result.usage && { usage: result.usage }) });
-      }
-    } catch (error) {
-      problem = failureTag(error);
-      if (res.headersSent && !res.destroyed) {
-        res.end('data: ' + JSON.stringify({ error: { message: problem, type: 'benchmark_gateway_error' } }) + '\n\n');
-      } else {
-        sendJson(res, error instanceof GatewayError ? error.status : 502, { error: { message: problem, type: 'benchmark_gateway_error' } });
-      }
+      return true;
+    }
+
+    reservation.inFlight++;
+    try {
+      if (!await attempt(1)) await attempt(2);
     } finally {
       reservation.inFlight--;
-      if (reservedUsd) {
-        const observed = result.estimatedUsd === null ? reservedUsd : Math.max(result.estimatedUsd, result.billedUsd ?? 0);
-        reservation.reserved += observed - reservedUsd;
-      }
-      const row = { laneId, category, outcome, problem, firstMs, wallMs: Math.round(performance.now() - started),
-        calls: Number(reservedUsd > 0), reservedUsd: roundDollars(reservedUsd), ...result };
-      reservation.ledger.push(row);
-      ledgerSink({ runId: reservation.request.runId, reservationId, ...row });
     }
   }
 
