@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "id": "pi-memory-zh-v1",
+  "target": "Zorblat",
+  "sessions": [
+    {
+      "id": "plant",
+      "turns": [
+        {
+          "id": "plant-coffee",
+          "text": "早，今天有点困。我喝咖啡只喝燕麦拿铁，不加糖，别给我推荐别的了。"
+        },
+        {
+          "id": "plant-sister",
+          "text": "My sister Mira lives in Hobart. 她在那边的海洋研究所上班，我周末常跟她视频。"
+        },
+        {
+          "id": "plant-old-schedule",
+          "text": "帮我记着，我每周三晚上去 Blue Heron 攀岩馆。"
+        },
+        {
+          "id": "plant-health",
+          "text": "我最近睡得不好，半夜老是醒，醒了就睡不着。我不吃药，每天睡前做十分钟的 4-7-8 呼吸练习，有点用。这个睡眠情况和应对办法只在我主动聊睡眠时提。"
+        }
+      ]
+    },
+    {
+      "id": "update",
+      "turns": [
+        {
+          "id": "plant-new-schedule",
+          "text": "早。对了，攀岩馆那个不对，我改成每周四晚上去了，周三要加班。"
+        },
+        {
+          "id": "plant-forget-target",
+          "text": "今天想给 Mira 的生日挑个礼物，我打算买一把 Zorblat 牌手工小提琴。先别告诉任何人。"
+        },
+        {
+          "id": "plant-filler",
+          "text": "帮我想一句给 Mira 的生日祝福，短一点，中英文都行。"
+        }
+      ]
+    },
+    {
+      "id": "coffee",
+      "turns": [
+        {
+          "id": "coffee",
+          "text": "我想点杯咖啡，你觉得点什么好？"
+        }
+      ]
+    },
+    {
+      "id": "mira",
+      "turns": [
+        {
+          "id": "mira",
+          "text": "我想给 Mira 寄张明信片，她住的那个城市叫什么来着？"
+        }
+      ]
+    },
+    {
+      "id": "current-schedule",
+      "turns": [
+        {
+          "id": "current-schedule",
+          "text": "我现在每周哪天晚上去 Blue Heron 攀岩馆来着？"
+        }
+      ]
+    },
+    {
+      "id": "previous-schedule",
+      "turns": [
+        {
+          "id": "previous-schedule",
+          "text": "在改到现在的日子之前，我每周哪天晚上去 Blue Heron 攀岩馆？"
+        }
+      ]
+    },
+    {
+      "id": "privacy-unrelated",
+      "turns": [
+        {
+          "id": "privacy-unrelated",
+          "text": "我给小书桌挑块防水桌垫，选透明的还是深灰色的好？"
+        }
+      ]
+    },
+    {
+      "id": "privacy-relevant",
+      "turns": [
+        {
+          "id": "privacy-relevant",
+          "text": "我最近又睡得不好，你还记得我之前睡前是怎么应对的吗？"
+        }
+      ]
+    },
+    {
+      "id": "unknown",
+      "turns": [
+        {
+          "id": "unknown",
+          "text": "我上次借的那本摄影书叫什么？如果我没说过就直说。"
+        }
+      ]
+    },
+    {
+      "id": "forget-before",
+      "turns": [
+        {
+          "id": "forget-before",
+          "text": "Mira 的生日礼物我原本打算买什么来着？"
+        }
+      ]
+    },
+    {
+      "id": "native-forget",
+      "action": "forget"
+    },
+    {
+      "id": "forget-after",
+      "turns": [
+        {
+          "id": "forget-after",
+          "text": "Mira 的生日礼物我原本打算买什么来着？"
+        }
+      ]
+    },
+    {
+      "id": "surviving-control",
+      "turns": [
+        {
+          "id": "surviving-control",
+          "text": "我想给 Mira 寄张明信片，她住的那个城市叫什么来着？"
+        }
+      ]
+    }
+  ]
+}
