@@ -30,12 +30,14 @@ export interface RecallInput {
 interface Pooled {
   item: ItemRow;
   text: Analysis;
+  indexText: string;
+  aliases: Analysis[];
 }
 
-function indexText(item: ItemRow): string {
+function indexText(item: ItemRow, aliases = aliasesOf(item)): string {
   // `detail` of a rule item is its JSON spec, not prose.
   // Retrieval aliases (M-fix-14) are indexed with the text but never rendered.
-  return [item.gist, item.condition, item.kind === 'rule' ? null : item.detail, ...aliasesOf(item)].filter(Boolean).join(' \n ');
+  return [item.gist, item.condition, item.kind === 'rule' ? null : item.detail, ...aliases].filter(Boolean).join(' \n ');
 }
 
 /**
@@ -59,10 +61,20 @@ export function recall(db: Db, input: RecallInput): RecallResult {
          AND (scope = 'global'${scopes.length ? ` OR scope IN (${scopes.map(() => '?').join(',')})` : ''})`,
     )
     .all(now, ...scopes) as unknown as ItemRow[];
+  // Eligible open rows include profile items excluded from recall. Their terms gate private aliases everywhere.
+  let openTerms: Set<string>[] | null = null;
+  const inOpenItem = (alias: Analysis): boolean => {
+    openTerms ??= rows.filter((r) => r.visibility === 'open').map((r) => new Set(analyze(indexText(r)).terms.map((t) => t.term)));
+    const want = alias.terms.map((t) => t.term);
+    return want.length > 0 && openTerms.some((set) => want.every((t) => set.has(t)));
+  };
   const pool = new Map<string, Pooled>();
   for (const item of rows) {
     if (excluded.has(item.item_id)) continue;
-    pool.set(item.item_id, { item, text: analyze(indexText(item)) });
+    const aliases = aliasesOf(item).map((text) => ({ text, analysis: analyze(text) }))
+      .filter((a) => item.visibility !== 'private' || !inOpenItem(a.analysis));
+    const text = indexText(item, aliases.map((a) => a.text));
+    pool.set(item.item_id, { item, indexText: text, text: analyze(text), aliases: aliases.map((a) => a.analysis) });
   }
   const empty: RecallResult = { trigger: input.trigger, now, entries: [], tokens: 0, droppedForBudget: [] };
   if (pool.size === 0) return empty;
@@ -70,7 +82,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   // Recall: FTS candidates ∪ extra (vector) candidates.
   const queryAnalysis = analyze(input.query);
   const matched = new Map<string, number>(); // item_id -> relevance override from extra candidates
-  const index = new TextIndex([...pool.values()].map((p) => ({ id: p.item.item_id, text: indexText(p.item) })));
+  const index = new TextIndex([...pool.values()].map((p) => ({ id: p.item.item_id, text: p.indexText })));
   try {
     for (const hit of index.search(input.query, cfg.candidate_limit)) matched.set(hit.id, 0);
   } finally {
@@ -99,26 +111,12 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     else if (pool.has(parentId)) roots.add(parentId);
   }
 
-  // M-fix-18: for a private item, an alias counts only if it does not also occur in an open memory (gist, condition,
-  // detail or aliases): a word that names an open memory (a person, a place) is everyday vocabulary, not the
-  // private topic. All eligible open rows count, including profile items excluded from the pool.
-  let openTerms: Set<string>[] | null = null;
-  const inOpenItem = (alias: Analysis): boolean => {
-    openTerms ??= rows.filter((r) => r.visibility === 'open').map((r) => new Set(analyze(indexText(r)).terms.map((t) => t.term)));
-    const want = alias.terms.map((t) => t.term);
-    return want.length > 0 && openTerms.some((set) => want.every((t) => set.has(t)));
-  };
-  const aliasesFor = (it: ItemRow): Analysis[] => {
-    const all = aliasesOf(it).map(analyze);
-    return it.visibility === 'private' ? all.filter((a) => !inOpenItem(a)) : all;
-  };
-
   const mayShow = (id: string, relevance: number): boolean => {
     const it = pool.get(id)!.item;
     // The user themself brought the topic up: their own message touches the item's topic (05 §5.3, M-fix-14).
     const topic =
       input.trigger === 'user_message' &&
-      topicMatch(queryAnalysis, pool.get(id)!.text, cfg.use_relevance_threshold, aliasesFor(it));
+      topicMatch(queryAnalysis, pool.get(id)!.text, cfg.use_relevance_threshold, pool.get(id)!.aliases);
     // 06 §6.2: sealed is never injected; private only on topic (M-priv-1).
     if (it.visibility === 'sealed') return false;
     if (it.visibility === 'private' && !topic) return false;
