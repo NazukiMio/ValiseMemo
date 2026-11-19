@@ -25,5 +25,12 @@
       {"partition": "user", "kind": "fact", "gist": "用户最近睡得不好", "detail": null, "condition": null, "importance": 2, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": "health", "aliases": ["失眠", "睡眠"]},
       {"partition": "user", "kind": "plan", "gist": "用户打算今晚试试泡脚", "detail": null, "condition": null, "importance": 2, "evidence": ["r3", "r2"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": "health", "aliases": ["泡脚", "睡眠"]}
     ], "not_a_directive": []}
+  },
+  {
+    "records": "[r1] user/user: 下个月给 Ana 办惊喜派对，先别告诉任何人。对了，我换了新手机。",
+    "reply": {"candidates": [
+      {"partition": "user", "kind": "plan", "gist": "用户下个月给 Ana 办惊喜派对", "detail": null, "condition": null, "importance": 2, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": null, "confidential": true, "aliases": ["派对", "Ana", "惊喜"]},
+      {"partition": "user", "kind": "fact", "gist": "用户换了新手机", "detail": null, "condition": null, "importance": 1, "evidence": ["r1"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "category": null, "confidential": false, "aliases": ["手机"]}
+    ], "not_a_directive": []}
   }
 ]

@@ -28,6 +28,11 @@ export interface Candidate {
   category: PrivacyCategory | null;
   /** Retrieval aliases (M-fix-14): optional; anything malformed is dropped, never failing the candidate. */
   aliases: string[];
+  /**
+   * The user explicitly asked to keep this between them and the assistant (M-fix-17). Only a real `true`
+   * counts; anything else is false and never fails the candidate.
+   */
+  confidential: boolean;
   /** For an action claim: the tool record the model says carried it out (alias, later a record id). */
   claim_tool: string | null;
 }
@@ -114,6 +119,7 @@ function parseCandidate(c0: unknown, w: string, knownRecords: ReadonlySet<string
     category: c.category != null ? oneOf(c.category, PRIVACY_CATEGORIES, `${w}.category`) : bool(c.sensitive, `${w}.sensitive`) ? 'others' : null,
     claim_tool: claimTool,
     aliases: looseAliases(c.aliases),
+    confidential: c.confidential === true,
   };
 }
 

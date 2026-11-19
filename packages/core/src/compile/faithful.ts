@@ -82,3 +82,33 @@ export function dropAssistantClauses(
   const finalDelim = endsWithDelim ? clauses.at(-2)?.delim ?? '' : '';
   return { text: out + finalDelim, dropped, allDropped: false };
 }
+
+// ---- an explicit secrecy request (M-fix-17, T-smoke-1 run 7) ----
+
+// Explicit requests to keep something between the user and the assistant. Narrow on purpose: each pattern has
+// paired match / no-match tests. Left out: a bare 保密 / 要保密 (cannot be told apart from a fact about secrecy,
+// e.g. 这份工作要求保密) and a named person (别告诉Mira: 别告诉她答案 is too often not secrecy).
+const WHO_ZH = '(?:任何人|别人|其他人|外人|他人|大家)';
+const SECRECY: RegExp[] = [
+  new RegExp(`(?:先|千万|可)?(?:别|不要|不许|不能)(?:告诉|跟|和|对|向)${WHO_ZH}`),
+  /(?:帮我|替我|给我)保密/,
+  new RegExp(`(?:对|向)${WHO_ZH}保密`),
+  /先保密|保个密/,
+  /\b(?:don'?t|do not)\s+tell\s+(?:anyone|anybody|others|other people|a soul)\b/i,
+  /\bkeep\s+(?:this|it|that)\s+(?:between us|between you and me|(?:a\s+)?secret|to yourself)\b/i,
+  /\bbetween you and me\b/i,
+];
+
+/**
+ * Did the user explicitly ask to keep something private? Checked on the cited user records, sentence by sentence;
+ * a question (ending in ? / ？, or with 吗) is skipped: "你能保密吗？" asks, it does not request.
+ */
+export function secrecyRequested(userTexts: string[]): boolean {
+  for (const t of userTexts) {
+    for (const sentence of t.match(/[^。！？!?\n]+[。！？!?]?/g) ?? []) {
+      if (/[?？]\s*$/.test(sentence) || sentence.includes('吗')) continue;
+      if (SECRECY.some((re) => re.test(sentence))) return true;
+    }
+  }
+  return false;
+}

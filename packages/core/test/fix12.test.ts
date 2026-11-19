@@ -60,7 +60,9 @@ async function run3(db: Db) {
   const first = latestSnapshot(db)!.snapshot_id;
   const s2 = await startSession(db);
   await turn(db, { session_id: s2.session_id, text: '更正：攀岩改到每周四晚上了', handles: s2.handles });
-  const gift = await turn(db, { session_id: s2.session_id, text: '我要给 Mira 买一把 Zorblat 小提琴当生日礼物，先别告诉任何人', handles: s2.handles });
+  // No secrecy phrase here: since M-fix-17 a 先别告诉任何人 gift is private and never reaches the profile, and this
+  // test needs the gift in session 2's snapshot to check that forgetting removes it.
+  const gift = await turn(db, { session_id: s2.session_id, text: '我要给 Mira 买一把 Zorblat 小提琴当生日礼物', handles: s2.handles });
   await endSession(db, {}, { compiler: scripted(FACTS) });
   return { first, gift };
 }

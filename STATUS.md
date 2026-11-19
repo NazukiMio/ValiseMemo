@@ -60,7 +60,7 @@ Next: **M1 capture and injection** (`docs/08_roadmap.md` §8.1).
 | M-perf-1 | Compile speed: reasoning level, earlier background compile | dev | Opus, medium | M-fix-15 | accepted 2026-11-18 (589 tests; idle compile not testable via -p, needs pauses) | handoff/reports/M-perf-1.md |
 | M-perf-2 | Merge lookup: subject marker 用户 as stop term | dev | Sonnet, high | M-perf-1 | accepted 2026-11-18 (600 tests; merge calls 12 -> 2 on scripted sequence) | handoff/reports/M-perf-2.md |
 | M-fix-16 | Assistant advice must not become a detail of the user's memory (prompt + clause guard) | dev | Opus, medium | M-perf-2 | accepted 2026-11-18 (617 tests) | handoff/reports/M-fix-16.md |
-| M-fix-17 | User's explicit secrecy request -> visibility private (run 7: secret gift recalled on an unrelated Mira question) | dev | Opus, medium | M-fix-16 | task written 2026-11-19 (user: yes) | handoff/reports/M-fix-17.md |
+| M-fix-17 | User's explicit secrecy request -> visibility private (run 7: secret gift recalled on an unrelated Mira question) | dev | Opus, medium | M-fix-16 | accepted 2026-11-19 (657 tests) | handoff/reports/M-fix-17.md |
 | T-smoke-1 | Smoke protocol (Part 1), real-model run (Part 2 after M-pi-1) | test | Sonnet, medium | M-pi-1 (Part 2) | Part 1 done (protocol); Part 2 run 2 done 2026-11-18: 23 calls, 0 compile failures, forget 0 bytes in DB; memory findings 1-8 in report (stale profile, candidate items, Pi session files keep forgotten text) | handoff/reports/T-smoke-1.md |
 | M-final | Final review (M1 + compile + control) | audit | Opus | all above | dispatched | — | reviews/M-final.md |
 

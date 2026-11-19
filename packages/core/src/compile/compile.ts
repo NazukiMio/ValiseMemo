@@ -19,7 +19,7 @@ import { recall } from '../retrieve/recall.ts';
 import { allEntries } from '../retrieve/types.ts';
 import { privacyLevel, resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
-import { dropAssistantClauses, neutralizeKinship } from './faithful.ts';
+import { dropAssistantClauses, neutralizeKinship, secrecyRequested } from './faithful.ts';
 import { PROFILE_DIRTY, profileEligible, profilePicks } from './profile.ts';
 import { callUsage, isReasoningLevel, knownReason, type ModelClient, type ModelRequest } from './model.ts';
 import { detectDirective } from '../capture/directives.ts';
@@ -128,6 +128,8 @@ export interface CompileResult {
   neutralized: number;
   /** Clauses of user_stated items dropped because they were copied from the assistant's words (M-fix-16). */
   assistantClausesDropped: number;
+  /** Candidates made private by an explicit secrecy request (flag or phrase backstop), M-fix-17. */
+  confidential: number;
   /** Per candidate with a dropped clause: the matching assistant record ids and all cited record ids (ids only). */
   assistantClauseSources: { assistant: string[]; cited: string[] }[];
   skipped: number;
@@ -300,7 +302,7 @@ function skipOldestTurn(db: Db, from: number): void {
 function emptyResult(watermark: number): CompileResult {
   return {
     noop: false, capped: false, records: 0, passed: 0, candidates: 0, created: 0, merged: 0, supplemented: 0, superseded: 0,
-    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, vetoed: 0, dropped: 0, alreadyApplied: 0, contextLinks: 0, neutralized: 0, assistantClausesDropped: 0, assistantClauseSources: [], skipped: 0, rewritten: 0,
+    exceptions: 0, contested: 0, pendingConsent: 0, fallbacks: 0, vetoed: 0, dropped: 0, alreadyApplied: 0, contextLinks: 0, neutralized: 0, assistantClausesDropped: 0, assistantClauseSources: [], confidential: 0, skipped: 0, rewritten: 0,
     profileWritten: false, watermark,
   };
 }
@@ -505,6 +507,7 @@ function fallbackDirective(text: string, recordId: string): Candidate {
     assistant_action_claim: false,
     category: null,
     aliases: [],
+    confidential: false,
     claim_tool: null,
   };
 }
@@ -611,7 +614,13 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
   // 06 §6.2: the preset (or a per-category override) decides where a sensitive memory shows up. Only "ask"
   // (strict) holds it back as a candidate; nothing else waits on consent because of sensitivity.
   const level = privacyLevel(config, c.category);
-  const visibility: Visibility = level === 'ask' ? 'private' : level;
+  let visibility: Visibility = level === 'ask' ? 'private' : level;
+  // The user's explicit request to keep it between them (the extract flag, or a secrecy phrase in a cited user
+  // record) makes it at least private under every preset (06 §6.2, M-fix-17). It only ever raises.
+  if (visibility === 'open' && (c.confidential || secrecyRequested(userTexts))) {
+    visibility = 'private';
+    res.confidential++;
+  }
   if (level === 'ask') status = 'candidate';
   else if (c.assistant_action_claim) status = 'tentative'; // confirmed below only with a successful tool record
   else if (c.negative) status = 'tentative'; // needs two independent pieces of evidence
