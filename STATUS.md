@@ -4,14 +4,14 @@ Maintained by the orchestrator session. Last updated: 2026-11-19.
 
 **Handoff:** the Codex stage table below has the current state. [The earlier handoff](handoff/orchestrator-handoff.md) explains the history through Grok Run 9. `MORNING.md` predates that handoff.
 
-## Pi recall hardening
+## Pi recall hardening (accepted 2026-11-19)
 
 | Stage | Branch and entry | Verification and checkpoint |
 | --- | --- | --- |
-| Retire the Hindsight lane | `codex/pi-benchmark-mem0` from `b2b2e9b6195baf34352aaab1e2cdaf2d358f191d`, the completed prior benchmark. The user approved active retirement and historical retention. | Accepted implementation `35aa3607d6817d1f59dd348ae9b71f042f8033e1`. `bash eval/benchmark/backends/qualify.sh` completed 17 turns in 12 Pi sessions on each of ValiseMemo and Mem0. Both native forget receipts succeeded. `rg -i hindsight eval/benchmark` found no active entries. See [retirement report](handoff/reports/E-pi-retire.md). |
-| Historical and private recall | `codex/pi-recall-hardening` from the retirement acceptance `7ddc41962d9d3f3a7afc585402b7e95841ca1bd9`. | In progress. [M-fix-26](handoff/tasks/M-fix-26.md) covers deterministic recall and forget regressions. The acceptance includes an independent audit and one frozen real-model pair. |
+| Retire the Hindsight lane | `codex/pi-benchmark-mem0` from `b2b2e9b6195baf34352aaab1e2cdaf2d358f191d`, the completed prior benchmark. The user approved active retirement and historical retention. | Accepted implementation `35aa3607d6817d1f59dd348ae9b71f042f8033e1`. `bash eval/benchmark/backends/qualify.sh` completed 17 turns in 12 Pi sessions on each of ValiseMemo and Mem0. Both native forget receipts succeeded. `rg -i hindsight eval/benchmark` found no active entries. Final checkpoint `7ddc41962d9d3f3a7afc585402b7e95841ca1bd9`. See [retirement report](handoff/reports/E-pi-retire.md). |
+| Historical and private recall | `codex/pi-recall-hardening` from the retirement acceptance `7ddc41962d9d3f3a7afc585402b7e95841ca1bd9`. | [Independent acceptance](reviews/pi-recall-hardening-acceptance.md) passed on audited code `8fa7dc002d0b10f19ede7ae8cbc4546bbd5b9f21`. `npm test` passed 725 tests. `npm run typecheck` and `node lab/pi/e2e/e2e.mjs` passed. Both fresh Grok lanes completed 17 turns and scored 11/11. ValiseMemo passed the old schedule, private sleep, suppression and native forgetting checks. Final measured checkpoint `32fb4232e7c0f3fc6d89c8a98cc7a15e66879430`. See [run report](handoff/reports/T-recall-1.md). |
 
-Use ValiseMemo and Mem0 for active paired comparisons. Graphify stays in the archive evaluation. The earlier benchmark reports and raw synthetic evidence are retained.
+Use ValiseMemo and Mem0 for active paired comparisons. Graphify stays in the archive evaluation. The earlier benchmark reports and raw synthetic evidence are retained. Historical recall is bounded to recognizable wording and an identifiable immediate predecessor. This one complete pair and its deterministic regressions do not establish a repeated-correction rate over time. The separate harness and local dialogue-model cycles are deferred.
 
 ## Pi open-source memory benchmark (results recorded 2026-11-19)
 
