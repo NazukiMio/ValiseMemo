@@ -2,17 +2,19 @@
 
 Maintained by the orchestrator session. Last updated: 2026-11-19.
 
-**Handoff:** `handoff/orchestrator-handoff.md` (2026-11-19) has the full state, open items, how to run things and next moves; `MORNING.md` is stale.
+**Handoff:** the Codex stage table below has the current state. [The earlier handoff](handoff/orchestrator-handoff.md) explains the history through Grok Run 9. `MORNING.md` predates that handoff.
 
-## Active Codex Goal (user-approved 2026-11-19)
+## Codex Goal (accepted 2026-11-19)
 
 Complete synthetic Pi reply recording and one recorded Grok smoke, then audit the current Pi MVP and resolve evidenced blockers within its existing design. See [GPT.md](GPT.md) for role and model routing. This authorization supersedes the earlier milestone instructions to wait for permission to schedule Test or Audit. Keep Chinese milestone reports and request a decision if work needs a product scope, design, or data-scope change.
 
 | Stage | Branch | Entry condition and start SHA | Acceptance and checkpoint |
 | --- | --- | --- | --- |
 | Pi compile recording and diagnostic smoke | `codex/pi-compile-recording` | User-approved plan and isolated worktree from `394332ac085ec7e84d2088010912aa18cd939186` | Accepted 2026-11-19. Verified implementation SHA `f1b4181f1ee97e6e54aa11802c67d3f1fcb3f138`. npm test: 673 passed. npm run typecheck and Pi stub E2E passed. [Recorded Grok smoke](handoff/reports/T-smoke-2.md): 15 chat + 7 compile calls, 100.371 s compile time, zero failures, and seven exact offline replay hits. The earlier sleep-wake loss did not reproduce. The model omitted the frequency and perceived benefit at extraction. The report records an unintended Pi global settings write and the separate coffee boundary omission. Final stage checkpoint: `369db655cd948c90924ff2b604d2e619dbe12799`. |
-| Pi MVP audit and closure | `codex/pi-mvp-audit` | Stage 1 accepted. Started from `369db655cd948c90924ff2b604d2e619dbe12799` | In progress. The independent [M-final-5 audit](reviews/M-final-5.md) failed the entry baseline (5 high, 1 medium). M-fix-19 and M-fix-20 are accepted. M-fix-21 through M-fix-24 cover the remaining findings before independent re-verification. |
+| Pi MVP audit and closure | `codex/pi-mvp-audit` | Stage 1 accepted. Started from `369db655cd948c90924ff2b604d2e619dbe12799` | Accepted 2026-11-19. Verified implementation SHA `0859c330e1697e14d889c275284a59130348bbee`. The [entry audit](reviews/M-final-5.md) found five high and one medium. M-fix-19 through M-fix-24 closed those reproductions. M-fix-25 closed the two additional history-forget reproductions. [Independent re-verification](reviews/M-final-5-recheck.md) passed in scope. npm test: 698 passed. npm run typecheck and Pi stub E2E passed. The stage branch tip also contains the acceptance notes. |
 | Local-model evaluation | `codex/local-model-eval` | Accepted audit checkpoint and a user-provided local runtime | Deferred beyond the current Goal. Compare the synthetic smoke against Grok. |
+
+The audit lists the older flattened-rotation ambiguity and historical-sweep timing as limits. The Grok evidence is from stage 1. Stage 2 verification used local stubs and recorded replies. The Pi settings side effect is still documented in T-smoke-2.
 
 Create each stage on a new local branch and retain the accepted checkpoints. Use one local commit per accepted task and stage explicit paths. Never push. The original checkout and its existing edits are outside this Goal.
 
