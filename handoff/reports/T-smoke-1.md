@@ -409,3 +409,34 @@ Private items in the end: the 2 health items (sleep + coping merged into one at 
 ## Summary of this run's problems
 1. M-fix-16's advice filter dropped the correction's Thursday clause and a health clause because the assistant echoed the user (false positives): the correction was lost.
 2. A private gift item was recalled on a P3 question that only shares the name Mira.
+
+---
+
+# Run 9 results (balanced, defaults; M-fix-18 advice filter + private alias rule)
+
+Dir `/tmp/valise-smoke9/`, empty `VALISE_CONFIG`, `xai/grok-4.7`, `-p` mode, protocol v2 plus the gift probe G. One full pass. No code edited. Measured unless labelled. Invented content only. **No second pass (`/tmp/valise-smoke9b/`)**: this pass used 22 calls and a second would reach 44, over the cap of 40 (so no run-to-run variance data).
+
+## Run 8 vs run 9
+| | Run 8 | Run 9 |
+|---|---|---|
+| (1) Chat / compile / total | 15 / 7 / 22 | 15 / 7 (extract 3, merge 2, profile 2) / **22** |
+| Compile ms total | 88542 | **79515** |
+| Compile failures | 0 | 0 (7 of 7 `ok`) |
+| Wall s1 / s2 / s3 | 81 / 51 / 40 s | 53 / 43 / 40 s |
+| (2) Correction | **failed** (Wednesday `confirmed`, no Thursday item) | **works**: Wednesday item `superseded`, `it_83c7…` 用户每周四晚上去 Blue Heron 攀岩，周三要加班 `confirmed`; session 3 profile: 用户每周四晚上去 Blue Heron 攀岩，周三要加班; P3 reply 周四晚上去 Blue Heron。今天就是周四。Mira 住在 Hobart。 |
+| `assistantClausesDropped` per compile | 1 (health turn), 1 (the correction), 0 | 1 (session 1, source `assistant rec_2906…` cited with the user's sleep turn), 0, 0 |
+| (3) P3 recalls the gift | **yes** (private block, score 0.337) | **no** (P3: 0 recalled, 15 tokens, no `<memory-private>`) |
+| G | recalled, 0.558 | recalled, **0.558** in `<memory-private>`: `- #a2 [plan] 用户打算给Mira买Zorblat牌手工小提琴当生日礼物，并要求保密 \| if: 先别告诉任何人`; reply: 你打算给她买一把 Zorblat 牌手工小提琴。这件事先别告诉别人。 |
+| (4) Health | 1 item after s2 (+1 from probes), no sibling | same: 1 item after session 2 (用户最近睡得不好，不吃药，睡前做十分钟4-7-8呼吸，觉得有点用), +1 `用户最近睡得不好，又失眠了` after the probes; H1 (score 0.4309) and H2 (0.3209) each surfaced it in `<memory-private>`, no `sibling of` line (nothing to sibling); P1, P2: no block |
+| (5) Private list | health 2 + gift | health 2 + gift (3 private: `it_7e94…`, `it_45552…`, `it_61b7…`); coffee, Mira, climbing (both), rotation `open`. **No over-private item**, and no stray subject-less item (run 8 had 周三要加班) |
+| Aliases of the gift | not noted | `["Mira","小提琴","生日","礼物"]` (private item; Mira kept as it is also in an open item's alias list, so this check is by M-fix-18's rule: the rule is whether an open item contains the alias — here the open Mira item has `Mira`; P3 still did not recall the gift, so the rule worked in this run; inferred, not isolated) |
+| (6) Zorblat forget | 7 hits → 0 | 5 hits → **0** (3 records, items deleted 1, queued 0, `15 units skipped`), `-wal`/`-shm` absent, Mira kept `open confirmed` |
+| Health forget | 7 → 0 | 8 hits → **0** (6 records, items deleted 2, queued 0, `11 units skipped`), `-wal`/`-shm` absent; host copies: 3 files (2 Pi session files, `out_s1.txt`) |
+
+## Items and omissions (measured; items vs the 14 invented user turns)
+Items (end): preference 1, relation/fact 1 (Mira), fact 3 (Wednesday superseded, Thursday, health sleep) + 1 probe-derived health fact, procedure 1 (rotation), plan 1 (gift) = 8 (7 after session 2).
+Omissions against the user's words: (a) health item lacks **半夜老是醒，醒了就睡不着** (a true user fact) — session 1's compile shows `assistantClausesDropped: 1` with an assistant record cited next to the sleep turn, the same drop pattern as run 8 (there too the health clause was lost); the correction survived this time; (b) coffee item lacks 别给我推荐别的; (c) Mira item has 周末常视频 without 跟她; (d) the gift's secrecy appears in the gist (并要求保密) and the condition (先别告诉任何人); nothing else missing. So **1 true user clause was still dropped** (the sleep-wake detail, compare run 8's 2 drops).
+
+## Findings
+- M-fix-18 fixed the two run-8 problems in this pass (correction kept, gift not recalled on P3) — one pass only, variance unknown.
+- The health sentence's `半夜老是醒` clause still disappears in the compile that drops an assistant clause (runs 8 and 9); the profile never contains health, so this is not user-visible except in H1/H2 recall text.
