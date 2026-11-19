@@ -6,6 +6,7 @@ import { evaluateRule } from './rules.ts';
 import { score } from './score.ts';
 import { TextIndex } from './text-index.ts';
 import { analyze, relevanceOf, topicMatch, type Analysis } from './tokenize.ts';
+import { historyAnchor, historyTopic } from './history.ts';
 import { renderEntryLines } from './render.ts';
 import { estimateTokens } from './tokens.ts';
 import type { RecallEntry, RecallResult, RecallTrigger } from './types.ts';
@@ -32,6 +33,14 @@ interface Pooled {
   text: Analysis;
   indexText: string;
   aliases: Analysis[];
+  sleepText: Analysis | null;
+}
+
+const SLEEP_SHORT = '睡不好';
+const SLEEP_LONG = '睡得不好';
+
+function normalizeSleep(text: string): Analysis {
+  return analyze(text.replaceAll(SLEEP_SHORT, SLEEP_LONG));
 }
 
 function indexText(item: ItemRow, aliases = aliasesOf(item)): string {
@@ -50,17 +59,37 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const tick = input.tick ?? currentTick(db);
   const excluded = new Set(input.exclude ?? []);
   const scopes = [...new Set(input.scopes ?? [])];
+  const scopeFilter = `(scope = 'global'${scopes.length ? ` OR scope IN (${scopes.map(() => '?').join(',')})` : ''})`;
+  const rewriteFilter = 'item_id NOT IN (SELECT item_id FROM rewrite_queue)';
 
   // Filter: status, world-time validity, scope. candidate / superseded / archived never come in on their own.
   const rows = db
     .prepare(
       `SELECT * FROM items
        WHERE status IN ('tentative', 'confirmed', 'contested')
-         AND item_id NOT IN (SELECT item_id FROM rewrite_queue)
+         AND ${rewriteFilter}
          AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
-         AND (scope = 'global'${scopes.length ? ` OR scope IN (${scopes.map(() => '?').join(',')})` : ''})`,
+         AND ${scopeFilter}`,
     )
     .all(now, ...scopes) as unknown as ItemRow[];
+
+  const isUser = input.trigger === 'user_message';
+  const pastTopic = isUser ? historyTopic(input.query) : null;
+  const anchor = pastTopic ? historyAnchor(rows, pastTopic, cfg.use_relevance_threshold, now) : null;
+  // Follow one link. An ineligible or forgotten predecessor cannot select an older version.
+  const previous = anchor?.supersedes_id && !excluded.has(anchor.supersedes_id)
+    ? db.prepare(
+      `SELECT * FROM items WHERE item_id = ? AND kind = 'fact' AND status = 'superseded'
+       AND visibility = 'open' AND suppressed = 0 AND parent_id IS NULL AND valid_to_ts <= ?
+       AND ${rewriteFilter} AND ${scopeFilter}`,
+    ).get(anchor.supersedes_id, now, ...scopes) as ItemRow | undefined
+    : undefined;
+
+  const sleepVariants = isUser ? [
+    ...(input.query.includes(SLEEP_SHORT) ? [SLEEP_LONG] : []),
+    ...(input.query.includes(SLEEP_LONG) ? [SLEEP_SHORT] : []),
+  ] : [];
+  const sleepQuery = sleepVariants.length ? normalizeSleep(input.query) : null;
   // Eligible open rows include profile items excluded from recall. Their terms gate private aliases everywhere.
   let openTerms: Set<string>[] | null = null;
   const inOpenItem = (alias: Analysis): boolean => {
@@ -74,19 +103,32 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     const aliases = aliasesOf(item).map((text) => ({ text, analysis: analyze(text) }))
       .filter((a) => item.visibility !== 'private' || !inOpenItem(a.analysis));
     const text = indexText(item, aliases.map((a) => a.text));
-    pool.set(item.item_id, { item, indexText: text, text: analyze(text), aliases: aliases.map((a) => a.analysis) });
+    // Equivalence uses the item's own prose. Aliases still go through the ordinary collision check.
+    const prose = item.visibility === 'private' && sleepQuery ? indexText(item, []) : '';
+    const sleepText = sleepVariants.some((variant) => prose.includes(variant)) ? normalizeSleep(prose) : null;
+    pool.set(item.item_id, { item, indexText: text, text: analyze(text), aliases: aliases.map((a) => a.analysis), sleepText });
   }
   const empty: RecallResult = { trigger: input.trigger, now, entries: [], tokens: 0, droppedForBudget: [] };
-  if (pool.size === 0) return empty;
+  if (pool.size === 0 && !previous) return empty;
 
   // Recall: FTS candidates ∪ extra (vector) candidates.
   const queryAnalysis = analyze(input.query);
-  const matched = new Map<string, number>(); // item_id -> relevance override from extra candidates
+  const matched = new Map<string, number>(); // item_id -> relevance override from supplemental candidates
   const index = new TextIndex([...pool.values()].map((p) => ({ id: p.item.item_id, text: p.indexText })));
   try {
     for (const hit of index.search(input.query, cfg.candidate_limit)) matched.set(hit.id, 0);
   } finally {
     index.close();
+  }
+  // Candidate search on the alternate exact phrase applies only to private rows on a user turn.
+  if (sleepQuery) {
+    const equivalents = [...pool.values()].flatMap(({ item, sleepText }) => sleepText
+      ? [{ id: item.item_id, relevance: relevanceOf(sleepQuery, sleepText) }]
+      : []);
+    equivalents.sort((a, b) => b.relevance - a.relevance || a.id.localeCompare(b.id));
+    for (const hit of equivalents.slice(0, cfg.candidate_limit < 0 ? undefined : cfg.candidate_limit)) {
+      matched.set(hit.id, hit.relevance);
+    }
   }
   for (const c of input.extraCandidates ?? []) if (pool.has(c.item_id)) matched.set(c.item_id, Math.max(matched.get(c.item_id) ?? 0, c.relevance));
 
@@ -111,17 +153,18 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     else if (pool.has(parentId)) roots.add(parentId);
   }
 
-  const mayShow = (id: string, relevance: number): boolean => {
-    const it = pool.get(id)!.item;
+  const mayShow = (id: string): boolean => {
+    const { item, text, aliases, sleepText } = pool.get(id)!;
     // The user themself brought the topic up: their own message touches the item's topic (05 §5.3, M-fix-14).
-    const topic =
-      input.trigger === 'user_message' &&
-      topicMatch(queryAnalysis, pool.get(id)!.text, cfg.use_relevance_threshold, pool.get(id)!.aliases);
+    const topic = isUser && (
+      topicMatch(queryAnalysis, text, cfg.use_relevance_threshold, aliases) ||
+      (sleepQuery !== null && sleepText !== null && topicMatch(sleepQuery, sleepText, cfg.use_relevance_threshold))
+    );
     // 06 §6.2: sealed is never injected; private only on topic (M-priv-1).
-    if (it.visibility === 'sealed') return false;
-    if (it.visibility === 'private' && !topic) return false;
+    if (item.visibility === 'sealed') return false;
+    if (item.visibility === 'private' && !topic) return false;
     // Suppressed items stay out unless the user themself brings the topic up.
-    return !it.suppressed || topic;
+    return !item.suppressed || topic;
   };
 
   const toEntry = (id: string): RecallEntry => {
@@ -140,13 +183,21 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const groups: { entry: RecallEntry; groupScore: number }[] = [];
   for (const rootId of roots) {
     const entry = toEntry(rootId);
-    if (!mayShow(rootId, entry.relevance)) continue;
+    if (!mayShow(rootId)) continue;
     for (const childId of childrenOf.get(rootId) ?? []) {
       const child = toEntry(childId);
-      if (mayShow(childId, child.relevance)) entry.children.push(child);
+      if (mayShow(childId)) entry.children.push(child);
     }
     entry.children.sort(byScore);
     groups.push({ entry, groupScore: Math.max(entry.score, ...entry.children.map((c) => c.score)) });
+  }
+  // The exact requested predecessor is a standalone group in the standard scoring and budget path.
+  if (previous) {
+    const groupScore = score(previous, 1, tick, cfg);
+    groups.push({
+      entry: { item: previous, score: groupScore, relevance: 1, children: [], ruleToday: null, counterclaim: null },
+      groupScore,
+    });
   }
   groups.sort((a, b) => b.groupScore - a.groupScore || (a.entry.item.item_id < b.entry.item.item_id ? -1 : 1));
 
@@ -186,6 +237,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     let total = 0;
     for (const root of [...entries]) {
       if (total >= cfg.sibling_max_total) break;
+      if (root.item.status === 'superseded') continue;
       const rootVis = root.item.visibility;
       if (rootVis !== 'private' && !cfg.sibling_open_roots) continue;
       const found: RecallEntry[] = [];

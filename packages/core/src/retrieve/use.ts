@@ -15,7 +15,7 @@ export function countUserTopicUse(db: Db, result: RecallResult, config?: Partial
   if (result.trigger !== 'user_message') return [];
   const cfg = resolveConfig(config);
   const ids = allEntries(result)
-    .filter((e) => e.relevance > cfg.use_relevance_threshold)
+    .filter((e) => e.item.status !== 'superseded' && e.relevance > cfg.use_relevance_threshold)
     .map((e) => e.item.item_id);
   return bump(db, ids);
 }

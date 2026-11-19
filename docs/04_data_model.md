@@ -192,7 +192,7 @@ CREATE TABLE items (
 | `tentative` | 是（检索命中时） | `tentative` |
 | `confirmed` | 是 | 省略 |
 | `contested` | 是 | `contested`，并附相互矛盾的两种说法 |
-| `superseded` | 否，问到过去时才检索 | `superseded until <date>` |
+| `superseded` | 仅在用户明确追问上一版公开事实时，沿可唯一定位的当前条目的版本链检索 | `superseded until <date>` |
 | `archived` | 否，`search` 显式要求时 | — |
 
 ## 4.6 派生关系（Lineage）与证据

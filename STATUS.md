@@ -9,6 +9,7 @@ Maintained by the orchestrator session. Last updated: 2026-11-19.
 | Stage | Branch and entry | Verification and checkpoint |
 | --- | --- | --- |
 | Retire the Hindsight lane | `codex/pi-benchmark-mem0` from `b2b2e9b6195baf34352aaab1e2cdaf2d358f191d`, the completed prior benchmark. The user approved active retirement and historical retention. | Accepted implementation `35aa3607d6817d1f59dd348ae9b71f042f8033e1`. `bash eval/benchmark/backends/qualify.sh` completed 17 turns in 12 Pi sessions on each of ValiseMemo and Mem0. Both native forget receipts succeeded. `rg -i hindsight eval/benchmark` found no active entries. See [retirement report](handoff/reports/E-pi-retire.md). |
+| Historical and private recall | `codex/pi-recall-hardening` from the retirement acceptance `7ddc41962d9d3f3a7afc585402b7e95841ca1bd9`. | In progress. [M-fix-26](handoff/tasks/M-fix-26.md) covers deterministic recall and forget regressions. The acceptance includes an independent audit and one frozen real-model pair. |
 
 Use ValiseMemo and Mem0 for active paired comparisons. Graphify stays in the archive evaluation. The earlier benchmark reports and raw synthetic evidence are retained.
 
