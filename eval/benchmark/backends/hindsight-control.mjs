@@ -12,6 +12,7 @@ if (api.protocol !== "http:" || api.hostname !== "127.0.0.1" || !api.port || api
 }
 const base = new URL("/v1/default/banks/pi-benchmark/", api);
 const pollFile = join(process.env.BENCHMARK_STORE_DIR, "hindsight-polls.jsonl");
+const flushTimeoutMs = 540_000;
 
 async function request(path, method = "GET", { allowNotFound = false, poll = false } = {}) {
   const started = performance.now();
@@ -23,7 +24,7 @@ async function request(path, method = "GET", { allowNotFound = false, poll = fal
 }
 
 async function flush() {
-  const deadline = performance.now() + 90_000;
+  const deadline = performance.now() + flushTimeoutMs;
   while (performance.now() < deadline) {
     const list = await request("operations?limit=100", "GET", { allowNotFound: true, poll: true });
     const operations = list?.operations ?? [];
@@ -35,7 +36,7 @@ async function flush() {
     }
     await sleep(250);
   }
-  throw new Error("Hindsight async operations did not settle before the 90 s deadline");
+  throw new Error(`Hindsight async operations did not settle before the ${flushTimeoutMs / 1000} s deadline`);
 }
 
 async function forget(target) {

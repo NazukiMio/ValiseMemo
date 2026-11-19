@@ -43,6 +43,8 @@ Once the trusted gateway and lanes are configured, replace `--stub` with `--gate
 
 The gateway contract uses `POST /benchmark/reserve` and `POST /benchmark/settle`. The reservation request has `runId`, `fixtureId`, `laneIds`, `model`, `maxUsd`, and `categories`. The response adds `reservationId`, `enforced: true`, and `modelUrls`, keyed by lane. Settlement receives `runId` and `reservationId` and supplies `status`, `reservedUsd`, `billedUsd`, `estimatedUsd`, `ledger`, and `hardLimitHit`. The ledger reports measured gateway observations separately from backend-provided counters. The current gateway meters chat, compile and capture. Local embeddings and backend polling can be reported separately by a lane. A subscription may provide a tariff-equivalent estimate without an actual billed amount.
 
+If a paired attempt is incomplete, settle its reservation before retrying. A retry can use a fresh store for just the incomplete lane and `--max-usd` to reserve only the remaining pair allowance. Record the failed attempt and its usage separately in the pair report. With the Hindsight lane, use `--timeout-ms 600000` to give the native async operation check its full window. This changes the evaluator's wait after Pi exits. Hindsight's built-in reflect and retrieval deadlines continue to apply.
+
 ## Read the results
 
 - `summary.json` has per-probe provisional counts, timings, usage and deletion evidence. An unanswered question is unavailable. Ambiguous or semantic checks require blind review. A pre-delete recall and native deletion receipt are needed before crediting a later abstention as a successful forgetting pair.

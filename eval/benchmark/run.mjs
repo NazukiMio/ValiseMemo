@@ -30,13 +30,14 @@ function options() {
       stub: { type: 'boolean' },
       gateway: { type: 'string' },
       model: { type: 'string' },
+      'max-usd': { type: 'string' },
       'timeout-ms': { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help) {
     console.log('Usage: node eval/benchmark/run.mjs --lane <JSON> [--lane <JSON>] --output <new temp directory> --stub');
-    console.log('Controlled paid mode: replace --stub with --gateway <loopback origin> --model benchmark/grok-4.7');
+    console.log('Controlled paid mode: replace --stub with --gateway <loopback origin> --model benchmark/grok-4.7 [--max-usd <remaining cap>]');
     return null;
   }
   if (!values.lane?.length || !values.output || Boolean(values.stub) === Boolean(values.gateway)) {
@@ -47,11 +48,15 @@ function options() {
   }
   const timeoutMs = Number(values['timeout-ms'] ?? 300000);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) throw new Error('Invalid --timeout-ms');
+  const maxUsd = Number(values['max-usd'] ?? 5);
+  if (!Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 5 || (values.stub && values['max-usd'] !== undefined)) {
+    throw new Error('--max-usd requires controlled paid mode and must be above 0 and at most 5');
+  }
   const lanes = values.lane.map(loadLane);
   if (lanes.length > 26 || new Set(lanes.map(({ id }) => id)).size !== lanes.length) {
     throw new Error('Supply up to 26 distinct lane IDs');
   }
-  return { ...values, lanes, timeoutMs, model: values.stub ? STUB_MODEL : values.model };
+  return { ...values, lanes, timeoutMs, maxUsd, model: values.stub ? STUB_MODEL : values.model };
 }
 
 function helperOptions(scope, timeoutMs, extraEnv = {}) {
@@ -287,7 +292,7 @@ async function main(config) {
     } else {
       const request = {
         runId, fixtureId: fixture.id, laneIds: config.lanes.map(({ id }) => id),
-        model: config.model, maxUsd: 5, categories,
+        model: config.model, maxUsd: config.maxUsd, categories,
       };
       const receipt = await gateway('reserve', request);
       reservation = validateReservation(receipt, request, config.gateway);

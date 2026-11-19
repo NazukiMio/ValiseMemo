@@ -3,6 +3,7 @@ import { randomInt } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 export const here = dirname(fileURLToPath(import.meta.url));
@@ -225,13 +226,20 @@ export function connectGateway(value, token) {
   if (base.pathname !== '/') throw new Error('Gateway argument must be its HTTP origin');
   if (!token) throw new Error('Set BENCHMARK_GATEWAY_TOKEN to use the controlled gateway');
   return async (operation, body) => {
-    const response = await fetch(new URL(`/benchmark/${operation}`, base), {
+    const endpoint = new URL(`/benchmark/${operation}`, base);
+    const options = {
       method: 'POST',
       redirect: 'error',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30000),
-    });
+    };
+    const deadline = performance.now() + 45000;
+    let response = await fetch(endpoint, { ...options, signal: AbortSignal.timeout(30000) });
+    while (operation === 'settle' && response.status === 409 && performance.now() < deadline) {
+      await response.body?.cancel();
+      await delay(500);
+      response = await fetch(endpoint, { ...options, signal: AbortSignal.timeout(30000) });
+    }
     if (!response.ok) throw new Error(`Gateway ${operation} returned HTTP ${response.status}`);
     return response.json();
   };
