@@ -3,8 +3,8 @@ import { PENDING_REWRITE, aliasesOf } from './items.ts';
 
 // Forget-time sweep (04 §4.6 "遗忘时再扫一遍", M-final-4 H1). Compile-time context links miss short verbatim
 // copies (a two-character name, an acronym, a full-width or space-split form). At forget time we can compare
-// exact text on both sides instead: cut the forgotten records into short units and tombstone every remaining
-// item that contains one. Over-matching costs a tombstone and a rewrite call; a miss is a leak.
+// exact text on both sides instead: cut the forgotten records into short units, tombstone matching
+// current items, and remove matching copies from stored history.
 
 export type SweepUnitKind = 'cjk' | 'word' | 'digits';
 
@@ -21,7 +21,7 @@ export interface SweepResult {
   unitsSupported: number;
 }
 
-/** A unit used only if it is in more than this share of the other documents (records + items) … */
+/** A unit is ignored if it appears in more than this share of the other documents (records + items) … */
 export const DEFAULT_SWEEP_DF_MAX = 0.3;
 /** … and in at least this many of them, so a small store never filters a real name. */
 const DF_MIN_DOCS = 5;
@@ -89,6 +89,14 @@ const contains = (d: Doc, u: Unit) => (u.kind === 'cjk' ? d.squashed.includes(u.
  * the records are deleted. Units in more than dfMax of ≥ DF_MIN_DOCS other documents are dropped as generic.
  */
 export function sweepItems(db: Db, recordIds: string[], skip: Set<string>, dfMax = DEFAULT_SWEEP_DF_MAX): SweepResult {
+  const { hits, unitsSupported } = prepareForgetSweep(db, recordIds, skip, dfMax);
+  return { hits, unitsSupported };
+}
+
+/** The same filtered units also match historical text. Copies in history do not count toward DF. */
+export function prepareForgetSweep(
+  db: Db, recordIds: string[], skip: Set<string>, dfMax: number,
+): SweepResult & { matchesText?: (text: string) => boolean } {
   if (!recordIds.length) return { hits: [], unitsSupported: 0 };
   const forgotten = new Set(recordIds);
   const records = db.prepare('SELECT record_id, content FROM records').all() as { record_id: string; content: string }[];
@@ -130,5 +138,9 @@ export function sweepItems(db: Db, recordIds: string[], skip: Set<string>, dfMax
     const u = used.find((x) => contains(it.d, x));
     if (u) hits.push({ item_id: it.id, unit_len: [...u.text].length, unit_kind: u.kind });
   }
-  return { hits, unitsSupported };
+  const matchesText = used.length ? (text: string) => {
+    const d = doc(text);
+    return used.some((u) => contains(d, u));
+  } : undefined;
+  return { hits, unitsSupported, matchesText };
 }

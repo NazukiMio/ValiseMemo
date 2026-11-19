@@ -1,7 +1,7 @@
 import { type Db, tx, nowTs, getFlag, setFlag, afterCommit, truncateWal, WAL_PENDING } from './db.ts';
 import { audit, type Actor } from './audit.ts';
 import { LockedItem, PENDING_REWRITE } from './items.ts';
-import { sweepItems, DEFAULT_SWEEP_DF_MAX, type SweepHit } from './sweep.ts';
+import { prepareForgetSweep, DEFAULT_SWEEP_DF_MAX, type SweepHit } from './sweep.ts';
 
 // Two paths (04 §4.6, 05 §5.10):
 //
@@ -129,6 +129,7 @@ function bumpForgetGeneration(db: Db): void {
 }
 
 type QueueReason = 'forget' | 'forget_locked';
+type MatchesText = (text: string) => boolean;
 
 function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Actor, opts: ForgetOptions, range?: [number, number]): ForgetResult {
   const recordIds = existing(db, 'records', 'record_id', recordIdsIn);
@@ -177,16 +178,24 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
     }
   }
   // 1b. forget-time sweep: remaining items holding a verbatim unit of a forgotten record, lineage or not.
-  const { hits: sweepHits, unitsSupported } = sweepItems(db, recordIds, new Set([...toDelete, ...queue.keys()]), opts.sweepDfMax ?? DEFAULT_SWEEP_DF_MAX);
+  const { hits: sweepHits, unitsSupported, matchesText } = prepareForgetSweep(
+    db, recordIds, new Set([...toDelete, ...queue.keys()]), opts.sweepDfMax ?? DEFAULT_SWEEP_DF_MAX,
+  );
   for (const h of sweepHits) queue.set(h.item_id, isLocked(h.item_id) ? 'forget_locked' : 'forget');
 
   const deleted = [...toDelete];
   const tainted = new Set([...toDelete, ...queue.keys()]);
 
-  // 2. snapshots built from tainted items
-  const snapshots = (db.prepare('SELECT snapshot_id, item_ids FROM profile_snapshots').all() as { snapshot_id: string; item_ids: string }[])
-    .filter((s) => (JSON.parse(s.item_ids) as string[]).some((id) => tainted.has(id)))
-    .map((s) => s.snapshot_id);
+  // 2. snapshots built from tainted items or holding copies from older item versions
+  const snapshots: string[] = [];
+  const snapshotsOnDisk = db.prepare('SELECT snapshot_id, item_ids, content FROM profile_snapshots').iterate() as Iterable<{
+    snapshot_id: string; item_ids: string; content: string;
+  }>;
+  for (const snapshot of snapshotsOnDisk) {
+    if ((JSON.parse(snapshot.item_ids) as string[]).some((id) => tainted.has(id)) || matchesText?.(snapshot.content)) {
+      snapshots.push(snapshot.snapshot_id);
+    }
+  }
 
   // 3. feedback and audit text in the range (M6)
   let feedbackDropped = 0;
@@ -196,7 +205,7 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
   }
 
   // 4. raw-text copies and injection logs, then snapshots and items
-  const raw = dropRawCopies(db, recordIds, tainted, 'forget');
+  const raw = dropRawCopies(db, recordIds, tainted, 'forget', matchesText);
   const injectionsDropped = raw.injectionsDropped;
   feedbackDropped += raw.feedbackDropped;
   runIn(db, 'UPDATE injections SET snapshot_id = NULL WHERE snapshot_id IN', snapshots);
@@ -223,6 +232,7 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
     tomb.run(PENDING_REWRITE, nowTs(), id);
     scrub.run(id);
   }
+  if (matchesText) scrubRetiredAuditText(db, matchesText);
   if (snapshots.length || tainted.size) setFlag(db, 'profile_dirty', '1');
 
   // FTS5 deletes are markers until segments merge; merge so no old tokens remain on disk.
@@ -247,17 +257,47 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
   return res;
 }
 
+function scrubRetiredAuditText(db: Db, matchesText: MatchesText): void {
+  // Item edits store the old and new text as JSON. Decode the images so whitespace and escaped
+  // punctuation in the text match the same way as current item fields. Audit metadata stays intact.
+  const imageMatches = (image: string | null) => {
+    if (image === null) return false;
+    const fields = JSON.parse(image) as Record<string, unknown> | null;
+    return [fields?.gist, fields?.detail, fields?.condition, fields?.aliases].flat().some(
+      (text) => typeof text === 'string' && matchesText(text),
+    );
+  };
+  const matches: { rowid: number; before: boolean; after: boolean }[] = [];
+  const edits = db.prepare("SELECT rowid, before, after FROM audit_log WHERE action = 'update' AND (before IS NOT NULL OR after IS NOT NULL)")
+    .iterate() as Iterable<{ rowid: number; before: string | null; after: string | null }>;
+  for (const edit of edits) {
+    const before = imageMatches(edit.before);
+    const after = imageMatches(edit.after);
+    if (before || after) matches.push({ rowid: edit.rowid, before, after });
+  }
+  const scrub = db.prepare(
+    'UPDATE audit_log SET before = CASE WHEN ? THEN NULL ELSE before END, after = CASE WHEN ? THEN NULL ELSE after END WHERE rowid = ?',
+  );
+  for (const edit of matches) scrub.run(Number(edit.before), Number(edit.after), edit.rowid);
+}
+
+function renderedContent(rendered: string): string {
+  // The renderer emits these tags and prefixes. User text cannot emit a framing tag.
+  return rendered
+    .replace(/^<\/?(?:memory(?:-private)?|handoff|directives|recalled)(?: now="[^"\r\n]*")?>$/gm, '')
+    .replace(/^[ \t]*- (?:#[a-z]\d+ \[[^\]\r\n]*\] |\[counterclaim\] |this session: )/gm, '');
+}
+
 /**
- * Drops records and every raw-text copy of them: staging rows, intake rows, handoff cards, and injection
- * logs that were triggered by them, rendered a dropped staging row or handoff, or recalled a tainted item.
- * Shared by forgetting and retention. Injections that only used a dropped snapshot keep their row; the
- * caller clears the link.
+ * Drops records and their raw-text copies. Forgetting also drops rendered texts that match the literal
+ * sweep. Injections that only used a dropped snapshot keep their row; the caller clears the link.
  */
 function dropRawCopies(
   db: Db,
   recordIds: string[],
   taintedItems: Set<string>,
   mode: 'forget' | 'expire',
+  matchesText?: MatchesText,
 ): { injectionsDropped: number; feedbackDropped: number } {
   const recSet = new Set(recordIds);
   const stagingIds = new Set(
@@ -266,23 +306,26 @@ function dropRawCopies(
   const sessions = new Set(
     selectIn<{ session_id: string }>(db, 'SELECT DISTINCT session_id FROM records WHERE record_id IN', recordIds).map((r) => r.session_id),
   );
-  const injIds = (
-    db.prepare('SELECT injection_id, record_id, item_ids, staging_ids, handoff_from FROM injections').all() as {
-      injection_id: string;
-      record_id: string;
-      item_ids: string;
-      staging_ids: string;
-      handoff_from: string | null;
-    }[]
-  )
-    .filter(
-      (i) =>
-        recSet.has(i.record_id) ||
-        (i.handoff_from !== null && sessions.has(i.handoff_from)) ||
-        (JSON.parse(i.staging_ids) as string[]).some((s) => stagingIds.has(s)) ||
-        (JSON.parse(i.item_ids) as { item_id: string }[]).some((x) => taintedItems.has(x.item_id)),
-    )
-    .map((i) => i.injection_id);
+  const injIds: string[] = [];
+  const injections = db.prepare(
+    `SELECT injection_id, record_id, item_ids, staging_ids, handoff_from${matchesText ? ', rendered' : ''} FROM injections`,
+  ).iterate() as Iterable<{
+    injection_id: string;
+    record_id: string;
+    item_ids: string;
+    staging_ids: string;
+    handoff_from: string | null;
+    rendered?: string;
+  }>;
+  for (const i of injections) {
+    if (
+      recSet.has(i.record_id) ||
+      (i.handoff_from !== null && sessions.has(i.handoff_from)) ||
+      (JSON.parse(i.staging_ids) as string[]).some((s) => stagingIds.has(s)) ||
+      (JSON.parse(i.item_ids) as { item_id: string }[]).some((x) => taintedItems.has(x.item_id)) ||
+      (i.rendered !== undefined && matchesText?.(renderedContent(i.rendered)))
+    ) injIds.push(i.injection_id);
+  }
 
   // 04 §4.13: user forgetting deletes feedback on a dropped injection (it may quote the forgotten content);
   // retention keeps the feedback and only unlinks it.
