@@ -2,11 +2,12 @@
 // wrapper, and one real provider (OpenAI-compatible HTTP: DeepSeek, Gemini's OpenAI endpoint, OpenRouter…).
 // Keys come from the environment only; nothing here or in fixtures holds a key.
 
-import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type CompileTask = 'extract' | 'merge' | 'profile' | 'rewrite';
+export const COMPILE_TASKS = ['extract', 'merge', 'profile', 'rewrite'] as const;
+export type CompileTask = (typeof COMPILE_TASKS)[number];
 
 export interface ModelRequest {
   task: CompileTask;
@@ -113,7 +114,11 @@ export class RecordingClient implements ModelClient {
   async complete(req: ModelRequest): Promise<unknown> {
     assertSynthetic('recording model replies'); // before the (paid) call
     const reply = await this.inner.complete(req);
-    writePrivate(join(this.dir, req.task), `${requestHash(req)}.json`, JSON.stringify({ task: req.task, reply }, null, 2) + '\n');
+    try {
+      writeRecordedReply(join(this.dir, req.task), `${requestHash(req)}.json`, JSON.stringify({ task: req.task, reply }, null, 2) + '\n');
+    } catch {
+      throw new RecordingWriteError('Could not write the compile reply recording.');
+    }
     return reply;
   }
 }
@@ -159,6 +164,10 @@ export class OpenAICompatibleClient implements ModelClient {
   }
 }
 
+export class RecordingWriteError extends Error {
+  override name = 'RecordingWriteError';
+}
+
 export class RecordingRefused extends Error {
   override name = 'RecordingRefused';
 }
@@ -182,6 +191,25 @@ function writePrivate(dir: string, file: string, content: string): void {
   const path = join(dir, file);
   writeFileSync(path, content, { mode: 0o600 });
   chmodSync(path, 0o600);
+}
+
+/** Replace the hash atomically, without following an existing file's symlink or hard link. */
+function writeRecordedReply(dir: string, file: string, content: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!lstatSync(dir).isDirectory()) throw new Error('Invalid recording task directory.');
+  const temp = join(dir, `.${randomUUID()}.tmp`);
+  const fd = openSync(temp, 'wx', 0o600);
+  try {
+    try {
+      fchmodSync(fd, 0o600);
+      writeFileSync(fd, content);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, join(dir, file));
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 
 export class ModelHttpError extends Error {

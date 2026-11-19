@@ -207,6 +207,7 @@ function callOutcome(err: unknown): string {
   const e = err as { name?: unknown; status?: unknown; reason?: unknown };
   if (e?.name === 'SchemaError') return 'schema';
   if (e?.name === 'ModelReplyError') return 'bad_json';
+  if (e?.name === 'RecordingWriteError') return 'recording_write';
   if (e?.reason !== undefined) return knownReason(e.reason);
   if (e?.name === 'ModelHttpError' && typeof e.status === 'number' && e.status > 0) return `http_${e.status}`;
   return 'other';

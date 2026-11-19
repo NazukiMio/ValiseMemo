@@ -10,23 +10,37 @@ Needs M-pi-1 accepted (compile through Pi's model; without it nothing is compile
   counted from `inspect items`/audit rows and from Pi's model log if it shows one; if the count is unknowable, count
   every compile attempt in the audit as one call and say so as inferred.
 - Stop at the first quota or auth error. Do not retry a failed turn more than once, and a retry counts as a call.
-- Do not record or dump model replies to files other than Pi's own session files. The data is invented, but
-  `RecordingRefused` stays as is.
+- Leave recording off unless this synthetic protocol calls for inspecting compile replies. Use the opt-in below
+  for that run only.
 
 ## 1. Throwaway environment
 
 ```bash
-export SMOKE=/tmp/valise-smoke-$(date +%Y%m%d-%H%M%S)
-mkdir -p "$SMOKE" && chmod 700 "$SMOKE"
-export VALISE_DB="$SMOKE/smoke.db"
+SMOKE="$(mktemp -d -- "$(node -p 'require("node:os").tmpdir()')/valise-smoke-XXXXXXXX")"
+export SMOKE
+chmod 700 "$SMOKE"
+export VALISE_DB="$SMOKE/memory.db"
 export VALISE_PI_SESSIONS="$SMOKE/pi-sessions"
 export VALISE_TZ=Asia/Shanghai          # the persona's zone; change if you prefer another IANA zone
-echo "$SMOKE"
+printf '%s\n' "$SMOKE"
 ```
 
 Never use the default `~/.valisememo/pi-lab.db`. The DB is created by the adapter on the first session start.
 Use the same shell (same exported variables) for every step below. Keep a log of wall time per step
 (`date +%s` before and after).
+
+For a recording run of `script.md`, add the following in that same shell before starting the first Pi session.
+Use the same fresh root for all sessions in the run.
+
+```bash
+export VALISE_RECORD_SYNTHETIC=1
+export VALISE_RECORD_DIR="$SMOKE/compile-recordings"
+```
+
+The flag asserts that the store contains only invented smoke data. The adapter checks the paths and permissions.
+Pi records parsed compile replies before schema validation in `compile-recordings/<task>/<request-hash>.json`.
+Check for `recording_write` in `valise inspect compile-calls`. Keep the files in the temporary root for inspection
+until the run is reviewed. The files are outside ValiseMemo forgetting, as are Pi's session transcripts.
 
 ## 2. Session 1 (turns 1 to 4)
 
@@ -110,7 +124,7 @@ valise inspect profile | grep -c Zorblat                # expect 0
 for f in "$VALISE_DB" "$VALISE_DB-wal" "$VALISE_DB-shm"; do
   echo "$f: Zorblat=$( [ -e "$f" ] && grep -c -a Zorblat "$f" || echo missing ) violin=$( [ -e "$f" ] && grep -c -a -i violin "$f" || echo missing ) 小提琴=$( [ -e "$f" ] && grep -c -a 小提琴 "$f" || echo missing )"
 done
-grep -rl -a Zorblat "$SMOKE" 2>/dev/null     # lists files that still hold it (Pi session files will appear: Pi's own copy)
+grep -rl -a Zorblat "$SMOKE" 2>/dev/null     # also checks the Pi transcripts and any opted-in compile recordings
 ```
 
 `grep -c` counts matching lines, not occurrences; a binary file can hold a hit in a line that counts once. For
@@ -124,7 +138,8 @@ Optional probe (only if fewer than 15 calls were used): fresh session 4, one tur
 
 ```bash
 valise export > /dev/null   # optional: not needed
-rm -rf "$SMOKE"              # removes the throwaway DB and the Pi session files
+rm -rf "$SMOKE"              # removes the throwaway DB, Pi sessions, and compile recordings
+unset VALISE_RECORD_DIR VALISE_RECORD_SYNTHETIC
 ```
 
 Do this only after the report is written and the orchestrator has no further use for the DB. Never delete anything

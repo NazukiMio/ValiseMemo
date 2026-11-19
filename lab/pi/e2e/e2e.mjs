@@ -3,9 +3,9 @@
 // Pi's own model registry (M-pi-1).
 // Usage: node lab/pi/e2e/e2e.mjs   (from the repo root, after `cd lab/pi && npm ci`)
 import http from 'node:http';
-import { mkdtempSync, rmSync, readdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { basename, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
@@ -14,9 +14,12 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const LAB = join(HERE, '..');
 const ROOT = join(LAB, '..', '..');
 const tmp = mkdtempSync(join(tmpdir(), 'valise-e2e-'));
+const tempRoots = [tmp];
+const core = await import(join(ROOT, 'packages/core/src/index.ts'));
 const requests = [];
 let n = 0;
 let phase = 'setup';
+let beforeCompileReply;
 
 // Compile prompts are recognised by their first line (packages/prompts/*.md).
 const TASKS = [
@@ -45,8 +48,12 @@ const server = http.createServer((req, res) => {
     const system = (payload.messages ?? []).filter((m) => m.role === 'system' || m.role === 'developer').map((m) => text(m.content)).join('\n');
     const task = TASKS.find(([, head]) => system.startsWith(head))?.[0] ?? 'chat';
     const user = text(payload.messages?.at(-1)?.content);
-    requests.push({ ...payload, task, phase, raw: body });
-    const content = task === 'chat' ? `reply ${n}: noted.` : JSON.stringify(compileReply(task, user));
+    const request = { ...payload, task, phase, raw: body };
+    requests.push(request);
+    if (task !== 'chat') beforeCompileReply?.(requestFor(request));
+    if (phase === 'record-abort' && task !== 'chat') return; // Shutdown must abort the in-flight Pi call.
+    const content = task === 'chat' ? `reply ${n}: noted.` : phase === 'record-bad-json' ? 'invalid JSON marker' :
+      JSON.stringify(phase === 'record-bad-schema' ? { unexpected: '未验证的编译回复' } : compileReply(task, user));
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const chunk = (delta, finish) =>
       `data: ${JSON.stringify({ id: `c${n}`, object: 'chat.completion.chunk', created: 0, model: 'echo', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
@@ -62,6 +69,8 @@ const url = `http://127.0.0.1:${server.address().port}/v1`;
 const env = {
   ...process.env,
   VALISE_DB: join(tmp, 'memory.db'),
+  VALISE_RECORD_DIR: undefined,
+  VALISE_RECORD_SYNTHETIC: undefined,
   VALISE_PI_SESSIONS: join(tmp, 'sessions'),
   VALISE_TZ: 'Europe/Madrid',
   VALISE_FAKE_URL: url,
@@ -72,12 +81,12 @@ const env = {
   PI_SKIP_VERSION_CHECK: '1',
   PI_TELEMETRY: '0',
 };
-const run = (args, { openStdin = false, limitMs = 60_000 } = {}) => {
+const run = (args, { openStdin = false, limitMs = 60_000, extraEnv = {} } = {}) => {
   // Async spawn so the in-process stub server can answer; stdin closed so --print does not wait for it.
   return new Promise((resolve) => {
     import('node:child_process').then(({ spawn }) => {
       // openStdin: an inherited, never-closed, non-TTY stdin (a tool shell); run.sh must not wait on it (M-fix-11).
-      const p = spawn(join(LAB, 'run.sh'), ['-e', join(HERE, 'fake-provider.ts'), '--model', 'valise-fake/echo', ...args], { env, stdio: [openStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+      const p = spawn(join(LAB, 'run.sh'), ['-e', join(HERE, 'fake-provider.ts'), '--model', 'valise-fake/echo', ...args], { env: { ...env, ...extraEnv }, stdio: [openStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
       let out = '', err = '';
       p.stdout.on('data', (d) => (out += d));
       p.stderr.on('data', (d) => (err += d));
@@ -87,18 +96,164 @@ const run = (args, { openStdin = false, limitMs = 60_000 } = {}) => {
   });
 };
 
-(await import('node:fs')).writeFileSync(env.VALISE_CONFIG, JSON.stringify({ privacy_mode: 'balanced', model_location: 'cloud' }), { mode: 0o600 });
+writeFileSync(env.VALISE_CONFIG, JSON.stringify({ privacy_mode: 'balanced', model_location: 'cloud' }), { mode: 0o600 });
 
 // Seed a profile snapshot, as compile (M2) would, to check the frozen <memory-profile> section.
 const PROFILE = '用户住在马德里，喜欢简短直接的回答。';
 {
-  const core = await import(join(ROOT, 'packages/core/src/index.ts'));
   const seed = core.openStore(env.VALISE_DB);
   core.saveSnapshot(seed, PROFILE, [], 20);
   seed.close();
 }
 
 const sys = (q) => q.messages.filter((m) => m.role === 'system' || m.role === 'developer').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
+const smokeRoot = (parent = tmpdir()) => {
+  const root = mkdtempSync(join(parent, 'valise-smoke-'));
+  tempRoots.push(root);
+  return root;
+};
+const recordingEnv = (root) => ({
+  VALISE_DB: join(root, 'memory.db'),
+  VALISE_RECORD_DIR: join(root, 'compile-recordings'),
+  VALISE_RECORD_SYNTHETIC: '1',
+  VALISE_PI_SESSIONS: join(root, 'sessions'),
+});
+const fileMode = (path) => statSync(path).mode & 0o777;
+const requestFor = (q) => ({
+  task: q.task,
+  tier: q.task === 'profile' ? 'main' : 'cheap',
+  system: sys(q),
+  user: text(q.messages.at(-1)?.content),
+});
+const recordedPath = (dir, req) => join(dir, req.task, `${core.requestHash(req)}.json`);
+
+async function checkRecording() {
+  const message = '记住我喜欢爬山';
+  const eligible = recordingEnv(smokeRoot());
+  const publicRoot = smokeRoot();
+  chmodSync(publicRoot, 0o755);
+  const symlinkRoot = `${dirname(eligible.VALISE_DB)}-link`;
+  symlinkSync(dirname(eligible.VALISE_DB), symlinkRoot, 'dir');
+  tempRoots.push(symlinkRoot);
+  const dbLink = recordingEnv(smokeRoot());
+  symlinkSync(join(tmp, 'must-not-create.db'), dbLink.VALISE_DB);
+  const outputLink = recordingEnv(smokeRoot());
+  symlinkSync(tmp, outputLink.VALISE_RECORD_DIR, 'dir');
+  const taskLink = recordingEnv(smokeRoot());
+  mkdirSync(taskLink.VALISE_RECORD_DIR, { mode: 0o700 });
+  symlinkSync(tmp, join(taskLink.VALISE_RECORD_DIR, 'extract'), 'dir');
+  const rejected = [
+    ['missing flag', { ...eligible, VALISE_RECORD_SYNTHETIC: undefined }],
+    ['wrong flag', { ...eligible, VALISE_RECORD_SYNTHETIC: 'true' }],
+    ['missing explicit DB', { ...eligible, VALISE_DB: undefined }],
+    ['normal store', recordingEnv(tmp)],
+    ['wrong DB name', { ...eligible, VALISE_DB: join(dirname(eligible.VALISE_DB), 'other.db') }],
+    ['nested root', recordingEnv(smokeRoot(tmp))],
+    ['public root', recordingEnv(publicRoot)],
+    ['symlinked root', recordingEnv(symlinkRoot)],
+    ['symlinked DB', dbLink],
+    ['symlinked output', outputLink],
+    ['symlinked task directory', taskLink],
+  ];
+  for (const [name, extraEnv] of rejected) {
+    phase = `refuse: ${name}`;
+    const before = requests.length;
+    const result = await run(['--print', message], { extraEnv });
+    // Pi may exit successfully with a plain chat even when its extension fails to load.
+    assert.match(result.err + result.out, /Pi compile recording requires/, name);
+    assert.ok(requests.slice(before).every((q) => q.task === 'chat' && !sys(q).includes('<memory-guide>')), name);
+    // The normal store is the already-populated baseline DB, so ensure it was not reopened for a turn.
+    if (extraEnv.VALISE_DB && extraEnv.VALISE_DB !== env.VALISE_DB) assert.ok(!existsSync(extraEnv.VALISE_DB), name);
+  }
+  assert.equal(fileMode(publicRoot), 0o755, 'the launcher must not fix an ineligible root');
+  assert.ok(!existsSync(eligible.VALISE_RECORD_DIR));
+  assert.ok(!existsSync(join(tmp, 'must-not-create.db')));
+  console.log(`Pi recording refused ${rejected.length} invalid configurations before storage or compile`);
+
+  async function recordingRun(name, extraEnv, ...messages) {
+    phase = name;
+    const before = requests.length;
+    const result = await run(['--print', ...messages], { extraEnv });
+    assert.equal(result.code, 0, result.err);
+    assert.doesNotMatch(result.err + result.out, /Pi compile recording requires/);
+    return requests.slice(before).filter((q) => q.task !== 'chat');
+  }
+
+  const original = join(tmp, 'unmodified-target');
+  writeFileSync(original, 'untouched');
+  beforeCompileReply = (req) => {
+    const path = recordedPath(eligible.VALISE_RECORD_DIR, req);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    symlinkSync(original, path);
+    beforeCompileReply = undefined;
+  };
+  const recorded = [
+    ...await recordingRun('record-one', eligible, message),
+    ...await recordingRun('record-two', eligible, '记住我养了一只猫叫年糕', '换个话题，周末去哪'),
+  ];
+  assert.equal(readFileSync(original, 'utf8'), 'untouched', 'reply replacement must not follow symlinks');
+  const dir = eligible.VALISE_RECORD_DIR;
+  assert.ok(recorded.some((q) => q.phase === 'record-one' && q.task === 'extract'), 'shutdown compile is recorded before Pi exits');
+  const expected = new Set();
+  const replay = new core.ReplayClient(dir);
+  for (const q of recorded) {
+    const req = requestFor(q);
+    const path = recordedPath(dir, req);
+    const reply = compileReply(q.task, req.user);
+    expected.add(path);
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { task: q.task, reply });
+    assert.deepEqual(await replay.complete(req), reply);
+    assert.equal(fileMode(path), 0o600);
+  }
+  assert.equal(fileMode(dir), 0o700);
+  const files = readdirSync(dir).flatMap((task) => {
+    const path = join(dir, task);
+    assert.equal(fileMode(path), 0o700);
+    return readdirSync(path).map((file) => join(path, file));
+  });
+  assert.deepEqual(new Set(files), expected, 'only compile replies written');
+  const auditRows = (extraEnv, action) => {
+    const db = new DatabaseSync(extraEnv.VALISE_DB, { readOnly: true });
+    try {
+      return db.prepare('SELECT after FROM audit_log WHERE action = ? ORDER BY rowid').all(action).map((r) => JSON.parse(r.after));
+    } finally { db.close(); }
+  };
+  assert.deepEqual(auditRows(eligible, 'compile_call').map((a) => [a.task, a.outcome, a.tokens_in, a.tokens_out]),
+    recorded.map((q) => [q.task, 'ok', 10, 3]), 'recording preserves usage and adds no model calls');
+  assert.equal(auditRows(eligible, 'compile_error').length, 0);
+  console.log(`Pi recorded ${recorded.length} compile calls into ${files.length} private, replayable reply files`);
+
+  const badSchema = recordingEnv(smokeRoot());
+  const [schemaCall] = await recordingRun('record-bad-schema', badSchema, message);
+  assert.deepEqual(JSON.parse(readFileSync(recordedPath(badSchema.VALISE_RECORD_DIR, requestFor(schemaCall)), 'utf8')).reply,
+    { unexpected: '未验证的编译回复' });
+  assert.deepEqual(auditRows(badSchema, 'compile_call').map((a) => a.outcome), ['schema']);
+
+  const badJson = recordingEnv(smokeRoot());
+  await recordingRun('record-bad-json', badJson, message);
+  assert.ok(!existsSync(badJson.VALISE_RECORD_DIR));
+  assert.deepEqual(auditRows(badJson, 'compile_call').map((a) => a.outcome), ['bad_json']);
+
+  const writeFailure = recordingEnv(smokeRoot());
+  let blocked;
+  beforeCompileReply = (req) => {
+    blocked = recordedPath(writeFailure.VALISE_RECORD_DIR, req);
+    mkdirSync(blocked, { recursive: true, mode: 0o700 });
+    beforeCompileReply = undefined;
+  };
+  await recordingRun('record-write-error', writeFailure, message);
+  assert.deepEqual(auditRows(writeFailure, 'compile_call').map((a) => a.outcome), ['recording_write']);
+  assert.deepEqual(auditRows(writeFailure, 'compile_error').map((a) => a.error), ['RecordingWriteError']);
+  assert.deepEqual(readdirSync(dirname(blocked)), [basename(blocked)], 'failed writes must leave no partial reply');
+
+  const abort = { ...recordingEnv(smokeRoot()), VALISE_SHUTDOWN_COMPILE_MS: '1000', VALISE_COMPILE_TIMEOUT_MS: '10000' };
+  await recordingRun('record-abort', abort, message);
+  assert.ok(!existsSync(abort.VALISE_RECORD_DIR));
+  assert.deepEqual(auditRows(abort, 'compile_call').map((a) => a.outcome), ['aborted_by_shutdown']);
+  console.log('Pi recording distinguishes schema rejection, invalid JSON, write failure, and shutdown abort');
+}
+
+
 const results = [];
 try {
   phase = 'run1';
@@ -164,7 +319,7 @@ try {
     'coding framing in system prompt': chats.some((q) => /coding assistant|read, bash, edit/i.test(sys(q))),
   };
   for (const [k, v] of Object.entries(checks)) console.log(`${k}: ${v}`);
-  if (process.env.VALISE_E2E_DUMP) (await import('node:fs')).writeFileSync(process.env.VALISE_E2E_DUMP, JSON.stringify(requests, null, 2));
+  if (process.env.VALISE_E2E_DUMP) writeFileSync(process.env.VALISE_E2E_DUMP, JSON.stringify(requests, null, 2));
   console.log('--- last injection as logged ---\n' + injections.at(-1)?.rendered);
 
   assert.deepEqual(records.map((r) => r.role), Array(6).fill(['user', 'assistant']).flat());
@@ -193,8 +348,11 @@ try {
   assert.equal(checks['run3 turn 2 (rollover) profile has 年糕, turn 1 does not'], 'false,true');
   assert.equal(checks['run3 rollover turn injection uses the new snapshot'], true);
   assert.match(sys(chats[4]), /<memory-profile>[^<]*年糕/);
+  assert.ok(!existsSync(join(tmp, 'compile-recordings')), 'without a record directory, Pi must leave no recordings');
+  await checkRecording();
   console.log('E2E PASS');
 } finally {
   server.close();
-  rmSync(tmp, { recursive: true, force: true });
+  server.closeAllConnections();
+  for (const root of tempRoots) rmSync(root, { recursive: true, force: true });
 }

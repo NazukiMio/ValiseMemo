@@ -5,6 +5,7 @@
 #
 # Env:
 #   VALISE_DB            memory database (default: ~/.valisememo/pi-lab.db, outside the repo)
+#   VALISE_RECORD_DIR and VALISE_RECORD_SYNTHETIC=1: opt in only for the synthetic protocol in eval/smoke/run.md
 #   VALISE_PI_SESSIONS   Pi session files (default: ~/.valisememo/pi-sessions)
 #   VALISE_TZ            IANA zone for <memory now="…"> (default: system zone)
 #   VALISE_CHEAP_MODEL, VALISE_COMPILE_TIMEOUT_MS (180000), VALISE_SHUTDOWN_COMPILE_MS (240000): see adapters/pi
@@ -24,10 +25,15 @@ if [ ! -x "$PI" ]; then
   echo "Pi is not installed for the lab. Run: (cd \"$HERE\" && npm ci)" >&2
   exit 1
 fi
-export VALISE_DB="${VALISE_DB:-$HOME/.valisememo/pi-lab.db}"
 SESSIONS="${VALISE_PI_SESSIONS:-$HOME/.valisememo/pi-sessions}"
-mkdir -p "$(dirname "$VALISE_DB")" "$SESSIONS"
-chmod 700 "$(dirname "$VALISE_DB")" "$SESSIONS" 2>/dev/null || true
+# Recording must supply its DB explicitly and validate its parent as-is in the extension.
+if [ -z "${VALISE_RECORD_DIR:-}" ]; then
+  export VALISE_DB="${VALISE_DB:-$HOME/.valisememo/pi-lab.db}"
+  mkdir -p "$(dirname "$VALISE_DB")" "$SESSIONS"
+  chmod 700 "$(dirname "$VALISE_DB")" "$SESSIONS" 2>/dev/null || true
+else
+  umask 077
+fi
 
 if [ ! -t 0 ] && [ "${VALISE_PI_STDIN:-}" != "1" ]; then
   exec </dev/null

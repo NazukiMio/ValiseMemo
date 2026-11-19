@@ -1,8 +1,20 @@
 # Status
 
-Maintained by the orchestrator session. Last updated: 2026-11-18.
+Maintained by the orchestrator session. Last updated: 2026-11-19.
 
 **Handoff:** `handoff/orchestrator-handoff.md` (2026-11-19) has the full state, open items, how to run things and next moves; `MORNING.md` is stale.
+
+## Active Codex Goal (user-approved 2026-11-19)
+
+Complete synthetic Pi reply recording and one recorded Grok smoke, then audit the current Pi MVP and resolve evidenced blockers within its existing design. See [GPT.md](GPT.md) for role and model routing. This authorization supersedes the earlier milestone instructions to wait for permission to schedule Test or Audit. Keep Chinese milestone reports and request a decision if work needs a product scope, design, or data-scope change.
+
+| Stage | Branch | Entry condition and start SHA | Acceptance and checkpoint |
+| --- | --- | --- | --- |
+| Pi compile recording and diagnostic smoke | `codex/pi-compile-recording` | User-approved plan and isolated worktree from `394332ac085ec7e84d2088010912aa18cd939186` | M-pi-3 accepted on 2026-11-19. npm test: 673 passed. npm run typecheck and Pi stub E2E passed. [Development report](handoff/reports/M-pi-3.md). [T-smoke-2](handoff/tasks/T-smoke-2.md) is pending. |
+| Pi MVP audit and closure | `codex/pi-mvp-audit` | Start from the accepted recording checkpoint | Pending. Review the changes since the measured M-final-4 baseline `cd0231a`, verify any in-scope fixes, and record the conclusions. |
+| Local-model evaluation | `codex/local-model-eval` | Accepted audit checkpoint and a user-provided local runtime | Deferred beyond the current Goal. Compare the synthetic smoke against Grok. |
+
+Create each stage on a new local branch and retain the accepted checkpoints. Use one local commit per accepted task and stage explicit paths. Never push. The original checkout and its existing edits are outside this Goal.
 
 ## Goal (set 2026-11-18, user-approved)
 

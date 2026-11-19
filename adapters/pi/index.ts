@@ -12,16 +12,18 @@
 // ("health=open,…"), VALISE_CHEAP_MODEL ("provider/id"), VALISE_COMPILE_TIMEOUT_MS (180000),
 // VALISE_SHUTDOWN_COMPILE_MS (240000), VALISE_COMPILE_REASONING (low: extract/merge/rewrite), VALISE_PROFILE_REASONING
 // (default: the model's own), VALISE_IDLE_COMPILE_S (45; 0 = off), VALISE_IDLE_MIN_TURNS (2), VALISE_COMPILE_EVERY_TURNS (8).
+// VALISE_RECORD_DIR and VALISE_RECORD_SYNTHETIC=1 enable compile reply recording for the dedicated synthetic smoke.
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Box, Text } from '@earendil-works/pi-tui';
 import {
-  openStore, startSession, turn, endSession, idleCompile, loadEffectiveConfig, type RetrieveConfig, postTurn, sessionInjections, STATIC_INSTRUCTIONS, type Db, type HandleMap, type ToolEvent,
+  openStore, startSession, turn, endSession, idleCompile, loadEffectiveConfig, RecordingClient, type ModelClient, type RetrieveConfig, postTurn, sessionInjections, STATIC_INSTRUCTIONS, type Db, type HandleMap, type ToolEvent,
 } from '../../packages/core/src/index.ts';
 import {
   PiModelClient, DEFAULT_CHEAP_REASONING, DEFAULT_COMPILE_TIMEOUT_MS, DEFAULT_MAIN_REASONING, DEFAULT_SHUTDOWN_COMPILE_MS, reasoningFromEnv, type PiModelContext,
 } from './model.ts';
 import { IdleTimer } from './idle.ts';
+import { compileRecordingPaths } from './recording.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -42,7 +44,8 @@ interface ViewData {
 }
 
 export default function valisememo(pi: ExtensionAPI): void {
-  const dbPath = process.env.VALISE_DB || join(homedir(), '.valisememo', 'pi-lab.db');
+  const recording = compileRecordingPaths(process.env);
+  const dbPath = recording?.db ?? (process.env.VALISE_DB || join(homedir(), '.valisememo', 'pi-lab.db'));
   // One config for retrieval and every compile path (start, turn, shutdown). Invalid values throw at load
   // (ConfigError), so a typo never silently falls back to a different privacy preset.
   // Settings file (VALISE_CONFIG or ~/.valisememo/config.json) under env, over defaults (M-priv-2).
@@ -56,7 +59,8 @@ export default function valisememo(pi: ExtensionAPI): void {
   // The latest ctx Pi handed us; the compiler reads it at call time, so a background compile never uses a
   // ctx from an earlier event.
   let lastCtx: PiModelContext | undefined;
-  let compiler: PiModelClient | undefined;
+  let piCompiler: PiModelClient | undefined;
+  let compiler: ModelClient | undefined;
   let background: Promise<void> | null = null;
   const timeoutMs = num(process.env.VALISE_COMPILE_TIMEOUT_MS, DEFAULT_COMPILE_TIMEOUT_MS);
   const shutdownMs = num(process.env.VALISE_SHUTDOWN_COMPILE_MS, DEFAULT_SHUTDOWN_COMPILE_MS);
@@ -74,12 +78,13 @@ export default function valisememo(pi: ExtensionAPI): void {
 
   pi.on('session_start', async (_event, ctx) => {
     track(ctx);
-    compiler = new PiModelClient(() => lastCtx, {
+    piCompiler = new PiModelClient(() => lastCtx, {
       timeoutMs,
       cheapReasoning,
       mainReasoning,
       ...(process.env.VALISE_CHEAP_MODEL && { cheapModel: process.env.VALISE_CHEAP_MODEL }),
     });
+    compiler = recording ? new RecordingClient(piCompiler, recording.dir) : piCompiler;
     idle?.stop();
     idle = new IdleTimer(idleS * 1000, () => {
       if (!db || !compiler) return;
@@ -156,7 +161,7 @@ export default function valisememo(pi: ExtensionAPI): void {
     track(ctx);
     idle?.stop();
     idle = undefined;
-    if (db && compiler) {
+    if (db && compiler && piCompiler) {
       const c = compiler;
       const store = db;
       const work = (async () => {
@@ -165,13 +170,14 @@ export default function valisememo(pi: ExtensionAPI): void {
       })();
       await within(work, shutdownMs);
       // On timeout the call is aborted; the compile then fails, is audited, and must finish before the store closes.
-      c.close();
+      piCompiler.close();
       await within(work, 2_000);
     }
     db?.close();
     db = undefined;
     session = undefined;
     compiler = undefined;
+    piCompiler = undefined;
     background = null;
     lastCtx = undefined;
   });
