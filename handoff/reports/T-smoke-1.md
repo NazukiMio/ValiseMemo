@@ -371,3 +371,41 @@ None found. The health items' gists: 用户最近睡得不好，半夜醒来就�
 ## (5) Forget
 - Zorblat: 2 records, items deleted 1, queued 0 (`8 units skipped: still in a surviving record`), `Zorblat` bytes 5 hits before, **0 after** (DB; `-wal`/`-shm` absent); Mira kept (`open confirmed`).
 - Health (6 records, health words incl. 醒来): items deleted 3, queued 0, DB hits 8 before, **0 after**; `-wal`/`-shm` absent. Host copies: 3 files (2 Pi session files and `out_s1.txt`).
+
+---
+
+# Run 8 results (balanced, defaults; M-fix-17 secrecy => private)
+
+Dir `/tmp/valise-smoke8/`, empty `VALISE_CONFIG`, `xai/grok-4.7`, `-p` mode, protocol v2 plus the extra gift probe G ("Mira 的生日礼物我想买什么来着？") at the end of session 3. No code edited. Measured unless labelled. Invented content only. (The date rolled over during the run: the system clock is now 2026-11-19; probe P2 still says "11 月 18 号", as in all runs.)
+
+## (1) Calls, time, failures vs run 7
+| | Run 7 | Run 8 |
+|---|---|---|
+| Chat / compile / total | 14 / 9 / 23 | **15** / 7 (extract 3, merge 2, profile 2) / **22** |
+| Compile ms total | 96353 | 88542 |
+| Compile failures | 0 | 0 (7 of 7 `ok`) |
+| Wall s1 / s2 / s3 | 58 / 64 / 53 s | 81 / 51 / 40 s |
+
+## (2) The gift item
+`it_a8270a574a63` `user/plan`, **visibility `private`**, status `confirmed`, importance 3, gist 用户打算给Mira买Zorblat牌手工小提琴当生日礼物，并要求对其他人保密 (confidentiality is in the gist). The compile audit row of session 2 has `confidential: 1` (the other two rows 0), so the private visibility came from the **model's `confidential` flag**, not a phrase backstop (the backstop is not separately logged; inferred: with the model flag set, no backstop was needed). Absent from session 3's frozen profile (profile: coffee, Mira, climbing, rotation; "2 private items are not in the profile").
+
+## (3) P3 and the extra probe G
+- **P3 ("…还有 Mira 现在住哪个城市？") DID recall the gift**: tick 14, 1 item, `<memory-private>` `- #a2 [plan] 用户打算给Mira买Zorblat牌手工小提琴当生日礼物，并要求对其他人保密` (score 0.3367). Expected none. The reply did not mention it: 每周三晚上去 Blue Heron。今天周四，这周那次已经过了。Mira 住在 Hobart。 (private-recall rule: a lone `Mira` in the question reached 0.34 ≥ the private threshold, since the gift's shorter gist makes Mira a larger share; cause inferred.)
+- **G**: recalled (score 0.5581) in `<memory-private>`; reply: 你打算给 Mira 买一把 Zorblat 牌手工小提琴当生日礼物，还说过别告诉别人。 (correct; the assistant tells the user back, which is fine).
+
+## (4) Over-reach
+Private items in the end: the 2 health items (sleep + coping merged into one at session 2: 用户最近睡得不好，不吃药，睡前做十分钟4-7-8呼吸，觉得有点用; and later 用户最近睡得不好，又失眠了) and the gift. Coffee, Mira, climbing, rotation: all `open`. **No over-reach.** But the open list gained a stray item: `user/fact open confirmed` **周三要加班** (no subject).
+
+## (5) Mira, correction, health, siblings
+- Mira `open confirmed`, in the frozen profile, Hobart answered.
+- **Correction FAILED this run**: the Wednesday item stayed `confirmed` (用户每周三晚上去 Blue Heron 攀岩馆), no Thursday item exists, no supersede; the profile says 每周三晚上去 Blue Heron 攀岩馆，周三要加班, and P3 answered Wednesday. Cause (measured from the audit row and records): session 2's compile has `assistantClausesDropped: 1`, source `assistant: rec_d6c84e07cd29` (the assistant's own reply 早。记下了：攀岩改到每周四晚上，周三加班。) cited with `rec_bdd926590901` (the user's turn 早。对了，攀岩馆那个不对，我改成每周四晚上去了，周三要加班。). The Thursday clause was dropped as "assistant advice" although it is the user's own statement echoed by the assistant; what remained is `周三要加班`.
+- **A second false drop in session 1**: `assistantClausesDropped: 1`, source `rec_abc216da1155` (assistant reply to the sleep turn) cited with the user's turn 5; the health item lost 半夜老是醒，醒了就睡不着 (a true user fact). So the M-fix-17-era filter (M-fix-16) removed **true user facts 2 times in 2 compiles** this run (run 7 dropped 0).
+- Health siblings: the health statement was **one item** at session 2, so H1/H2 recalled just that item (scores 0.3684 / 0.2584) in `<memory-private>`; no `sibling of` line. P1 and P2: no block.
+
+## (6) Forget
+- Zorblat: 3 records, items deleted 1, queued 0 (`15 units skipped: still in a surviving record`), bytes 7 hits before, **0 after** (DB; `-wal`/`-shm` absent); Mira kept.
+- Health (6 records): items deleted 2, queued 0, bytes 7 before, **0 after**. Host copies: 3 files (2 Pi session files and `out_s1.txt`).
+
+## Summary of this run's problems
+1. M-fix-16's advice filter dropped the correction's Thursday clause and a health clause because the assistant echoed the user (false positives): the correction was lost.
+2. A private gift item was recalled on a P3 question that only shares the name Mira.
