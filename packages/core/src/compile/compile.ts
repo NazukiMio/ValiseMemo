@@ -38,6 +38,7 @@ export class ForgottenDuringCompile extends Error {
  */
 interface RunCtx {
   gen: number;
+  holdSensitive: boolean;
   /** What the extract request showed of each record (text, tool input summary, nothing for hidden content). */
   shown: Map<string, string>;
   records: Set<string>;
@@ -45,6 +46,15 @@ interface RunCtx {
 }
 
 const isQueued = (db: Db, itemId: string): boolean => !!db.prepare('SELECT 1 FROM rewrite_queue WHERE item_id = ?').get(itemId);
+
+/** Known lineage, including uncited context copied into a stored item (06 §6.2). */
+function markedEvidenceCheck(db: Db): (item: ItemRow) => boolean {
+  const marked = db.prepare(
+    `SELECT 1 FROM item_evidence e JOIN records r ON r.record_id = e.record_id
+     WHERE e.item_id = ? AND r.sensitivity = 'sensitive' LIMIT 1`,
+  );
+  return (item) => !!marked.get(item.item_id);
+}
 
 function readItems(db: Db, run: RunCtx, list: Pick<ItemRow, 'item_id' | 'gist' | 'condition'>[]): void {
   for (const i of list) if (!run.items.has(i.item_id)) run.items.set(i.item_id, { gist: i.gist, condition: i.condition, queued: isQueued(db, i.item_id) });
@@ -97,6 +107,8 @@ export interface CompileOptions {
   /** parameters.md profile_budget_tokens. */
   profileBudgetTokens?: number;
 }
+
+type ResolvedCompileOptions = CompileOptions & { config: RetrieveConfig; holdSensitive: boolean };
 
 export interface CompileResult {
   /** True when there was nothing to do (no new records, no queue, profile clean): no rows were written. */
@@ -242,15 +254,18 @@ function failures(db: Db, from: number): Failures | null {
 }
 
 export async function compile(db: Db, client: ModelClient, opts: CompileOptions = {}): Promise<CompileResult> {
+  const config = resolveConfig(opts.config);
+  // Strict privacy keeps explicitly marked records on local compilers (06 §6.2).
+  const holdSensitive = config.privacy_mode === 'strict' && config.model_location === 'cloud';
   // Pending forgets first, and outside the caps: a tombstone must not wait on an unrelated stuck range (M-fix-8).
-  const rewritten = await drainRewriteQueue(db, client);
-  const res = await compileRange(db, client, opts);
+  const rewritten = await drainRewriteQueue(db, client, holdSensitive);
+  const res = await compileRange(db, client, { ...opts, config, holdSensitive });
   res.rewritten = rewritten;
   res.noop = res.noop && rewritten === 0;
   return res;
 }
 
-async function compileRange(db: Db, client: ModelClient, opts: CompileOptions): Promise<CompileResult> {
+async function compileRange(db: Db, client: ModelClient, opts: ResolvedCompileOptions): Promise<CompileResult> {
   const from = compiledThrough(db);
   const tick = currentTick(db);
   const f = failures(db, from);
@@ -308,12 +323,12 @@ function emptyResult(watermark: number): CompileResult {
   };
 }
 
-async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {}): Promise<CompileResult> {
+async function compileOnce(db: Db, client: ModelClient, opts: ResolvedCompileOptions): Promise<CompileResult> {
   const now = opts.now ?? nowTs();
-  const config = resolveConfig(opts.config);
+  const { config, holdSensitive } = opts;
   const res = emptyResult(compiledThrough(db));
 
-  const run: RunCtx = { gen: forgetGeneration(db), shown: new Map(), records: new Set(), items: new Map() };
+  const run: RunCtx = { gen: forgetGeneration(db), holdSensitive, shown: new Map(), records: new Set(), items: new Map() };
 
   const from = compiledThrough(db);
   const rows = db
@@ -323,16 +338,17 @@ async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {
   for (const r of rows) run.records.add(r.record_id);
 
   if (rows.length) {
-    // strict + a cloud model: records explicitly marked sensitive are not sent (06 §6.2). Only marked records:
-    // the category of anything else is known only after a model has read it.
-    const lines = filterRecords(db, rows, config.privacy_mode === 'strict' && config.model_location === 'cloud');
+    const lines = filterRecords(db, rows, holdSensitive);
     run.shown = lines.shown;
     res.passed = lines.passedUser;
     const to = rows[rows.length - 1]!.rowid;
-    // Every uncompiled staged directive up to this range, including earlier ones a store rule refused.
+    // Eligible staged directives up to this range, including earlier ones a store rule refused.
     const pending = db
-      .prepare(`SELECT s.directive, s.record_id, r.rowid FROM staging s JOIN records r ON r.record_id = s.record_id WHERE r.rowid <= ? AND s.compiled = 0 ORDER BY r.rowid`)
-      .all(to) as { directive: string; record_id: string; rowid: number }[];
+      .prepare(
+        `SELECT s.directive, s.record_id, r.rowid FROM staging s JOIN records r ON r.record_id = s.record_id
+         WHERE r.rowid <= ? AND s.compiled = 0 AND (? = 0 OR r.sensitivity != 'sensitive') ORDER BY r.rowid`,
+      )
+      .all(to, Number(holdSensitive)) as { directive: string; record_id: string; rowid: number }[];
     for (const d of pending) run.records.add(d.record_id);
     let candidates: Candidate[] = [];
     let dropped: { index: number; error: string }[] = [];
@@ -383,9 +399,9 @@ async function compileOnce(db: Db, client: ModelClient, opts: CompileOptions = {
       // refused stays uncompiled and is tried again with the next range.
       db.prepare(
         `UPDATE staging SET compiled = 1 WHERE compiled = 0
-           AND record_id IN (SELECT record_id FROM records WHERE rowid <= ?)
+           AND record_id IN (SELECT record_id FROM records WHERE rowid <= ? AND (? = 0 OR sensitivity != 'sensitive'))
            AND record_id IN (SELECT record_id FROM item_evidence)`,
-      ).run(to);
+      ).run(to, Number(holdSensitive));
       db.prepare(
         `UPDATE sessions SET compiled = 1 WHERE compiled = 0 AND end_ts IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM records r WHERE r.session_id = sessions.session_id AND r.rowid > ?)`,
@@ -648,15 +664,22 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
     return;
   }
 
-  // Similar existing items via M1-2 recall (generous budget: this is a lookup, not an injection).
-  const similar = allEntries(
-    recall(db, { query: lookupQuery(c.gist), trigger: 'other', now, config: { ...config, retrieval_budget_tokens: 100_000 } }),
-  )
-    // Ties come back in no fixed order; the request must not depend on that (replay, prompt caching).
-    .sort((a, b) => b.score - a.score || (a.item.gist < b.item.gist ? -1 : a.item.gist > b.item.gist ? 1 : 0))
-    .map((e) => e.item)
-    .slice(0, 5);
-  readItems(db, run, similar);
+  const pickSimilar = () => {
+    const hasMarkedEvidence = run.holdSensitive ? markedEvidenceCheck(db) : undefined;
+    // Similar existing items via M1-2 recall, with a generous budget for the lookup.
+    const picked = allEntries(
+      recall(db, { query: lookupQuery(c.gist), trigger: 'other', now, config: { ...config, retrieval_budget_tokens: 100_000 } }),
+    )
+      // Ties come back in no fixed order; the request must not depend on that (replay, prompt caching).
+      .sort((a, b) => b.score - a.score || (a.item.gist < b.item.gist ? -1 : a.item.gist > b.item.gist ? 1 : 0))
+      .map((e) => e.item)
+      .filter((item) => !hasMarkedEvidence?.(item))
+      .slice(0, 5);
+    readItems(db, run, picked);
+    return picked;
+  };
+  // Read item text and its evidence together, including when forget runs in another process.
+  const similar = run.holdSensitive ? tx(db, pickSimilar) : pickSimilar();
   let decision: MergeDecision = { relation: 'unrelated', target: null, gist: null, detail: null, condition: null };
   // A non-open candidate is never folded into an open item (that would expose it or hide the item).
   if (similar.length && visibility === 'open') {
@@ -932,12 +955,16 @@ function linkContext(db: Db, run: RunCtx, itemId: string): number {
 // ---- step 5: profile rewrite ----
 
 async function rewriteProfile(db: Db, client: ModelClient, budget: number, run: RunCtx): Promise<boolean> {
-  const picked = profilePicks(db);
-  if (!picked.length) {
-    db.prepare('DELETE FROM flags WHERE name = ?').run(PROFILE_DIRTY);
-    return false;
-  }
-  readItems(db, run, picked);
+  const pickProfile = () => {
+    const picked = profilePicks(db);
+    if (!picked.length) db.prepare('DELETE FROM flags WHERE name = ?').run(PROFILE_DIRTY);
+    // Keep the rebuild pending so frozenProfile uses its deterministic render.
+    if (run.holdSensitive && picked.some(markedEvidenceCheck(db))) return [];
+    readItems(db, run, picked);
+    return picked;
+  };
+  const picked = run.holdSensitive ? tx(db, pickProfile) : pickProfile();
+  if (!picked.length) return false;
   const req = buildRequest('profile', {
     budget: String(budget),
     items: picked.map((i) => `[${i.kind}, ${i.importance}] ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`).join('\n'),
@@ -964,25 +991,29 @@ async function rewriteProfile(db: Db, client: ModelClient, budget: number, run: 
  * audited and stops draining for this call; it never blocks the rest of compile, and never counts toward
  * the range caps.
  */
-async function drainRewriteQueue(db: Db, client: ModelClient): Promise<number> {
+async function drainRewriteQueue(db: Db, client: ModelClient, holdSensitive: boolean): Promise<number> {
   try {
-    return await drainOnce(db, client);
+    return await drainOnce(db, client, holdSensitive);
   } catch (err) {
     if (!(err instanceof ForgottenDuringCompile)) recordCompileError(db, Object.assign({ name: (err as Error)?.name ?? 'Error' }, { task: 'rewrite' }));
     return 0;
   }
 }
 
-async function drainOnce(db: Db, client: ModelClient): Promise<number> {
-  const run: RunCtx = { gen: forgetGeneration(db), shown: new Map(), records: new Set(), items: new Map() };
+async function drainOnce(db: Db, client: ModelClient, holdSensitive: boolean): Promise<number> {
+  const run: RunCtx = { gen: forgetGeneration(db), holdSensitive, shown: new Map(), records: new Set(), items: new Map() };
   const queued = db.prepare("SELECT item_id FROM rewrite_queue WHERE reason = 'forget' ORDER BY queued_ts, rowid").all() as { item_id: string }[];
   let n = 0;
   for (const { item_id } of queued) {
     const item = getItem(db, item_id);
     if (!item) continue;
     const recs = db
-      .prepare(`SELECT r.record_id, r.role, r.source, r.content FROM item_evidence e JOIN records r ON r.record_id = e.record_id WHERE e.item_id = ? AND e.relation IN ('origin', 'supports') ORDER BY r.rowid`)
-      .all(item_id) as { record_id: string; role: string; source: string; content: string }[];
+      .prepare(
+        `SELECT r.record_id, r.role, r.source, r.content, r.sensitivity FROM item_evidence e JOIN records r ON r.record_id = e.record_id
+         WHERE e.item_id = ? AND e.relation IN ('origin', 'supports') ORDER BY r.rowid`,
+      )
+      .all(item_id) as Pick<RecRow, 'record_id' | 'role' | 'source' | 'content' | 'sensitivity'>[];
+    if (holdSensitive && recs.some((r) => r.sensitivity === 'sensitive')) continue;
     readItems(db, run, [item]);
     for (const r of recs) run.records.add(r.record_id);
     const req = buildRequest('rewrite', {
