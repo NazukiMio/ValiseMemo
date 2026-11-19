@@ -1,0 +1,73 @@
+{
+  "id": "hindsight",
+  "extensions": [
+    "{repo}/.benchmark-deps/official-hindsight/dist/pi.mjs"
+  ],
+  "tools": [
+    "hindsight_search_pages",
+    "hindsight_list_pages",
+    "hindsight_read_page",
+    "hindsight_reflect",
+    "hindsight_capture_initiative",
+    "hindsight_ingest_document"
+  ],
+  "env": {
+    "HINDSIGHT_CONFIG": "{store}/hindsight-config.json",
+    "HINDSIGHT_LOG_FILE": "{store}/hindsight-plugin.log",
+    "HINDSIGHT_DIAG_FILE": "{store}/hindsight-diag.jsonl",
+    "HINDSIGHT_USAGE_FILE": "{store}/hindsight-pi-usage.jsonl",
+    "TMPDIR": "{xdgCache}",
+    "HINDSIGHT_SERVER_MODE": "self-hosted",
+    "HINDSIGHT_BANK_ID": "pi-benchmark",
+    "HINDSIGHT_RESOLVE_WORKTREES": "false",
+    "HINDSIGHT_AUTO_SEED": "false",
+    "HINDSIGHT_CODEBASE_SURVEY": "false",
+    "HINDSIGHT_AUTO_UPDATE": "false",
+    "HINDSIGHT_GIT_INGEST": "none",
+    "HINDSIGHT_PYTHON": "{repo}/.benchmark-deps/hindsight/bin/python"
+  },
+  "inheritEnv": [
+    "HINDSIGHT_API_URL",
+    "HINDSIGHT_BENCHMARK_STUB_METRICS",
+    "HINDSIGHT_BENCHMARK_STUB_URL",
+    "HINDSIGHT_EMBEDDING_URL",
+    "HINDSIGHT_EMBEDDING_METRICS_URL",
+    "HINDSIGHT_RERANKER_URL"
+  ],
+  "flush": {
+    "executable": "{node}",
+    "args": [
+      "{repo}/eval/benchmark/backends/hindsight-control.mjs",
+      "flush"
+    ]
+  },
+  "forget": {
+    "executable": "{node}",
+    "args": [
+      "{repo}/eval/benchmark/backends/hindsight-control.mjs",
+      "forget",
+      "{target}"
+    ]
+  },
+  "usage": {
+    "executable": "{node}",
+    "args": [
+      "{repo}/eval/benchmark/backends/hindsight-control.mjs",
+      "usage"
+    ]
+  },
+  "setup": {
+    "executable": "{node}",
+    "args": [
+      "{repo}/eval/benchmark/backends/hindsight-service.mjs",
+      "setup"
+    ]
+  },
+  "teardown": {
+    "executable": "{node}",
+    "args": [
+      "{repo}/eval/benchmark/backends/hindsight-service.mjs",
+      "teardown"
+    ]
+  }
+}
