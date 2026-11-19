@@ -184,6 +184,119 @@ test('more than one eligible current fact blocks history even when only one has 
   assert.ok(loggedIds(db, named.injection_id).includes(previous.item_id));
 });
 
+const JUNIPER_WEEKDAY = '我以前每周哪天去 Juniper 攀岩馆？';
+const JUNIPER_CURRENT = '每周六去 Juniper 攀岩馆';
+const JUNIPER_PREVIOUS = '每周三去 Juniper 攀岩馆';
+
+test('a named venue alone cannot turn a membership-card color into a former weekday', () => {
+  const { db } = freshStore();
+  const previous = createItem(db, fact('Juniper 攀岩馆会员卡颜色是墨绿'), 'user');
+  supersede(db, previous.item_id, fact('Juniper 攀岩馆会员卡颜色是橘黄'), 'user', START);
+  const session = sessionStart(db, { now: NOW });
+  for (const query of [JUNIPER_WEEKDAY, 'Juniper 攀岩馆以前是什么？']) {
+    const output = stamp(db, session, query);
+    assert.deepEqual(loggedIds(db, output.injection_id), [], query);
+  }
+  const named = stamp(db, session, 'Juniper 攀岩馆会员卡颜色以前是什么？');
+  assert.deepEqual(loggedIds(db, named.injection_id), [previous.item_id]);
+});
+
+test('a time or weekday question picks the matching schedule among facts about the same venue', () => {
+  const { db } = freshStore();
+  const weekday = createItem(db, fact(JUNIPER_PREVIOUS), 'user');
+  supersede(db, weekday.item_id, fact(JUNIPER_CURRENT), 'user', START);
+  const clock = createItem(db, fact('每周晚上八点去 Juniper 攀岩馆'), 'user');
+  supersede(db, clock.item_id, fact('每周晚上七点去 Juniper 攀岩馆'), 'user', START);
+  const card = createItem(db, fact('Juniper 攀岩馆会员卡颜色是墨绿'), 'user');
+  supersede(db, card.item_id, fact('Juniper 攀岩馆会员卡颜色周二改为橘黄，每周可用三次'), 'user', START);
+  const session = sessionStart(db, { now: NOW });
+  for (const text of [
+    JUNIPER_WEEKDAY,
+    '改期之前，我每周哪天去 Juniper 攀岩馆？',
+    '我每周哪天去 Juniper 攀岩馆，改期之前？',
+    '我以前每周哪天去 Juniper 攀岩馆，麻烦帮我回忆一下。',
+    'Can you tell me what day I went to Juniper before the change?',
+    '我以前每周三去 Juniper 攀岩馆吗？',
+  ]) {
+    const output = stamp(db, session, text);
+    assert.deepEqual(loggedIds(db, output.injection_id), [weekday.item_id], text);
+  }
+  for (const text of ['我以前每周几点去 Juniper 攀岩馆？', 'What time did I go to Juniper before the change?']) {
+    const output = stamp(db, session, text);
+    assert.deepEqual(loggedIds(db, output.injection_id), [clock.item_id], text);
+  }
+});
+
+test('an attendance question omits the venue closure schedule even when it is the only versioned fact', () => {
+  const cases = [
+    ['Juniper 攀岩馆每周三休馆', 'Juniper 攀岩馆每周五休馆', JUNIPER_WEEKDAY],
+    ['Juniper 攀岩馆每周三休馆不能去', 'Juniper 攀岩馆每周五休馆不能去', JUNIPER_WEEKDAY],
+    ['Juniper Climbing Gym closes every Wednesday', 'Juniper Climbing Gym closes every Friday',
+      'Can you tell me what day I went to Juniper before the change?'],
+  ] as const;
+  for (const [former, latest, query] of cases) {
+    const { db } = freshStore();
+    const closure = createItem(db, fact(former), 'user');
+    supersede(db, closure.item_id, fact(latest), 'user', START);
+    const closedOnly = sessionStart(db, { now: NOW });
+    assert.deepEqual(loggedIds(db, stamp(db, closedOnly, query).injection_id), [], latest);
+
+    const attendance = createItem(db, fact(JUNIPER_PREVIOUS), 'user');
+    supersede(db, attendance.item_id, fact(JUNIPER_CURRENT), 'user', START);
+    const both = sessionStart(db, { now: NOW });
+    assert.deepEqual(loggedIds(db, stamp(db, both, query).injection_id), [attendance.item_id], latest);
+  }
+});
+
+test('trailing qualifiers and a separate withdrawal cancel a historical injection', () => {
+  const { db } = freshStore();
+  const previous = createItem(db, fact(JUNIPER_PREVIOUS), 'user');
+  supersede(db, previous.item_id, fact(JUNIPER_CURRENT), 'user', START);
+  const session = sessionStart(db, { now: NOW });
+  for (const text of [
+    '我以前每周哪天去 Juniper 攀岩馆，问的是前年。',
+    '我以前每周哪天去 Juniper 攀岩馆，我说的是更早那一版。',
+    '我以前每周哪天去 Juniper 攀岩馆，问的是 2024.03.04。',
+    '我以前每周哪天去 Juniper 攀岩馆，算了不用回答。',
+    '我以前每周哪天去 Juniper 攀岩馆，假设只有这一家馆。',
+    '我以前每周哪天去 Juniper 攀岩馆，问的是前两次的安排。',
+    '我以前每周哪天去 Juniper 攀岩馆，并非问以前。',
+    `${JUNIPER_WEEKDAY} 算了，不用回答。`,
+    `${JUNIPER_WEEKDAY} 我不问之前的了。`,
+    `${JUNIPER_WEEKDAY} 我问的是前年。`,
+    `${JUNIPER_WEEKDAY} 我说的是更早那一版。`,
+    'Which day did I go to Juniper before the change? Never mind.',
+  ]) {
+    const output = stamp(db, session, text);
+    assert.deepEqual(loggedIds(db, output.injection_id), [], text);
+  }
+});
+
+test('a wrong-attribute or never-effective predecessor cannot fall back to an older value', () => {
+  for (const middle of [
+    fact(JUNIPER_PREVIOUS, { valid_from_ts: NOW + DAY }),
+    fact('每周晚上八点去 Juniper 攀岩馆'),
+    fact('Juniper 攀岩馆每周三休馆'),
+  ]) {
+    const { db } = freshStore();
+    const original = createItem(db, fact('每周一去 Juniper 攀岩馆'), 'user');
+    const previous = supersede(db, original.item_id, middle, 'user', START);
+    supersede(db, previous.item_id, fact(JUNIPER_CURRENT), 'user', START + DAY);
+    const session = sessionStart(db, { now: NOW });
+    const output = stamp(db, session, JUNIPER_WEEKDAY);
+    assert.deepEqual(loggedIds(db, output.injection_id), [], middle.gist);
+  }
+});
+
+test('a legacy predecessor with no recorded start can still be recalled', () => {
+  const { db } = freshStore();
+  const previous = createItem(db, fact(JUNIPER_PREVIOUS), 'user');
+  supersede(db, previous.item_id, fact(JUNIPER_CURRENT), 'user', START);
+  assert.equal(getItem(db, previous.item_id)?.valid_from_ts, null);
+  const session = sessionStart(db, { now: NOW });
+  assert.deepEqual(loggedIds(db, stamp(db, session, JUNIPER_WEEKDAY).injection_id), [previous.item_id]);
+});
+
 test('history checks both scopes and shares the ordinary retrieval budget', () => {
   const { db } = freshStore();
   const old = createItem(db, fact(PREVIOUS, { scope: 'project:old' }), 'user');

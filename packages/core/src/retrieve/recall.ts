@@ -6,7 +6,7 @@ import { evaluateRule } from './rules.ts';
 import { score } from './score.ts';
 import { TextIndex } from './text-index.ts';
 import { analyze, relevanceOf, topicMatch, type Analysis } from './tokenize.ts';
-import { historyAnchor, historyTopic } from './history.ts';
+import { historyAnchor, historyTopic, supportsHistoryValue } from './history.ts';
 import { renderEntryLines } from './render.ts';
 import { estimateTokens } from './tokens.ts';
 import type { RecallEntry, RecallResult, RecallTrigger } from './types.ts';
@@ -77,13 +77,15 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const pastTopic = isUser ? historyTopic(input.query) : null;
   const anchor = pastTopic ? historyAnchor(rows, pastTopic, cfg.use_relevance_threshold, now) : null;
   // Follow one link. An ineligible or forgotten predecessor cannot select an older version.
-  const previous = anchor?.supersedes_id && !excluded.has(anchor.supersedes_id)
+  const predecessor = anchor?.supersedes_id && !excluded.has(anchor.supersedes_id)
     ? db.prepare(
       `SELECT * FROM items WHERE item_id = ? AND kind = 'fact' AND status = 'superseded'
        AND visibility = 'open' AND suppressed = 0 AND parent_id IS NULL AND valid_to_ts <= ?
+       AND (valid_from_ts IS NULL OR valid_from_ts <= valid_to_ts)
        AND ${rewriteFilter} AND ${scopeFilter}`,
     ).get(anchor.supersedes_id, now, ...scopes) as ItemRow | undefined
     : undefined;
+  const previous = predecessor && pastTopic && supportsHistoryValue(pastTopic, predecessor) ? predecessor : undefined;
 
   const sleepVariants = isUser ? [
     ...(input.query.includes(SLEEP_SHORT) ? [SLEEP_LONG] : []),
