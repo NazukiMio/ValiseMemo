@@ -24,7 +24,7 @@ import { PROFILE_DIRTY, profileEligible, profilePicks } from './profile.ts';
 import { callUsage, isReasoningLevel, knownReason, type ModelClient, type ModelRequest } from './model.ts';
 import { detectDirective } from '../capture/directives.ts';
 import { redact } from '../capture/redact.ts';
-import { GIST_MAX_CHARS, aliasesOf, type Visibility } from '../store/items.ts';
+import { GIST_MAX_CHARS, aliasesOf, cleanAliases, type Visibility } from '../store/items.ts';
 import { buildRequest } from './prompts.ts';
 import { parseExtractReply, parseMerge, parseProfile, parseRewrite, type Candidate, type MergeDecision } from './schema.ts';
 
@@ -780,10 +780,6 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
   if (['unrelated', 'time_update', 'exception'].includes(d.relation) && alreadyApplied(db, input.kind, createGists, origin)) {
     throw new AlreadyApplied();
   }
-  if (d.relation === 'supplement' && target && (input.evidence ?? []).every((id) => evidenceLinked(db, target.item_id, id))) {
-    throw new AlreadyApplied();
-  }
-
   switch (d.relation) {
     case 'unrelated': {
       const it = create();
@@ -803,11 +799,24 @@ function applyDecision(db: Db, d: MergeDecision, input: CreateItemInput, c: Cand
       return null;
     }
     case 'supplement': {
-      for (const id of input.evidence ?? []) addEvidence(db, target!.item_id, id, 'supports', 'compiler');
-      const t = getItem(db, target!.item_id)!;
+      const item = target!;
+      const evidence = input.evidence ?? [];
+      const gist = d.gist!;
+      const detail = d.detail;
       // Aliases of both sides, capped (M-fix-14).
-      const aliases = [...new Set([...aliasesOf(t), ...(input.aliases ?? [])])];
-      if (!t.locked) updateItem(db, t.item_id, t.version, { gist: d.gist!, ...(d.detail && { detail: d.detail }), aliases }, 'compiler');
+      const aliases = [...new Set([...aliasesOf(item), ...(input.aliases ?? [])])];
+      // A record can support multiple candidates. Compare the fields as updateItem would store them.
+      if (
+        item.gist === redact(gist).text &&
+        (!detail || item.detail === redact(detail).text) &&
+        item.aliases === cleanAliases(aliases) &&
+        evidence.every((id) => evidenceLinked(db, item.item_id, id))
+      ) {
+        throw new AlreadyApplied();
+      }
+      for (const id of evidence) addEvidence(db, item.item_id, id, 'supports', 'compiler');
+      const t = getItem(db, item.item_id)!;
+      if (!t.locked) updateItem(db, t.item_id, t.version, { gist, ...(detail && { detail }), aliases }, 'compiler');
       markDirty(t.item_id);
       res.supplemented++;
       return t.item_id;

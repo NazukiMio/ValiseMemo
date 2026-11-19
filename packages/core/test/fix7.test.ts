@@ -3,7 +3,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  appendRecord, compile, compiledThrough, createItem, expireRecords, forgetGeneration, forgetRecords, openSession,
+  appendRecord, compile, compiledThrough, createItem, evidenceOf, expireRecords, forgetGeneration, forgetRecords, openSession,
   parseTime, postTurn, preTurn, prefixRule, sessionStart, turn, estimateTokens,
   type Db, type ItemRow, type ModelClient, type ModelRequest,
 } from '../src/index.ts';
@@ -255,6 +255,64 @@ describe('N10: a retry with a reworded gist does not duplicate; two facts from o
     assert.equal(afterAbort, 1);
     assert.deepEqual(items(db).map((i) => i.gist).sort(), ['用户叫阿澄，住在马德里', '用户在马德里做UI设计'].sort());
   });
+});
+
+test('a supplement preserves a boundary from the same record and is idempotent on retry', async () => {
+  const { db, session } = freshStore();
+  const origin = user(db, session, '我喜欢焙香乌龙茶，别发乌龙茶团购链接给我。我家里还有一罐乌龙茶。');
+  const noise = user(db, session, '随便说说');
+  const gist = '用户喜欢焙香乌龙茶，不接收乌龙茶团购链接';
+  const detail = '用户只是不想收到乌龙茶团购链接';
+  let itemId: string | undefined;
+  let supplementCalls = 0;
+  const client: ModelClient = {
+    async complete(req) {
+      if (req.task === 'extract') {
+        const base = { partition: 'user', importance: 3, evidence: ['r1'], source: 'user_stated' };
+        return {
+          candidates: [
+            { ...base, kind: 'preference', gist: '用户喜欢焙香乌龙茶', aliases: ['焙火乌龙', '茶叶', '焙香茶', '乌龙', '晚间茶'] },
+            { ...base, kind: 'boundary', gist: '用户不想收到乌龙茶团购链接', aliases: ['团购', '团购群', '团购链接', '拼单', '促销'] },
+            { ...base, kind: 'fact', gist: '用户家里还有一罐乌龙茶' },
+          ],
+        };
+      }
+      if (req.task === 'merge') {
+        if (req.user.includes('[boundary]')) {
+          itemId ??= items(db)[0]!.item_id;
+          supplementCalls++;
+          return { relation: 'supplement', target: 'm1', gist, detail };
+        }
+        return { relation: 'unrelated', target: null };
+      }
+      return { profile: 'x' };
+    },
+  };
+  let merges = 0;
+  await assert.rejects(
+    compile(db, interleave(client, 'merge', () => {
+      if (++merges === 2) forgetRecords(db, [noise.record_id]);
+    }, 2)),
+    { name: 'ForgottenDuringCompile' },
+  );
+  assert.equal(compiledThrough(db), 0);
+  assert.equal(items(db).length, 1);
+  const supplemented = items(db)[0]!;
+  assert.equal(supplemented.item_id, itemId);
+  assert.equal(supplemented.gist, gist);
+  assert.equal(supplemented.detail, detail);
+  assert.deepEqual(JSON.parse(supplemented.aliases), ['焙火乌龙', '茶叶', '焙香茶', '乌龙', '晚间茶', '团购', '团购群', '团购链接']);
+  const evidence = evidenceOf(db, supplemented.item_id);
+  assert.deepEqual(evidence.map((link) => ({ ...link })), [{ record_id: origin.record_id, relation: 'origin' }]);
+  assert.equal(supplemented.evidence_count, 1);
+
+  const retry = await compile(db, client);
+  assert.equal(supplementCalls, 2);
+  assert.equal(retry.alreadyApplied, 2);
+  assert.equal(retry.supplemented, 0);
+  assert.equal(retry.created, 1);
+  assert.deepEqual(items(db)[0], supplemented);
+  assert.deepEqual(evidenceOf(db, supplemented.item_id), evidence);
 });
 
 // ---- N11 ----
