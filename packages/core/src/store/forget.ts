@@ -208,6 +208,16 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
   const raw = dropRawCopies(db, recordIds, tainted, 'forget', matchesText);
   const injectionsDropped = raw.injectionsDropped;
   feedbackDropped += raw.feedbackDropped;
+  // The dynamic block can be clean while its frozen profile was visible to the user.
+  if (matchesText) {
+    const feedback = selectIn<{ feedback_id: string; text: string }>(db,
+      'SELECT f.feedback_id, f.text FROM feedback f JOIN injections i ON i.injection_id = f.injection_id WHERE i.snapshot_id IN',
+      snapshots,
+    );
+    const matched = feedback.filter((row) => matchesText(row.text)).map((row) => row.feedback_id);
+    runIn(db, 'DELETE FROM feedback WHERE feedback_id IN', matched);
+    feedbackDropped += matched.length;
+  }
   runIn(db, 'UPDATE injections SET snapshot_id = NULL WHERE snapshot_id IN', snapshots);
   runIn(db, 'DELETE FROM profile_snapshots WHERE snapshot_id IN', snapshots);
 
@@ -281,9 +291,50 @@ function scrubRetiredAuditText(db: Db, matchesText: MatchesText): void {
   for (const edit of matches) scrub.run(Number(edit.before), Number(edit.after), edit.rowid);
 }
 
-function renderedContent(rendered: string): string {
+const ROTATION_PREFIX = ' => today: ';
+const CONDITION_PREFIX = ' | if: ';
+
+function stripRotationDisplay(line: string): string {
+  const start = line.indexOf(ROTATION_PREFIX);
+  if (start === -1) return line;
+  const valueStart = start + ROTATION_PREFIX.length;
+  const value = line.slice(valueStart);
+  const positions = [...value.matchAll(/(?:^| )\((?:day|week|[1-9]\d*-day block) [1-9]\d* of [1-9]\d*\)(?= \| if: |$)/g)];
+  // Flattened history can contain delimiter lookalikes in user text. Keep ambiguous lines eligible for matching.
+  const position = positions[0];
+  if (positions.length !== 1 || !position || value.includes(ROTATION_PREFIX)) return line;
+  const condition = line.indexOf(CONDITION_PREFIX);
+  if (condition !== -1 && condition < valueStart + position.index) return line;
+  const label = value.slice(0, position.index);
+  // The matcher skips punctuation and whitespace. Keep a boundary between the gist and the label.
+  return line.slice(0, start) + (label ? '\0' + label : '') + value.slice(position.index + position[0].length);
+}
+
+function stripRotationSyntax(rendered: string, itemIds: string[], ruleIds: Set<string>): string {
+  const lines = rendered.split('\n');
+  const itemLines: { index: number; kind: string }[] = [];
+  let inRecall = false;
+  for (const [index, line] of lines.entries()) {
+    if (line === '<recalled>' || line === '<memory-private>') inRecall = true;
+    if (line === '</recalled>' || line === '</memory-private>') inRecall = false;
+    if (!inRecall) continue;
+    const heading = /^[ \t]*- #[a-z]\d+ \[([a-z]+)(?:[ ,][^\]\r\n]*)?\] /.exec(line);
+    if (heading?.[1]) itemLines.push({ index, kind: heading[1] });
+  }
+
+  // Exception headings hide the original kind. Modern injection IDs follow the rendered item order.
+  const metadataAligned = itemLines.length === itemIds.length;
+  for (const [order, { index, kind }] of itemLines.entries()) {
+    if (kind === 'rule' || (kind === 'exception' && metadataAligned && ruleIds.has(itemIds[order]!))) {
+      lines[index] = stripRotationDisplay(lines[index]!);
+    }
+  }
+  return lines.join('\n');
+}
+
+function renderedContent(rendered: string, itemIds: string[], ruleIds: Set<string>): string {
   // The renderer emits these tags and prefixes. User text cannot emit a framing tag.
-  return rendered
+  return (rendered.includes(ROTATION_PREFIX) ? stripRotationSyntax(rendered, itemIds, ruleIds) : rendered)
     .replace(/^<\/?(?:memory(?:-private)?|handoff|directives|recalled)(?: now="[^"\r\n]*")?>$/gm, '')
     .replace(/^[ \t]*- (?:#[a-z]\d+ \[[^\]\r\n]*\] |\[counterclaim\] |this session: )/gm, '');
 }
@@ -306,6 +357,9 @@ function dropRawCopies(
   const sessions = new Set(
     selectIn<{ session_id: string }>(db, 'SELECT DISTINCT session_id FROM records WHERE record_id IN', recordIds).map((r) => r.session_id),
   );
+  const ruleIds = new Set(matchesText
+    ? (db.prepare("SELECT item_id FROM items WHERE kind = 'rule'").all() as { item_id: string }[]).map((row) => row.item_id)
+    : []);
   const injIds: string[] = [];
   const injections = db.prepare(
     `SELECT injection_id, record_id, item_ids, staging_ids, handoff_from${matchesText ? ', rendered' : ''} FROM injections`,
@@ -318,12 +372,13 @@ function dropRawCopies(
     rendered?: string;
   }>;
   for (const i of injections) {
+    const itemIds = (JSON.parse(i.item_ids) as { item_id: string }[]).map((item) => item.item_id);
     if (
       recSet.has(i.record_id) ||
       (i.handoff_from !== null && sessions.has(i.handoff_from)) ||
       (JSON.parse(i.staging_ids) as string[]).some((s) => stagingIds.has(s)) ||
-      (JSON.parse(i.item_ids) as { item_id: string }[]).some((x) => taintedItems.has(x.item_id)) ||
-      (i.rendered !== undefined && matchesText?.(renderedContent(i.rendered)))
+      itemIds.some((id) => taintedItems.has(id)) ||
+      (i.rendered !== undefined && matchesText?.(renderedContent(i.rendered, itemIds, ruleIds)))
     ) injIds.push(i.injection_id);
   }
 
