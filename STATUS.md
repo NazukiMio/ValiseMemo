@@ -4,6 +4,18 @@ Maintained by the orchestrator session. Last updated: 2026-11-19.
 
 **Handoff:** the Codex stage table below has the current state. [The earlier handoff](handoff/orchestrator-handoff.md) explains the history through Grok Run 9. `MORNING.md` predates that handoff.
 
+## Pi open-source memory benchmark (results recorded 2026-11-19)
+
+The approved stage used paired, isolated Pi 1.5.2 lanes started from empty stores with one fixed synthetic evaluation and a USD 5 API-equivalent allowance per pair. Graphify had a separate archive control. The entry condition was the accepted Pi audit and the user's evaluation plan. Branch `codex/pi-memory-benchmark` starts at `83d77763f84b6168ba648032f8c3881fec6fe1ac`. The measured evaluation checkpoint is `8a356f2a4de068c5445614f28a677304f0105f9b`.
+
+| Task | Verification and outcome |
+| --- | --- |
+| [E-pi-1](handoff/tasks/E-pi-1.md) | Accepted at `e409909`. `node --test eval/benchmark/runner.test.mjs` passed seven checks. The common Pi stub and controlled gateway passed. Bounded retry and settlement fixes were verified through `21e1662`. |
+| [E-pi-2](handoff/tasks/E-pi-2.md) | Accepted lane qualification at `7be5160`. `bash eval/benchmark/backends/qualify.sh` completed both native backends against stubs. Real Grok took the Hindsight comparison through the historical schedule question before the budget guard stopped it. The Mem0 OSS pair completed all 17 turns per lane, with blind results and native storage probes. |
+| [E-archive-1](handoff/tasks/E-archive-1.md) | Accepted at `b864db5`. `python3 -B -m unittest discover -s eval/benchmark/archive -p 'test_*.py'` passed. Structural and real-Grok semantic iterations measured first indexing, incremental update and retrieval. |
+
+`npm test` passed 698 tests. `npm run typecheck` and `node lab/pi/e2e/e2e.mjs` passed. The [measured report](handoff/reports/E-pi-benchmark.md) records tool versions, artifact paths, timing, token receipts, blind scores, and the scope of native deletion. Hindsight's real privacy and forgetting results remain unavailable. The account billed amounts were unavailable. The separate integration cycle can branch from this checkpoint after approval.
+
 ## Codex Goal (accepted 2026-11-19)
 
 Complete synthetic Pi reply recording and one recorded Grok smoke, then audit the current Pi MVP and resolve evidenced blockers within its existing design. See [GPT.md](GPT.md) for role and model routing. This authorization supersedes the earlier milestone instructions to wait for permission to schedule Test or Audit. Keep Chinese milestone reports and request a decision if work needs a product scope, design, or data-scope change.
