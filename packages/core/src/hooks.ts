@@ -9,6 +9,7 @@ import { classifyIncoming, type HostRule } from './capture/host.ts';
 import { detectDirective, detectNewSessionRequest } from './capture/directives.ts';
 import { checkRollover, rollover, type RolloverConfig } from './capture/rollover.ts';
 import { logInjection } from './store/injections.ts';
+import { forgetGeneration } from './store/forget.ts';
 import { frozenProfile, type FrozenProfile } from './compile/profile.ts';
 import { HandleMap, renderMemoryBlock } from './retrieve/render.ts';
 import { resolveConfig, type RetrieveConfig } from './retrieve/config.ts';
@@ -20,13 +21,13 @@ import type { ItemRow } from './store/items.ts';
 import type { ModelClient } from './compile/model.ts';
 import { compile, compiledThrough, recordCompileError, uncompiledUserTurns, type CompileOptions, type CompileResult } from './compile/compile.ts';
 
-export interface SessionStartResult {
+export interface SessionProfile extends FrozenProfile {
+  /** Store generation at which this profile was selected. */
+  profileForgetGeneration: number;
+}
+
+export interface SessionStartResult extends SessionProfile {
   session_id: string;
-  /** Frozen for the whole session (05 §5.2 slot 2). Empty string until compile writes a snapshot. */
-  profile: string;
-  snapshot_id: string | null;
-  /** Items the profile was built from; recall leaves them out (they are already in the prompt). */
-  profileItemIds: string[];
   /** Handoff card from the previous logical session; always null until M2. */
   handoff: string | null;
   /** Short handles (#a3) for this logical session. */
@@ -46,12 +47,10 @@ function closeOpenSessions(db: Db, now: number): string[] {
 function openFresh(db: Db, hostSessionId: string | undefined, now: number): SessionStartResult {
   const session_id = openSession(db, hostSessionId, now);
   // A stale or missing snapshot gives a deterministic render of the current items (M-fix-12).
-  const p = frozenProfile(db);
   return {
     session_id,
-    profile: p.profile,
-    snapshot_id: p.snapshot_id,
-    profileItemIds: p.profileItemIds,
+    ...frozenProfile(db),
+    profileForgetGeneration: forgetGeneration(db),
     handoff: null,
     handles: new HandleMap(),
   };
@@ -314,8 +313,13 @@ export function sessionInjections(db: Db, sessionId: string): InjectionView[] {
 
 // ---- turn(): preTurn with compile (M2-min-1, 05 §5.11) ----
 
+export interface TurnInput extends PreTurnInput {
+  /** Pass the generation returned with the current profile, even when its snapshot_id is null. */
+  profileForgetGeneration?: number;
+}
+
 export interface TurnOptions {
-  /** Without a compiler, turn() is preTurn plus nothing. */
+  /** Optional compiler for rollover, catch-up and background compilation. */
   compiler?: ModelClient;
   compileOptions?: CompileOptions;
   /** parameters.md compile_every_turns: background compile once this many user messages are uncompiled. */
@@ -326,10 +330,10 @@ export interface TurnResult extends PreTurnResult {
   /** The compile that ran on rollover, before the new session's first injection. */
   compiled: CompileResult | null;
   /**
-   * Set when this turn rolled the logical session over: the new session's frozen profile (read after the
-   * rollover compile). The adapter puts it in the system prompt; null means keep the current one.
+   * The replacement system profile on rollover or invalidation by forgetting or a tier change.
+   * The adapter puts it in this turn's system prompt; null means keep the current one.
    */
-  profile: FrozenProfile | null;
+  profile: SessionProfile | null;
   /** A background incremental compile started after this turn, or null. It never rejects. */
   background: Promise<void> | null;
 }
@@ -367,7 +371,7 @@ async function safeCompile(db: Db, client: ModelClient, opts: CompileOptions | u
  * an incremental compile starts in the background when enough user messages are uncompiled. Compile failures
  * never reach the host.
  */
-export async function turn(db: Db, input: PreTurnInput, opts: TurnOptions = {}): Promise<TurnResult> {
+export async function turn(db: Db, input: TurnInput, opts: TurnOptions = {}): Promise<TurnResult> {
   const now = input.now ?? nowTs();
   const incoming = classifyIncoming(input.text, input.hostRules);
   let sessionId = input.session_id;
@@ -404,23 +408,35 @@ export async function turn(db: Db, input: PreTurnInput, opts: TurnOptions = {}):
     compiled = await safeCompile(db, opts.compiler, { now, ...opts.compileOptions });
   }
 
-  // A new logical session freezes the profile as it stands after the rollover compile (05 §5.11).
-  let profile: FrozenProfile | null = null;
-  if (rolledOver) {
-    profile = frozenProfile(db);
-  }
-  const res = preTurn(db, {
-    ...input,
-    now,
-    session_id: sessionId,
-    ...(handles && { handles }),
-    // Recall skips only items in both the old and the new profile: whichever one the host shows on this turn,
-    // nothing goes missing from it (an item may appear twice for one turn).
-    ...(profile && {
-      snapshot_id: profile.snapshot_id,
-      profileItemIds: (input.profileItemIds ?? []).filter((id) => profile!.profileItemIds.includes(id)),
-    }),
-    skipRolloverCheck: true,
+  // Select the profile and write the injection in one transaction. Another connection may have forgotten
+  // memory or restricted its visibility during a compile await.
+  const { res, profile } = tx(db, () => {
+    const generation = forgetGeneration(db);
+    const frozenItemIds = input.profileItemIds ?? [];
+    const invalidated =
+      (input.profileForgetGeneration !== undefined && input.profileForgetGeneration !== generation) ||
+      (!!input.snapshot_id && !db.prepare('SELECT 1 FROM profile_snapshots WHERE snapshot_id = ?').get(input.snapshot_id)) ||
+      (frozenItemIds.length > 0 && !!db.prepare(
+        "SELECT 1 FROM items WHERE item_id IN (SELECT value FROM json_each(?)) AND visibility <> 'open' LIMIT 1",
+      ).get(JSON.stringify(frozenItemIds)));
+    const profile = rolledOver || invalidated ? { ...frozenProfile(db), profileForgetGeneration: generation } : null;
+
+    const res = preTurn(db, {
+      ...input,
+      now,
+      session_id: sessionId,
+      ...(handles && { handles }),
+      ...(profile && {
+        snapshot_id: profile.snapshot_id,
+        // An ordinary rollover keeps the existing overlap rule for hosts switching profiles at the boundary.
+        // A refresh replaces the old profile on this turn, so recall uses its exact exclusion IDs.
+        profileItemIds: invalidated
+          ? profile.profileItemIds
+          : frozenItemIds.filter((id) => profile.profileItemIds.includes(id)),
+      }),
+      skipRolloverCheck: true,
+    });
+    return { res, profile };
   });
 
   let background: Promise<void> | null = null;

@@ -17,7 +17,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Box, Text } from '@earendil-works/pi-tui';
 import {
-  openStore, startSession, turn, endSession, idleCompile, loadEffectiveConfig, RecordingClient, type ModelClient, type RetrieveConfig, postTurn, sessionInjections, STATIC_INSTRUCTIONS, type Db, type HandleMap, type ToolEvent,
+  openStore, startSession, turn, endSession, idleCompile, loadEffectiveConfig, RecordingClient, type ModelClient, type RetrieveConfig, postTurn, sessionInjections, STATIC_INSTRUCTIONS, type Db, type SessionStartResult, type ToolEvent,
 } from '../../packages/core/src/index.ts';
 import {
   PiModelClient, DEFAULT_CHEAP_REASONING, DEFAULT_COMPILE_TIMEOUT_MS, DEFAULT_MAIN_REASONING, DEFAULT_SHUTDOWN_COMPILE_MS, reasoningFromEnv, type PiModelContext,
@@ -54,7 +54,7 @@ export default function valisememo(pi: ExtensionAPI): void {
   const config: Partial<RetrieveConfig> = { ...eff.config, ...(process.env.VALISE_TZ && { timezone: process.env.VALISE_TZ }) };
   const compileOptions = { config };
   let db: Db | undefined;
-  let session: { session_id: string; profile: string; snapshot_id: string | null; profileItemIds: string[]; handles: HandleMap } | undefined;
+  let session: SessionStartResult | undefined;
   let currentBlock: string | undefined;
   // The latest ctx Pi handed us; the compiler reads it at call time, so a background compile never uses a
   // ctx from an earlier event.
@@ -91,8 +91,7 @@ export default function valisememo(pi: ExtensionAPI): void {
       const p = idleCompile(db, compiler, { compileOptions, minTurns: idleMinTurns });
       if (p) background = p;
     });
-    const s = await startSession(store(), { hostSessionId: ctx.sessionManager.getSessionId() }, { compiler, compileOptions });
-    session = { session_id: s.session_id, profile: s.profile, snapshot_id: s.snapshot_id, profileItemIds: s.profileItemIds, handles: s.handles };
+    session = await startSession(store(), { hostSessionId: ctx.sessionManager.getSessionId() }, { compiler, compileOptions });
     currentBlock = undefined;
   });
 
@@ -100,6 +99,7 @@ export default function valisememo(pi: ExtensionAPI): void {
     track(ctx);
     idle?.cancel();
     if (event.messageType !== 'user' || !session) return;
+    currentBlock = undefined;
     const r = await turn(
       store(),
       {
@@ -107,12 +107,13 @@ export default function valisememo(pi: ExtensionAPI): void {
         text: event.prompt,
         snapshot_id: session.snapshot_id,
         profileItemIds: session.profileItemIds,
+        profileForgetGeneration: session.profileForgetGeneration,
         handles: session.handles,
         config,
       },
       { ...(compiler && { compiler }), compileOptions, compileEveryTurns },
     );
-    // Rollover inside the turn: a new logical session with its own handles and frozen profile.
+    // Rollover replaces the session and handles. In-place refresh replaces only the profile.
     session.session_id = r.session_id;
     session.handles = r.handles;
     if (r.profile) Object.assign(session, r.profile);

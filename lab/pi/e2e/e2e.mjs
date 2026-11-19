@@ -20,6 +20,7 @@ const requests = [];
 let n = 0;
 let phase = 'setup';
 let beforeCompileReply;
+let beforeChatReply;
 
 // Compile prompts are recognised by their first line (packages/prompts/*.md).
 const TASKS = [
@@ -42,7 +43,7 @@ function compileReply(task, user) {
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => (body += c));
-  req.on('end', () => {
+  req.on('end', async () => {
     const payload = JSON.parse(body || '{}');
     n++;
     const system = (payload.messages ?? []).filter((m) => m.role === 'system' || m.role === 'developer').map((m) => text(m.content)).join('\n');
@@ -50,7 +51,8 @@ const server = http.createServer((req, res) => {
     const user = text(payload.messages?.at(-1)?.content);
     const request = { ...payload, task, phase, raw: body };
     requests.push(request);
-    if (task !== 'chat') beforeCompileReply?.(requestFor(request));
+    if (task === 'chat') await beforeChatReply?.(request);
+    else beforeCompileReply?.(requestFor(request));
     if (phase === 'record-abort' && task !== 'chat') return; // Shutdown must abort the in-flight Pi call.
     const content = task === 'chat' ? `reply ${n}: noted.` : phase === 'record-bad-json' ? 'invalid JSON marker' :
       JSON.stringify(phase === 'record-bad-schema' ? { unexpected: '未验证的编译回复' } : compileReply(task, user));
@@ -254,6 +256,109 @@ async function checkRecording() {
 }
 
 
+async function checkActiveProfile() {
+  const forgotten = '我最近在学银纹小提琴';
+  const keep = '我每天早上喝燕麦拿铁';
+  const prompts = ['最近天色暗得很早。', '周末适合去哪散步？'];
+  for (const scenario of ['forget-snapshot', 'forget-deterministic', 'restrict-tier']) {
+    const root = smokeRoot();
+    const extraEnv = {
+      VALISE_DB: join(root, 'memory.db'),
+      VALISE_PI_SESSIONS: join(root, 'sessions'),
+      VALISE_IDLE_COMPILE_S: '0',
+    };
+    const db = core.openStore(extraEnv.VALISE_DB);
+    try {
+      const sessionId = core.openSession(db);
+      function fact(gist) {
+        const record = core.appendRecord(db, { session_id: sessionId, role: 'user', source: 'user', content: gist });
+        const item = core.createItem(db, {
+          partition: 'user', kind: 'fact', gist, importance: 3, source_type: 'user_stated', evidence: [record.record_id],
+        });
+        return { record, item };
+      }
+      const target = fact(forgotten);
+      const other = fact(keep);
+      const snapshot = scenario === 'forget-deterministic' ? null : core.saveSnapshot(
+        db, ['MODEL: ' + forgotten, keep].join('。'), [target.item.item_id, other.item.item_id], 40,
+      );
+
+      let mutationError;
+      beforeChatReply = async () => {
+        beforeChatReply = undefined;
+        try {
+          if (scenario === 'restrict-tier') {
+            assert.equal(await core.runCli(
+              ['--db', extraEnv.VALISE_DB, 'tier', target.item.item_id, 'private'],
+              { out() {} },
+            ), 0);
+          } else {
+            const result = core.forgetRecords(db, [target.record.record_id]);
+            assert.equal(result.itemsDeleted, 1);
+            assert.equal(result.snapshotsDropped, snapshot === null ? 0 : 1);
+          }
+        } catch (err) {
+          mutationError = err;
+        }
+      };
+
+      phase = scenario;
+      const result = await run(['--print', ...prompts], { extraEnv });
+      assert.ifError(mutationError);
+      assert.equal(result.code, 0, result.err);
+      const chats = requests.filter((request) => request.phase === scenario && request.task === 'chat');
+      assert.equal(chats.length, 2, scenario);
+      const systemProfile = (request) => /<memory-profile>\s*([\s\S]*?)\s*<\/memory-profile>/.exec(sys(request))?.[1] ?? '';
+      assert.match(systemProfile(chats[0]), /银纹小提琴/);
+      assert.match(systemProfile(chats[0]), snapshot === null ? /^- / : /^MODEL: /);
+      assert.match(systemProfile(chats[1]), /燕麦拿铁/);
+      assert.doesNotMatch(systemProfile(chats[1]), /银纹小提琴/);
+      assert.match(systemProfile(chats[1]), /^- /);
+
+      const rows = db.prepare(
+        `SELECT r.content, i.session_id, i.snapshot_id, i.rendered
+         FROM injections i JOIN records r ON r.record_id = i.record_id
+         WHERE r.content IN (?, ?) ORDER BY r.tick`,
+      ).all(...prompts);
+      assert.deepEqual(rows.map((row) => row.content), prompts);
+      assert.equal(rows[1].session_id, rows[0].session_id);
+      assert.equal(rows[1].snapshot_id, null);
+      assert.doesNotMatch(rows[1].rendered, /银纹小提琴/);
+      assert.equal(text(chats[1].messages.at(-1)?.content), rows[1].rendered);
+    } finally {
+      beforeChatReply = undefined;
+      db.close();
+    }
+  }
+  console.log('Pi refreshed forgotten snapshot, forgotten deterministic profile, and restricted tier in the same logical session');
+}
+
+
+async function checkFailedTurnBlock() {
+  const root = smokeRoot();
+  const extraEnv = { VALISE_DB: join(root, 'memory.db'), VALISE_PI_SESSIONS: join(root, 'sessions') };
+  const db = core.openStore(extraEnv.VALISE_DB);
+  try {
+    beforeChatReply = () => {
+      beforeChatReply = undefined;
+      db.exec("CREATE TRIGGER fail_injection BEFORE INSERT ON injections BEGIN SELECT RAISE(ABORT, 'test injection failure'); END");
+    };
+    phase = 'failed-turn-block';
+    const result = await run(['--print', '最近天色暗得很早。', '周末适合去哪散步？'], { extraEnv });
+    assert.equal(result.code, 0, result.err);
+    const chats = requests.filter((request) => request.phase === phase && request.task === 'chat');
+    assert.equal(chats.length, 2);
+    assert.match(text(chats[0].messages.at(-1)?.content), /^<memory now=/);
+    assert.ok(chats[1].messages.every((message) => !text(message.content).includes('<memory now=')));
+    assert.equal(db.prepare('SELECT count(*) AS n FROM injections').get().n, 1);
+  } finally {
+    beforeChatReply = undefined;
+    db.close();
+  }
+  console.log('Pi dropped the previous memory block when preparation of the next turn failed');
+}
+
+
 const results = [];
 try {
   phase = 'run1';
@@ -350,6 +455,8 @@ try {
   assert.match(sys(chats[4]), /<memory-profile>[^<]*年糕/);
   assert.ok(!existsSync(join(tmp, 'compile-recordings')), 'without a record directory, Pi must leave no recordings');
   await checkRecording();
+  await checkActiveProfile();
+  await checkFailedTurnBlock();
   console.log('E2E PASS');
 } finally {
   server.close();
