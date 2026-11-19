@@ -99,12 +99,26 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     else if (pool.has(parentId)) roots.add(parentId);
   }
 
+  // M-fix-18: for a private item, an alias counts only if it does not also occur in an open memory (gist, condition,
+  // detail or aliases): a word that names an open memory (a person, a place) is everyday vocabulary, not the
+  // private topic. All eligible open rows count, including profile items excluded from the pool.
+  let openTerms: Set<string>[] | null = null;
+  const inOpenItem = (alias: Analysis): boolean => {
+    openTerms ??= rows.filter((r) => r.visibility === 'open').map((r) => new Set(analyze(indexText(r)).terms.map((t) => t.term)));
+    const want = alias.terms.map((t) => t.term);
+    return want.length > 0 && openTerms.some((set) => want.every((t) => set.has(t)));
+  };
+  const aliasesFor = (it: ItemRow): Analysis[] => {
+    const all = aliasesOf(it).map(analyze);
+    return it.visibility === 'private' ? all.filter((a) => !inOpenItem(a)) : all;
+  };
+
   const mayShow = (id: string, relevance: number): boolean => {
     const it = pool.get(id)!.item;
     // The user themself brought the topic up: their own message touches the item's topic (05 §5.3, M-fix-14).
     const topic =
       input.trigger === 'user_message' &&
-      topicMatch(queryAnalysis, pool.get(id)!.text, cfg.use_relevance_threshold, aliasesOf(it).map(analyze));
+      topicMatch(queryAnalysis, pool.get(id)!.text, cfg.use_relevance_threshold, aliasesFor(it));
     // 06 §6.2: sealed is never injected; private only on topic (M-priv-1).
     if (it.visibility === 'sealed') return false;
     if (it.visibility === 'private' && !topic) return false;

@@ -39,13 +39,17 @@ export function neutralizeKinship(text: string, userTexts: string[]): { text: st
 
 // ---- the assistant's advice is not the user's memory (M-fix-16, T-smoke-1 run 6) ----
 
+/** A clause is dropped only if less than this share of its content keys is in the cited user records (M-fix-18). */
+export const ADVICE_SUPPORT_MAX = 0.45;
+
 // Clause boundaries: CJK punctuation always; Latin , ; . ! ? only before a space or the end (so 4.5 stays whole).
 const CLAUSE = /([，；。！？]|[,;.!?](?=\s|$))/;
 
 /**
  * Drops clauses of a user_stated text that were copied from the assistant's own words. A clause's novel keys are
  * its content keys (subject marker removed, as in `sharesContent`) that no cited user record has; the clause is
- * dropped when at least SHARED_MIN of them appear in one assistant record. Paraphrase that matches neither side
+ * dropped when less than ADVICE_SUPPORT_MAX of its keys are the user's AND at least SHARED_MIN of its novel keys
+ * appear in one assistant record. Paraphrase that matches neither side
  * stays (not caught by design). If every clause would go, nothing is dropped and `allDropped` is set: the caller
  * then treats the candidate as the assistant's inference. `dropped` lists the matching assistant record per
  * dropped clause (ids only).
@@ -65,8 +69,12 @@ export function dropAssistantClauses(
   const assistantKeys = assistants.map((a) => ({ id: a.id, keys: contentKeys(lookupQuery(a.text)) }));
   const fromAssistant = (body: string): string | null => {
     if (!body.trim()) return null;
-    const novel = [...contentKeys(lookupQuery(body))].filter((k) => !userKeys.has(k));
+    const all = [...contentKeys(lookupQuery(body))];
+    const novel = all.filter((k) => !userKeys.has(k));
     if (novel.length < SHARED_MIN) return null;
+    // Keep when in doubt (M-fix-18): a clause mostly supported by the user's own words is the user's fact, even
+    // when the model used the assistant's echo of it (改到 for the user's 改成). Run 8: echoes 0.57-0.70, advice ≤ 0.38.
+    if ((all.length - novel.length) / all.length >= ADVICE_SUPPORT_MAX) return null;
     for (const a of assistantKeys) if (novel.filter((k) => a.keys.has(k)).length >= SHARED_MIN) return a.id;
     return null;
   };
