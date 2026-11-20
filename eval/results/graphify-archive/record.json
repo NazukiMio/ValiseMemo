@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "runId": "graphify-archive",
+  "kind": "archive_retrieval",
+  "date": "2026-11-19",
+  "evidence": "report_only",
+  "input": {
+    "fixtureId": "pi-memory-zh-v1 planted user turns",
+    "fixtureSha256": "b62867a39c2e15715af9ded2acb94444126315615cf9378ea2a387a84695d846",
+    "rubricSha256": "d8b4d48846d7b1be1aa75b4c5cab61269f031be0a96fe4e88f7c145d5faa07d1",
+    "systemPromptSha256": null,
+    "protocolSha256": null,
+    "exportedMarkdownSha256": [
+      "b05201f4ed8bb8c4f7856490a8f854371df49bbe12b02db117deeedd65dd79a9",
+      "8b1883929297497025770af508baf347c764b4eb1902f040f68465d8567060c3"
+    ]
+  },
+  "conditions": {
+    "graphify": "0.9.106",
+    "semanticModel": "grok-4.7",
+    "keywordSearch": "rg -i -F -n with per-question literal anchors",
+    "graphifySearch": "unmodified question with Chinese segmentation and --no-doc-demotion",
+    "runCheckpoint": "8a356f2a4de068c5445614f28a677304f0105f9b"
+  },
+  "measures": {
+    "plantingTurns": 7,
+    "positiveProbesInitial": 4,
+    "positiveProbesUpdated": 6,
+    "emptyControls": 2,
+    "keyword": {
+      "directEvidenceInitial": 4,
+      "directEvidenceUpdated": 6,
+      "modelCalls": 0
+    },
+    "graphifyMarkdown": {
+      "directEvidenceInitial": 0,
+      "directEvidenceUpdated": 0,
+      "indexInitialMs": 1680,
+      "indexAppendMs": 250,
+      "modelCalls": 0
+    },
+    "graphifySemantic": {
+      "directEvidenceInitial": 1,
+      "directEvidenceUpdated": 1,
+      "relationshipsFound": 2,
+      "targetRelationships": 3,
+      "indexInitialMs": 34359,
+      "indexAppendMs": 13524,
+      "modelCalls": 2,
+      "estimatedUsd": 0.028126
+    },
+    "privacyResult": null,
+    "forgetResult": null,
+    "billedUsd": null
+  },
+  "sources": [
+    {
+      "name": "E-archive-1.md",
+      "repositoryPath": "../../../handoff/reports/E-archive-1.md",
+      "sha256": "5f5c7693f560b2a9e737bbf827fc2a5214e5e1986401b34c3f196a83ee67f384",
+      "sourceTree": "6893e04c424c589374e742241c6c5374d6849a81"
+    }
+  ],
+  "retainedRawArtifacts": null,
+  "probesFile": null,
+  "modelCallsFile": null
+}

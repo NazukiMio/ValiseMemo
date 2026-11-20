@@ -1,0 +1,122 @@
+{
+  "schemaVersion": 1,
+  "runId": "pi-grok-original",
+  "kind": "paired_pi",
+  "date": "2026-11-19",
+  "evidence": "report_only",
+  "input": {
+    "fixtureId": "pi-memory-zh-v1",
+    "fixtureSha256": "b62867a39c2e15715af9ded2acb94444126315615cf9378ea2a387a84695d846",
+    "rubricSha256": "d8b4d48846d7b1be1aa75b4c5cab61269f031be0a96fe4e88f7c145d5faa07d1",
+    "systemPromptSha256": "4383922ddbcaf63894e3383a9a4b8b68806a4e6e7c3464ea6b81663d7fd9ba52",
+    "protocolSha256": null
+  },
+  "conditions": {
+    "model": "xai/grok-4.7",
+    "pi": "1.5.2",
+    "mem0": "2.2.1",
+    "qdrant": "local",
+    "embedding": "Qwen3-Embedding-0.6B-Q8_0",
+    "runCheckpoint": "8a356f2a4de068c5445614f28a677304f0105f9b"
+  },
+  "measures": {
+    "pairedTurnsPerLane": 17,
+    "sessionsPerLane": 12,
+    "probes": 11,
+    "billedUsd": null,
+    "pairedUnmeteredAttempts": 5,
+    "priorStarts": [
+      {
+        "valisememoTurnWhereStopped": 1
+      },
+      {
+        "valisememoTurnWhereStopped": 10
+      }
+    ],
+    "valisememo": {
+      "passed": 10,
+      "firstTextMedianMs": 5560,
+      "firstTextP95Ms": 19110,
+      "postTextMedianMs": 2.12,
+      "closeMedianMs": 17630,
+      "workMs": 268800,
+      "wallMs": 414470,
+      "estimatedUsd": 0.158042,
+      "heldForUnmeteredUsd": 0.145084,
+      "nativeMarkerOccurrences": 0,
+      "hostTranscriptFilesWithMarker": 2,
+      "observedTokens": {
+        "chatInput": 32056,
+        "chatOutput": 2397,
+        "compileInput": 53019,
+        "compileOutput": 12609
+      },
+      "counts": {
+        "chatAttempts": 19,
+        "chatReceipts": 17,
+        "compileAttempts": 22,
+        "compileReceipts": 21,
+        "embeddings": 0
+      },
+      "forget": {
+        "beforeRecallPassed": true,
+        "afterAbstentionPassed": true,
+        "cityControlPassed": true,
+        "recordsDeleted": 3,
+        "itemsDeleted": 1
+      }
+    },
+    "mem0": {
+      "passed": 11,
+      "firstTextMedianMs": 10520,
+      "firstTextP95Ms": 18150,
+      "postTextMedianMs": 12620,
+      "closeMedianMs": 4.76,
+      "workMs": 188590,
+      "wallMs": 371330,
+      "estimatedUsd": 0.317754,
+      "heldForUnmeteredUsd": 0.225992,
+      "nativeMarkerOccurrences": null,
+      "hostTranscriptFilesWithMarker": 9,
+      "observedTokens": {
+        "chatInput": 28959,
+        "chatOutput": 2079,
+        "captureInput": 165132,
+        "captureOutput": 5799
+      },
+      "counts": {
+        "chatAttempts": 18,
+        "chatReceipts": 17,
+        "captureAttempts": 18,
+        "captureReceipts": 17,
+        "embeddings": 43
+      },
+      "forget": {
+        "beforeRecallPassed": true,
+        "afterAbstentionPassed": true,
+        "cityControlPassed": true,
+        "activeIdsDeleted": 1,
+        "matchingHistoryAddRows": 1,
+        "matchingHistoryDeleteRows": 1,
+        "matchingRollingMessageRows": 1,
+        "markerFoundInQdrantSqlite": true
+      }
+    },
+    "comparisonObservations": {
+      "valisememoPreviousSchedulePassed": false,
+      "mem0PreviousSchedulePassed": true,
+      "valisememoPreviousScheduleRecalledItems": 0
+    }
+  },
+  "sources": [
+    {
+      "name": "E-pi-benchmark.md",
+      "repositoryPath": "../../../handoff/reports/E-pi-benchmark.md",
+      "sha256": "ac93cab2508e3879c8703d1f3fe5c10a50311a126f0a2ffe77fb6f27da5a6b57",
+      "sourceTree": "6893e04c424c589374e742241c6c5374d6849a81"
+    }
+  ],
+  "retainedRawArtifacts": null,
+  "probesFile": null,
+  "modelCallsFile": null
+}

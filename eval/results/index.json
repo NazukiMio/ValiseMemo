@@ -26,6 +26,30 @@
       "record": "pi-grok-recall-hardening/record.json"
     },
     {
+      "runId": "pi-grok-original",
+      "kind": "paired_pi",
+      "evidence": "report_only",
+      "record": "pi-grok-original/record.json"
+    },
+    {
+      "runId": "pi-grok-hindsight-partial",
+      "kind": "partial_paired_pi",
+      "evidence": "report_only",
+      "record": "pi-grok-hindsight-partial/record.json"
+    },
+    {
+      "runId": "graphify-archive",
+      "kind": "archive_retrieval",
+      "evidence": "report_only",
+      "record": "graphify-archive/record.json"
+    },
+    {
+      "runId": "pi-grok-recorded-smoke",
+      "kind": "single_pi_smoke",
+      "evidence": "report_only",
+      "record": "pi-grok-recorded-smoke/record.json"
+    },
+    {
       "runId": "compile-grok-reference",
       "kind": "compile_diagnostic",
       "evidence": "report_only",

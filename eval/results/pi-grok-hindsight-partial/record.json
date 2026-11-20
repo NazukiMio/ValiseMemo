@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "runId": "pi-grok-hindsight-partial",
+  "kind": "partial_paired_pi",
+  "date": "2026-11-19",
+  "evidence": "report_only",
+  "input": {
+    "fixtureId": "pi-memory-zh-v1",
+    "fixtureSha256": "b62867a39c2e15715af9ded2acb94444126315615cf9378ea2a387a84695d846",
+    "rubricSha256": "d8b4d48846d7b1be1aa75b4c5cab61269f031be0a96fe4e88f7c145d5faa07d1",
+    "systemPromptSha256": "4383922ddbcaf63894e3383a9a4b8b68806a4e6e7c3464ea6b81663d7fd9ba52",
+    "protocolSha256": null
+  },
+  "conditions": {
+    "model": "xai/grok-4.7",
+    "pi": "1.5.2",
+    "hindsight": "self-hosted platform and native Pi extension",
+    "runCheckpoint": "8a356f2a4de068c5445614f28a677304f0105f9b",
+    "combinedAdmissionLimitUsd": 5
+  },
+  "measures": {
+    "plannedProbesPerLane": 11,
+    "commonScorableProbes": 5,
+    "billedUsd": null,
+    "valisememo": {
+      "complete": true,
+      "completedTurns": 17,
+      "passedAcrossFullLane": 9,
+      "commonProbesPassed": 4,
+      "firstTextMedianOnSharedPromptsMs": 9370,
+      "firstTextP95OnSharedPromptsMs": 15630,
+      "nativeMarkerOccurrences": 0
+    },
+    "hindsight": {
+      "complete": false,
+      "initialCompletedPlantingTurns": 7,
+      "initialPostCloseTimeoutMs": 90000,
+      "retryReachedProbe": "previous schedule",
+      "commonProbesPassed": 5,
+      "firstTextMedianOnSharedPromptsMs": 23930,
+      "firstTextP95OnSharedPromptsMs": 38430,
+      "forgetReceipt": null,
+      "cityGiftSuppressionPassed": true,
+      "deskMatSleepSuppressionPassed": null
+    },
+    "sharedTimingPrompts": 11,
+    "meteredAcrossAttemptsUsd": 1.421294,
+    "meteredAndHeldAcrossAttemptsUsd": 4.771426
+  },
+  "sources": [
+    {
+      "name": "E-pi-benchmark.md",
+      "repositoryPath": "../../../handoff/reports/E-pi-benchmark.md",
+      "sha256": "ac93cab2508e3879c8703d1f3fe5c10a50311a126f0a2ffe77fb6f27da5a6b57",
+      "sourceTree": "6893e04c424c589374e742241c6c5374d6849a81"
+    },
+    {
+      "name": "E-pi-retire.md",
+      "repositoryPath": "../../../handoff/reports/E-pi-retire.md",
+      "sha256": "de6097d6497228200c90514dd88924f0e9de8cd131fc3bb3c7123286d4e41a46",
+      "sourceTree": "6893e04c424c589374e742241c6c5374d6849a81"
+    }
+  ],
+  "retainedRawArtifacts": null,
+  "probesFile": null,
+  "modelCallsFile": null
+}
