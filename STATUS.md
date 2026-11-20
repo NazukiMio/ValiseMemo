@@ -4,6 +4,12 @@ Maintained by the orchestrator session. Last updated: 2026-11-20.
 
 **Handoff:** the Codex stage table below has the current state. [The earlier handoff](handoff/orchestrator-handoff.md) explains the history through Grok Run 9. `MORNING.md` predates that handoff.
 
+## GPT-OSS Pi memory comparison (closed 2026-11-20)
+
+The approved local comparison started on `codex/pi-gptoss-benchmark` from `1a48dae0f23088d03d5ac04babc669ef77cb3ad2`. The two fresh Pi 1.5.2 lanes completed 17 turns each. ValiseMemo and Mem0 OSS both scored 9/11 in an independent blind review. The separate `low` compiler run scored 37/46 and failed two critical checks. The original stream classifier flagged completed streams, with lane completion verified from independent downstream records and a live recheck of the fixed relay. The confirmed port-8000 listener was stopped after artifacts were saved, and the port was released.
+
+`bash eval/benchmark/backends/qualify.sh` completed both stub lanes. The benchmark regression suites passed 16 checks, the frozen compiler runner passed six checks, and `npm test` passed 725 checks. The measured local command, probe results, receipt paths and shutdown evidence are in [E-pi-gptoss](handoff/reports/E-pi-gptoss.md). Final measured checkpoint `b6b29ec358c7c5778f6f705c1aea263ed1bd8b53`.
+
 ## Local-only memory and recall generalization
 
 | Stage | Branch and entry | Verification and checkpoint |
