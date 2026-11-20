@@ -1,5 +1,7 @@
 # ValiseMemo 设计文档
 
+[项目入口](../README.md) · [中文使用说明](zh/README.md) · [测试报告](testing/report.md)
+
 > 状态：**v1 设计草案**（2026-11-17）。由 v0 概念稿重写而来，v0 原文保留在 [archive/v0-concept/](archive/v0-concept/)。
 
 ValiseMemo 是一套给**个人助理 / 伴侣型 Agent** 用的长期记忆层。它不训练模型，只在 harness 层管三件事：**写什么、存在哪、每轮往上下文里放什么**。
@@ -23,6 +25,7 @@ ValiseMemo 是一套给**个人助理 / 伴侣型 Agent** 用的长期记忆层�
 - [同类方案对照](appendix/prior_art.md)：Hermes Agent、OpenClaw 的做法与常见问题
 - [测试素材导出提示词](appendix/export_prompt.md)：从现有 Hermes 助理导出病例数据的提示词，以及导出结果的定位
 - [v0 → v1 变更记录](appendix/v0_to_v1.md)：改了什么、为什么改
+- [编译提示维护](development/compile-prompts.md)：运行时提示、固定示例和合成回放样本的维护边界
 
 ## 术语表
 

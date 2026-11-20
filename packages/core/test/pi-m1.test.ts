@@ -1,4 +1,4 @@
-// M-pi-1: compile through Pi's model registry (fake registry here; real Pi in lab/pi/e2e), turn() handing the
+// M-pi-1: compile through Pi's model registry (fake registry here; real Pi in eval/harnesses/pi/e2e), turn() handing the
 // new frozen profile to the adapter after a rollover, and endSession() for host shutdown. Invented content.
 
 import { test, describe } from 'node:test';

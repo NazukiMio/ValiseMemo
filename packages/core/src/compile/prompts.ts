@@ -15,8 +15,6 @@ function read(name: string): string {
   return t;
 }
 
-export const FIXTURES_DIR = new URL('../../../prompts/fixtures/', import.meta.url).pathname;
-
 /** Renders `<task>.md` with `<task>.examples.json` and the given values. */
 export function buildRequest(task: CompileTask, values: Record<string, string>): ModelRequest {
   const template = read(`${task}.md`);

@@ -1,0 +1,16 @@
+{"range":"workshop","task":"extract","outcome":"ok","wallMs":13296,"inputTokens":2197,"outputTokens":432,"reasoningTokens":null}
+{"range":"workshop","task":"merge","outcome":"ok","wallMs":1318,"inputTokens":653,"outputTokens":23,"reasoningTokens":null}
+{"range":"workshop","task":"profile","outcome":"ok","wallMs":3767,"inputTokens":535,"outputTokens":122,"reasoningTokens":null}
+{"range":"home","task":"extract","outcome":"ok","wallMs":18012,"inputTokens":2309,"outputTokens":628,"reasoningTokens":null}
+{"range":"home","task":"merge","outcome":"ok","wallMs":1345,"inputTokens":682,"outputTokens":23,"reasoningTokens":null}
+{"range":"home","task":"profile","outcome":"ok","wallMs":4888,"inputTokens":609,"outputTokens":184,"reasoningTokens":null}
+{"range":"fieldwork","task":"extract","outcome":"ok","wallMs":4462,"inputTokens":2289,"outputTokens":97,"reasoningTokens":null}
+{"range":"fieldwork","task":"merge","outcome":"ok","wallMs":1392,"inputTokens":688,"outputTokens":23,"reasoningTokens":null}
+{"range":"fieldwork","task":"profile","outcome":"ok","wallMs":4833,"inputTokens":609,"outputTokens":184,"reasoningTokens":null}
+{"range":"correction","task":"extract","outcome":"ok","wallMs":6926,"inputTokens":2070,"outputTokens":256,"reasoningTokens":null}
+{"range":"correction","task":"merge","outcome":"ok","wallMs":2081,"inputTokens":756,"outputTokens":48,"reasoningTokens":null}
+{"range":"correction","task":"merge","outcome":"ok","wallMs":1314,"inputTokens":646,"outputTokens":23,"reasoningTokens":null}
+{"range":"correction","task":"profile","outcome":"ok","wallMs":5280,"inputTokens":605,"outputTokens":180,"reasoningTokens":null}
+{"range":"forget-rewrite","task":"rewrite","outcome":"ok","wallMs":1179,"inputTokens":345,"outputTokens":19,"reasoningTokens":null}
+{"range":"forget-rewrite","task":"extract","outcome":"ok","wallMs":2220,"inputTokens":2013,"outputTokens":12,"reasoningTokens":null}
+{"range":"forget-rewrite","task":"profile","outcome":"ok","wallMs":5419,"inputTokens":622,"outputTokens":179,"reasoningTokens":null}

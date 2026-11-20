@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { streamSimple } from '../../../lab/pi/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js';
+import { streamSimple } from '../../harnesses/pi/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js';
 import { localFetch } from './observe-fetch.mjs';
 
 export default function localProvider(pi: ExtensionAPI): void {

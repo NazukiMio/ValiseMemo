@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "runId": "pi-grok-recall-hardening",
+  "kind": "paired_pi",
+  "date": "2026-11-19",
+  "evidence": "report_only",
+  "input": {
+    "fixtureId": "pi-memory-zh-v1",
+    "fixtureSha256": null,
+    "rubricSha256": null,
+    "systemPromptSha256": null,
+    "protocolSha256": null
+  },
+  "conditions": {
+    "model": "xai/grok-4.7",
+    "pi": "1.5.2",
+    "mem0": "2.2.1",
+    "qdrant": "local",
+    "embedding": "Qwen3-Embedding-0.6B-Q8_0",
+    "runCheckpoint": "32fb4232e7c0f3fc6d89c8a98cc7a15e66879430"
+  },
+  "measures": {
+    "pairedTurnsPerLane": 17,
+    "probes": 11,
+    "billedUsd": null,
+    "valisememo": {
+      "passed": 11,
+      "firstTextMedianMs": 2570,
+      "firstTextP95Ms": 10590,
+      "postTextMedianMs": 1.87,
+      "closeMedianMs": 8890,
+      "workMs": 149040,
+      "wallMs": 211200,
+      "estimatedUsd": 0.158268,
+      "nativeMarkerOccurrences": 0,
+      "hostTranscriptFilesWithMarker": 2,
+      "counts": {
+        "chat": 17,
+        "compile": 20,
+        "embeddings": 0
+      }
+    },
+    "mem0": {
+      "passed": 11,
+      "firstTextMedianMs": 2790,
+      "firstTextP95Ms": 7420,
+      "postTextMedianMs": 5090,
+      "closeMedianMs": 4.47,
+      "workMs": 85920,
+      "wallMs": 158780,
+      "estimatedUsd": 0.337066,
+      "nativeMarkerOccurrences": null,
+      "hostTranscriptFilesWithMarker": 9,
+      "counts": {
+        "chat": 17,
+        "capture": 17,
+        "embeddings": 44
+      }
+    }
+  },
+  "sources": [
+    {
+      "name": "T-recall-1.md",
+      "repositoryPath": "../../../handoff/reports/T-recall-1.md",
+      "sha256": "5a0e18343b27db7e7b121f999a074f1bf257c5489e5630b89d1965fdb83aa2bd",
+      "sourceTree": "606b1c4d2cd1e6542720572a9aeb7f4f4f425930"
+    }
+  ],
+  "retainedRawArtifacts": null,
+  "probesFile": null,
+  "modelCallsFile": null
+}

@@ -13,8 +13,9 @@ import {
 
 const PINNED_PI = '1.5.2';
 const STUB_MODEL = 'valise-fake/echo';
-const labPi = join(repo, 'lab/pi/node_modules/.bin/pi');
-const fakeProvider = join(repo, 'lab/pi/e2e/fake-provider.ts');
+const piHarness = join(repo, 'eval/harnesses/pi');
+const pinnedPi = join(piHarness, 'node_modules/.bin/pi');
+const fakeProvider = join(piHarness, 'e2e/fake-provider.ts');
 const systemPrompt = join(here, 'system.md');
 const fixturePath = join(here, 'fixture.json');
 const rubricPath = join(here, 'rubric.json');
@@ -88,7 +89,7 @@ async function runHelper(lane, key, scope, artifacts, timeoutMs, extraEnv = {}) 
 }
 
 function piInvocation(lane, scope, config) {
-  const cli = lane.executable ? scope.command(lane) : { executable: labPi, args: [] };
+  const cli = lane.executable ? scope.command(lane) : { executable: pinnedPi, args: [] };
   const extensions = [config.stub ? fakeProvider : join(here, 'gateway-provider.ts'),
     ...(lane.extensions ?? []).map(scope.path)];
   const flags = [

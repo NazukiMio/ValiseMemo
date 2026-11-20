@@ -1,0 +1,146 @@
+{
+  "schemaVersion": 1,
+  "runId": "compile-gptoss-default",
+  "kind": "compile_diagnostic",
+  "evidence": "artifact_verified",
+  "date": "2026-11-20",
+  "input": {
+    "fixtureId": "frozen-compile-suite",
+    "fixtureSha256": "32efb1d66d280ec8099ae30d30659f3c6320fc47999cd855a39723b83fabba3e",
+    "rubricSha256": null,
+    "systemPromptSha256": null,
+    "protocolSha256": "104266ad2cb3cfcd674c1603f72e822e1b6003897ab77a5dacc4f26dbe7fa12b"
+  },
+  "version": {
+    "runtime": "Rapid-MLX",
+    "runBase": "1a48dae0f23088d03d5ac04babc669ef77cb3ad2"
+  },
+  "conditions": {
+    "model": "mlx-community/gpt-oss-20b-MXFP4-Q8",
+    "reasoning": "server-default",
+    "outputLimit": 4096,
+    "requestTimeoutMs": 180000,
+    "review": "unblinded semantic review"
+  },
+  "sources": [
+    {
+      "name": "packet.json",
+      "sha256": "553d5e50beca70ded01eabaaf7452cd940c1d74b9b723a421ef6ec6f7c9ee056"
+    },
+    {
+      "name": "summary.json",
+      "sha256": "708f6718b1e5f7b0d142cb9603d45a24870b5dee9b0373418f74b00a6dcd6eac"
+    },
+    {
+      "name": "semantic-review.json",
+      "sha256": "07c7e92394ee04b661ff4f1b8823820484ffd42013a7a97a24c6050da5ac4a48"
+    },
+    {
+      "name": "reviewed-summary.json",
+      "sha256": "9610a39e35f3f3ded84e85a1c8b08fefe32f0c67bc9553d2861cc084cfc89684"
+    },
+    {
+      "name": "E-pi-gptoss.md",
+      "repositoryPath": "../../../handoff/reports/E-pi-gptoss.md",
+      "sha256": "0c01bae0b24cae040f3c7ee3c71503c46b5bbd4f7561a311e0df983eddd52dbb",
+      "sourceTree": "606b1c4d2cd1e6542720572a9aeb7f4f4f425930"
+    }
+  ],
+  "measures": {
+    "ordinary": {
+      "passed": 31,
+      "total": 46
+    },
+    "criticalPassed": 6,
+    "criticalTotal": 7,
+    "calls": 16,
+    "compileWaitMs": 77832,
+    "inputTokens": 17628,
+    "outputTokens": 2433,
+    "reasoningTokens": null,
+    "fieldworkOrdinaryPassed": 0,
+    "operationalFailures": [],
+    "byTask": {
+      "extract": {
+        "calls": 5,
+        "successful": 5,
+        "wallMs": 44916,
+        "inputTokens": 10878,
+        "outputTokens": 1425,
+        "reasoningTokens": null
+      },
+      "merge": {
+        "calls": 5,
+        "successful": 5,
+        "wallMs": 7450,
+        "inputTokens": 3425,
+        "outputTokens": 140,
+        "reasoningTokens": null
+      },
+      "profile": {
+        "calls": 5,
+        "successful": 5,
+        "wallMs": 24187,
+        "inputTokens": 2980,
+        "outputTokens": 849,
+        "reasoningTokens": null
+      },
+      "rewrite": {
+        "calls": 1,
+        "successful": 1,
+        "wallMs": 1179,
+        "inputTokens": 345,
+        "outputTokens": 19,
+        "reasoningTokens": null
+      }
+    }
+  },
+  "ranges": {
+    "workshop": {
+      "wallMs": 18411,
+      "remainingRecords": 0,
+      "candidates": 5
+    },
+    "home": {
+      "wallMs": 24274,
+      "remainingRecords": 0,
+      "candidates": 7
+    },
+    "fieldwork": {
+      "wallMs": 10699,
+      "remainingRecords": 0,
+      "candidates": 1
+    },
+    "correction": {
+      "wallMs": 15622,
+      "remainingRecords": 0,
+      "candidates": 3
+    },
+    "forget-rewrite": {
+      "wallMs": 8826,
+      "remainingRecords": 0,
+      "candidates": 0
+    }
+  },
+  "deletion": {
+    "receipt": {
+      "records": 2,
+      "itemsDeleted": 0,
+      "queued": 1,
+      "residueMayRemain": false
+    },
+    "item": "m17",
+    "queuedTombstone": true,
+    "removedRecords": true,
+    "rewriteCalls": 1,
+    "checkpointed": true,
+    "residue": {
+      "db": [],
+      "wal": [],
+      "shm": [],
+      "products": []
+    }
+  },
+  "probesFile": "probes.jsonl",
+  "modelCallsFile": "model-calls.jsonl"
+}

@@ -378,8 +378,8 @@ export function makeGateway({ model, stream, token = randomBytes(32).toString('h
 }
 
 async function main() {
-  const { ModelRuntime, getAgentDir } = await import('../../../lab/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js');
-  const { ReadOnlyAuthStorage } = await import('../../../lab/pi/node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js');
+  const { ModelRuntime, getAgentDir } = await import('../../harnesses/pi/node_modules/@earendil-works/pi-coding-agent/dist/index.js');
+  const { ReadOnlyAuthStorage } = await import('../../harnesses/pi/node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js');
   const runtime = await ModelRuntime.create({
     credentials: new ReadOnlyAuthStorage(join(getAgentDir(), 'auth.json')),
     modelsPath: null,

@@ -1,7 +1,7 @@
 // End-to-end check of the ValiseMemo Pi extension in real Pi, against a local stub model.
 // The stub also answers compile requests (extract / merge / profile) with valid JSON, so compile runs through
 // Pi's own model registry (M-pi-1).
-// Usage: node lab/pi/e2e/e2e.mjs   (from the repo root, after `cd lab/pi && npm ci`)
+// Usage: node eval/harnesses/pi/e2e/e2e.mjs   (from the repo root, after `npm ci --prefix eval/harnesses/pi`)
 import http from 'node:http';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,8 +11,8 @@ import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const LAB = join(HERE, '..');
-const ROOT = join(LAB, '..', '..');
+const HARNESS = join(HERE, '..');
+const ROOT = join(HARNESS, '..', '..', '..');
 const tmp = mkdtempSync(join(tmpdir(), 'valise-e2e-'));
 const tempRoots = [tmp];
 const core = await import(join(ROOT, 'packages/core/src/index.ts'));
@@ -88,7 +88,7 @@ const run = (args, { openStdin = false, limitMs = 60_000, extraEnv = {} } = {}) 
   return new Promise((resolve) => {
     import('node:child_process').then(({ spawn }) => {
       // openStdin: an inherited, never-closed, non-TTY stdin (a tool shell); run.sh must not wait on it (M-fix-11).
-      const p = spawn(join(LAB, 'run.sh'), ['-e', join(HERE, 'fake-provider.ts'), '--model', 'valise-fake/echo', ...args], { env: { ...env, ...extraEnv }, stdio: [openStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+      const p = spawn(join(HARNESS, 'run.sh'), ['-e', join(HERE, 'fake-provider.ts'), '--model', 'valise-fake/echo', ...args], { env: { ...env, ...extraEnv }, stdio: [openStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
       let out = '', err = '';
       p.stdout.on('data', (d) => (out += d));
       p.stderr.on('data', (d) => (err += d));

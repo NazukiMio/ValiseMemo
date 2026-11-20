@@ -15,7 +15,7 @@ import { canary, firstPrompt, secondPrompt } from './observe-fetch.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = realpathSync(join(here, '../../..'));
-const pi = realpathSync(join(repo, 'lab/pi/node_modules/.bin/pi'));
+const pi = realpathSync(join(repo, 'eval/harnesses/pi/node_modules/.bin/pi'));
 const node = realpathSync(process.execPath);
 const modelId = { stub: 'synthetic-memory-stub', qwen: 'qwen3-4b-q4' };
 const qwenSha256 = '7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5';

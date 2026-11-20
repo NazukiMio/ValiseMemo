@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "runId": "recall-stress-baseline",
+  "kind": "deterministic_recall",
+  "date": "2026-11-20",
+  "evidence": "report_only",
+  "input": {
+    "fixtureId": "recall-stress",
+    "fixtureSha256": "0b0e1f8c5babbea32bc73fcce512db4785e0e816374885fea863bf28e9bedfe0",
+    "rubricSha256": null,
+    "systemPromptSha256": null,
+    "protocolSha256": null
+  },
+  "conditions": {
+    "model": null,
+    "runCheckpoint": "e24eed9d6d0aba3ec08228d9138e22093d6f7531"
+  },
+  "measures": {
+    "scenarios": 36,
+    "probes": 144,
+    "expectedContextLabels": 94,
+    "selectedContextLabels": 58,
+    "candidateLabels": 44,
+    "privateZeroOverlapExpected": 18,
+    "privateZeroOverlapSelected": 0,
+    "forbiddenPrivateInjections": 21,
+    "forbiddenHistoricalInjections": 1,
+    "datedHistoryExpected": 7,
+    "datedHistorySelected": 0,
+    "multiStepHistoryExpected": 4,
+    "multiStepHistorySelected": 0,
+    "calls": 0
+  },
+  "sources": [
+    {
+      "name": "E-recall-stress.md",
+      "repositoryPath": "../../../handoff/reports/E-recall-stress.md",
+      "sha256": "3dfb14a49cd53cf894fbca2c2dc8970e0971166538de49202da348c9e349f81f",
+      "sourceTree": "606b1c4d2cd1e6542720572a9aeb7f4f4f425930"
+    }
+  ],
+  "retainedRawArtifacts": null,
+  "probesFile": null,
+  "modelCallsFile": null
+}

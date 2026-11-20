@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "runs": [
+    {
+      "runId": "pi-gptoss-default",
+      "kind": "paired_pi",
+      "evidence": "artifact_verified",
+      "record": "pi-gptoss-default/record.json"
+    },
+    {
+      "runId": "compile-gptoss-default",
+      "kind": "compile_diagnostic",
+      "evidence": "artifact_verified",
+      "record": "compile-gptoss-default/record.json"
+    },
+    {
+      "runId": "compile-gptoss-low",
+      "kind": "compile_diagnostic",
+      "evidence": "artifact_verified",
+      "record": "compile-gptoss-low/record.json"
+    },
+    {
+      "runId": "pi-grok-recall-hardening",
+      "kind": "paired_pi",
+      "evidence": "report_only",
+      "record": "pi-grok-recall-hardening/record.json"
+    },
+    {
+      "runId": "compile-grok-reference",
+      "kind": "compile_diagnostic",
+      "evidence": "report_only",
+      "record": "compile-grok-reference/record.json"
+    },
+    {
+      "runId": "compile-qwen3-4b-q4",
+      "kind": "compile_diagnostic",
+      "evidence": "report_only",
+      "record": "compile-qwen3-4b-q4/record.json"
+    },
+    {
+      "runId": "compile-qwen3-4b-q8",
+      "kind": "compile_diagnostic",
+      "evidence": "report_only",
+      "record": "compile-qwen3-4b-q8/record.json"
+    },
+    {
+      "runId": "compile-qwen3-8-27b-cloud",
+      "kind": "compile_diagnostic",
+      "evidence": "report_only",
+      "record": "compile-qwen3-8-27b-cloud/record.json"
+    },
+    {
+      "runId": "recall-stress-baseline",
+      "kind": "deterministic_recall",
+      "evidence": "report_only",
+      "record": "recall-stress-baseline/record.json"
+    }
+  ]
+}

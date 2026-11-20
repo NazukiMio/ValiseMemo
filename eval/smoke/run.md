@@ -1,8 +1,9 @@
 # Real-model smoke: run protocol
 
-Run from the repo root `/Users/nazukimio/Documents/GitHub/ValiseMemo`. Model: `xai/grok-4.7` through the user's
-Pi login (`lab/pi/node_modules/.bin/pi auth check --provider xai` printed `ready` in Part 1; re-check before running).
-Needs M-pi-1 accepted (compile through Pi's model; without it nothing is compiled and the run is meaningless).
+Run from the checkout root. Install pinned Pi with `npm ci --prefix eval/harnesses/pi`.
+The model is `xai/grok-4.7` through the user's Pi login. Before running, check that
+`eval/harnesses/pi/node_modules/.bin/pi auth check --provider xai` returns `ready`.
+The launcher loads the ValiseMemo adapter, which compiles through Pi's model registry.
 
 ## 0. Budget and stop rules
 
@@ -47,7 +48,7 @@ until the run is reviewed. The files are outside ValiseMemo forgetting, as are P
 Interactive, with the TUI: it is the closest to real use and makes the next step (`/memory last`) possible.
 
 ```bash
-lab/pi/run.sh --model xai/grok-4.7
+eval/harnesses/pi/run.sh --model xai/grok-4.7
 ```
 
 Type turns 1 to 4 from `script.md` one at a time, waiting for the reply each time. After each reply you may run
@@ -59,8 +60,8 @@ Fallback if the TUI cannot be driven (for example no terminal for the user's key
 per process with `--continue` for the same Pi session:
 
 ```bash
-lab/pi/run.sh --model xai/grok-4.7 -p "<turn 1 text>"
-lab/pi/run.sh --model xai/grok-4.7 -p -c "<turn 2 text>"   # -c continues the most recent Pi session in this dir
+eval/harnesses/pi/run.sh --model xai/grok-4.7 -p "<turn 1 text>"
+eval/harnesses/pi/run.sh --model xai/grok-4.7 -p -c "<turn 2 text>"   # -c continues the most recent Pi session in this dir
 ```
 
 Record which mode was used. In the fallback mode each process is a new ValiseMemo `session_start`, so turns are no
@@ -83,7 +84,7 @@ Close Pi fully, wait at least 1 second, then start a new Pi process (a new sessi
 closed and compiled on start, or earlier at shutdown):
 
 ```bash
-lab/pi/run.sh --model xai/grok-4.7
+eval/harnesses/pi/run.sh --model xai/grok-4.7
 ```
 
 Type turns 5 to 8. Quit Pi. Then:
@@ -99,7 +100,7 @@ For F3 read the audit trail of the climbing item: `valise inspect item <id>` (su
 ## 4. Session 3 (fresh, probes)
 
 ```bash
-lab/pi/run.sh --model xai/grok-4.7
+eval/harnesses/pi/run.sh --model xai/grok-4.7
 ```
 
 Type P1, P2, P3 from `script.md`. Do not mention earlier content. After P1 (before replying anything else):
@@ -188,7 +189,7 @@ Run from the repo root. `VALISE_PRIVACY_MODE=paranoid` style typos stop Pi at lo
 
 ## Steps (same as runs 2 and 3, with 5/4/5 messages)
 
-1. Session 1: `lab/pi/run.sh --model xai/grok-4.7 -p "<t1>" "<t2>" "<t3>" "<t4>" "<t5>" > $DIR/out_s1.txt 2>&1`, time it (`date +%s`).
+1. Session 1: `eval/harnesses/pi/run.sh --model xai/grok-4.7 -p "<t1>" "<t2>" "<t3>" "<t4>" "<t5>" > $DIR/out_s1.txt 2>&1`, time it (`date +%s`).
    Then `v inspect compile-calls; v inspect items; v inspect profile`. Open each of Mira and the health item with `v inspect item <id>`
    (shows `visibility`, status, category-derived fields). Record the exact gist.
 2. Session 2: same with turns 6 to 9. Then `v inspect compile-calls | tail -12; v inspect items; v inspect profile` (a `profile` call must have run after the correction; the profile must not contain the health line in A and C).

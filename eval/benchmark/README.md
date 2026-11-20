@@ -6,7 +6,7 @@ The first two sessions plant facts and apply a correction. Each following probe 
 
 ## Run the ValiseMemo and Mem0 OSS loopback pair
 
-Install the pinned Pi dependency in `lab/pi` with `npm ci` if needed. Prepare the isolated Mem0 SDK with uv from the checkout root.
+Install pinned Pi with `npm ci --prefix eval/harnesses/pi` from the checkout root if needed. Prepare the isolated Mem0 SDK with uv from the checkout root.
 
 ```sh
 deps="$(pwd -P)/.benchmark-deps"
@@ -27,7 +27,7 @@ node eval/benchmark/run.mjs \
   --output "$scratch/run" --stub
 ```
 
-The output directory must be new, under a system temporary directory and outside the checkout. Each lane gets isolated Pi settings, working directory, transcripts, XDG directories and a memory-store directory. The loopback provider uses the existing lab extension with the fixed `valise-fake/echo` model. Its answers are fixed and exercise transport, not answer quality. The provider records synthetic request payloads locally. The runner needs permission to bind a loopback port. One `--lane` is enough for qualification.
+The output directory must be new, under a system temporary directory and outside the checkout. Each lane gets isolated Pi settings, working directory, transcripts, XDG directories and a memory-store directory. The loopback provider uses the harness's stub provider extension with the fixed `valise-fake/echo` model. Its answers are fixed and exercise transport, not answer quality. The provider records synthetic request payloads locally. The runner needs permission to bind a loopback port. One `--lane` is enough for qualification.
 
 ## Configure a lane
 
@@ -36,7 +36,7 @@ Use an explicit JSON manifest. See `valisememo.json` for an example with native 
 | Manifest field | Use |
 | --- | --- |
 | `id` | Unique lower-case lane ID with letters, digits and hyphens |
-| `executable`, `args` | Optional Pi launcher and argument prefix. The launcher accepts `--version` and forwards the runner's Pi flags. When omitted, use the installed lab Pi 1.5.2. |
+| `executable`, `args` | Optional Pi launcher and argument prefix. The launcher accepts `--version` and forwards the runner's Pi flags. When omitted, use the harness's pinned Pi 1.5.2. |
 | `extensions`, `tools` | Explicit extension paths and exact extension tool names. Pi configuration and extension discovery, built-in tools and MCP are disabled. Each lane can expose its own memory tools. |
 | `env`, `inheritEnv` | Explicit environment values and additional names forwarded from the caller. Global home, Pi, XDG and runner-owned keys cannot be overridden. |
 | `setup`, `teardown` | Optional services lifecycle helpers, around the lane's sessions and usage collection. |

@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "runId": "compile-qwen3-4b-q4",
+  "kind": "compile_diagnostic",
+  "date": "2026-11-20",
+  "evidence": "report_only",
+  "input": {
+    "fixtureId": "frozen-compile-suite",
+    "fixtureSha256": "32efb1d66d280ec8099ae30d30659f3c6320fc47999cd855a39723b83fabba3e",
+    "rubricSha256": null,
+    "systemPromptSha256": null,
+    "protocolSha256": "104266ad2cb3cfcd674c1603f72e822e1b6003897ab77a5dacc4f26dbe7fa12b"
+  },
+  "conditions": {
+    "model": "Qwen3-4B",
+    "quantization": "Q4_K_M",
+    "deployment": "local llama.cpp b12541",
+    "reasoning": "off"
+  },
+  "measures": {
+    "ordinary": {
+      "passed": 31,
+      "total": 46
+    },
+    "criticalPassed": null,
+    "calls": 25,
+    "successfulCalls": 22,
+    "compileWaitMs": 390682,
+    "estimatedUsd": null,
+    "billedUsd": null
+  },
+  "sources": [
+    {
+      "name": "E-local-model-stage.md",
+      "repositoryPath": "../../../handoff/reports/E-local-model-stage.md",
+      "sha256": "ce4490db452ea286b36d3212624c8db039a9b4e54412d6c7515fd9fac905cb39",
+      "sourceTree": "606b1c4d2cd1e6542720572a9aeb7f4f4f425930"
+    }
+  ],
+  "retainedRawArtifacts": null,
+  "probesFile": null,
+  "modelCallsFile": null
+}

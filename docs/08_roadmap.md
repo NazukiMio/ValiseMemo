@@ -32,37 +32,29 @@
 
 Pi 的扩展机制足以承载完整的记忆层，作为首个实验宿主。体验期是否继续用 Pi（加消息渠道），还是接入 Hermes，到 M4 再定。
 
-## 8.2 目标仓库结构
+## 8.2 当前仓库结构
 
 ```
 ValiseMemo/
 ├── docs/                       # 本设计文档
 ├── packages/
-│   ├── core/                   # 核心库，不依赖任何宿主
-│   │   ├── store/              # SQLite 表、迁移、交互刻度、审计、导出、注入日志
-│   │   ├── capture/            # 原始记录写入、打码、宿主文本识别、指令识别
-│   │   ├── retrieve/           # FTS / 向量召回、打分、预算组装、记忆块渲染
-│   │   ├── compile/            # 规则过滤、抽取、合并与冲突、例外、画像改写、维护、续接卡
-│   │   ├── control/            # inspect / edit / forget / export / feedback
-│   │   ├── agents/             # capsule、子代理回流过滤
-│   │   ├── intake/             # 采集区与准入流程
-│   │   └── config.ts           # 参数与记忆行为旋钮
-│   └── prompts/                # 编译用提示词，每个配固定样例
+│   ├── core/                   # SQLite 存储、捕获、编译、召回、控制 CLI 与单测
+│   └── prompts/                # 运行时编译模板与固定示例
 ├── adapters/
-│   ├── pi/                     # Pi 扩展（首个实验宿主）
-│   ├── mcp/                    # 形态 A：MCP 服务
-│   └── hosts/                  # 形态 B：Hermes / OpenClaw 插件
-├── lab/
-│   └── pi/                     # Pi 实验目录：.pi/SYSTEM.md、启动脚本
-├── eval/
-│   ├── scenarios/              # 按病例编写的合成场景
-│   ├── replay/                 # 回放器（M6）
-│   ├── baselines/              # 对照组（M6）
-│   └── datasets/               # 私人数据（不入库，见 .gitignore）
-└── tests/
+│   └── pi/                     # Pi 扩展及运行时指导
+├── lab/pi/run.sh               # 旧启动命令的兼容转发
+└── eval/
+    ├── harnesses/pi/           # 实验用 Pi、启动提示与 E2E
+    ├── replay/compile-fixtures/ # 合成编译回放样本
+    ├── benchmark/              # 冻结的对照程序与判分
+    ├── scenarios/              # 合成场景单测
+    ├── results/                # 结构化实测证据
+    └── datasets/               # 私人数据（不入库，见 .gitignore）
 ```
 
 `eval/datasets/` 存放私人对话数据，不提交到仓库。
+
+英文项目入口在 [README.md](../README.md)，中文说明与[测试报告](testing/report.md)在 `docs/`。
 
 ## 8.3 技术选择
 
