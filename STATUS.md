@@ -12,6 +12,8 @@ Maintained by the orchestrator session. Last updated: 2026-11-20.
 | Local compile evaluation and protected Pi session | `codex/local-model-eval` from accepted stress checkpoint `e24eed9d6d0aba3ec08228d9138e22093d6f7531`. | Evaluation completed. The two local compiler candidates failed the quality and state gates: Q4 31/46, Q8 24/46, Grok 45/46 in blind review. The protected Pi experiment passed measured egress and recovery checks. Both real Q4 runs misclassified the synthetic health item. `node --test eval/local-model/compile/runner.test.mjs` passed 6 checks, `npm test` passed 725 tests, and `npm run typecheck` passed. Measured checkpoint `a77f6662fff5e0fd720458736cb7411276b0227f`. [Commands, timings and evidence](handoff/reports/E-local-model-stage.md). |
 | Hybrid recall shadow evaluation | Planned branch `codex/pi-hybrid-recall`, starting at a passing local-model checkpoint. | Pending the stage-two compiler gate. The branch has yet to be created. The planned comparison covers FTS, local embedding and optional Laya on the frozen probes. Enabling experimental behavior for user sessions requires separate approval. |
 
+The user-requested `qwen3.8-27b` follow-up used the configured Alibaba Cloud provider. The frozen compiler suite completed all 20 calls and scored 45/46 ordinary clauses after semantic review. Six of seven critical checks passed. The current schedule time was corrupted. Local 27B deployment and the stage-two gate remain pending. [Follow-up report and evidence](handoff/reports/E-qwen27b-compile.md).
+
 ## Pi recall hardening (accepted 2026-11-19)
 
 | Stage | Branch and entry | Verification and checkpoint |
