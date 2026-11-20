@@ -4,6 +4,14 @@ Maintained by the orchestrator session. Last updated: 2026-11-20.
 
 **Handoff:** the Codex stage table below has the current state. [The earlier handoff](handoff/orchestrator-handoff.md) explains the history through Grok Run 9. `MORNING.md` predates that handoff.
 
+## Repository layout and test evidence (accepted 2026-11-20)
+
+The approved stage started on `codex/repo-layout-and-evidence` from `606b1c4d2cd1e6542720572a9aeb7f4f4f425930`. The runtime uses the core package and compile templates. Host integrations live in `adapters/`. The Pi lab lives in `eval/harnesses/pi/`; `lab/pi/run.sh` forwards to it. Replay fixture paths are owned by tests. See the [English README](README.md), [Chinese guide](docs/zh/README.md), and [test report](docs/testing/report.md).
+
+- `npm test` passed 725 checks. `npm run typecheck` and `node eval/harnesses/pi/e2e/e2e.mjs` passed. `bash eval/benchmark/backends/qualify.sh` completed 17 turns and native deletion in each lane. The benchmark and compile regression suites passed 22 checks. `node --no-warnings eval/local-model/protected/run.mjs --mode stub` passed.
+- A standalone temporary copy of the core and runtime prompts rendered all four compile tasks, compiled a synthetic Chinese record, and ran the inspect CLI. The legacy launcher preserved its arguments, cwd, standard input and isolation flags. A byte comparison against the entry commit verified 22 frozen artifacts, including prompts, replay replies, benchmark inputs and Pi pins.
+- The [evidence index](eval/results/index.json) covers 9 runs. Three expose independently traceable per-probe or per-clause data from retained artifacts. Six link preserved historical reports as `report_only`. Acceptance checked 106 local document links, 28 source digests, and report figures against the structured records. Final measured checkpoint `1c77d0590e2e0e17314490ace744417a691f11a1`.
+
 ## GPT-OSS Pi memory comparison (closed 2026-11-20)
 
 The approved local comparison started on `codex/pi-gptoss-benchmark` from `1a48dae0f23088d03d5ac04babc669ef77cb3ad2`. The two fresh Pi 1.5.2 lanes completed 17 turns each. ValiseMemo and Mem0 OSS both scored 9/11 in an independent blind review. The separate `low` compiler run scored 37/46 and failed two critical checks. The original stream classifier flagged completed streams, with lane completion verified from independent downstream records and a live recheck of the fixed relay. The confirmed port-8000 listener was stopped after artifacts were saved, and the port was released.
