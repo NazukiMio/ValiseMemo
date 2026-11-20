@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { PiRpc } from './rpc.mjs';
 import { startStub } from './stub.mjs';
+import { localCaptureMaxTokens, localGptOssOrigin, startLocalGptOss } from './gateway/local-gpt-oss.mjs';
 import {
   blindPackets, captureCommand, categories, connectGateway, directory, here, loadLane,
   gatewayUsage, outputDirectory, readJson, repo, scopeLane, scoreProbe, summarizeUsage, validateReservation,
@@ -29,6 +30,7 @@ function options() {
       output: { type: 'string' },
       stub: { type: 'boolean' },
       gateway: { type: 'string' },
+      'local-gpt-oss': { type: 'string' },
       model: { type: 'string' },
       'max-usd': { type: 'string' },
       'timeout-ms': { type: 'string' },
@@ -38,25 +40,31 @@ function options() {
   if (values.help) {
     console.log('Usage: node eval/benchmark/run.mjs --lane <JSON> [--lane <JSON>] --output <new temp directory> --stub');
     console.log('Controlled paid mode: replace --stub with --gateway <loopback origin> --model benchmark/grok-4.7 [--max-usd <remaining cap>]');
+    console.log('Local GPT-OSS mode: replace --stub with --local-gpt-oss <127.0.0.1 HTTP origin> --model <exact served ID>');
     return null;
   }
-  if (!values.lane?.length || !values.output || Boolean(values.stub) === Boolean(values.gateway)) {
-    throw new Error('Provide lane manifest(s), a new --output directory and exactly one of --stub or --gateway');
+  const local = values['local-gpt-oss'] === undefined ? null : localGptOssOrigin(values['local-gpt-oss']);
+  if (!values.lane?.length || !values.output || [values.stub, values.gateway, local].filter(Boolean).length !== 1) {
+    throw new Error('Provide lane manifest(s), a new --output directory and exactly one of --stub, --gateway or --local-gpt-oss');
   }
   if (values.stub && values.model || values.gateway && !/^benchmark\/[A-Za-z0-9._-]+$/.test(values.model ?? '')) {
     throw new Error('Use the fixed model in --stub or specify the paid gateway model benchmark/<id>');
   }
+  if (local && !/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(values.model ?? '')) {
+    throw new Error('Specify the exact served model ID in --local-gpt-oss mode');
+  }
   const timeoutMs = Number(values['timeout-ms'] ?? 300000);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) throw new Error('Invalid --timeout-ms');
   const maxUsd = Number(values['max-usd'] ?? 5);
-  if (!Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 5 || (values.stub && values['max-usd'] !== undefined)) {
+  if (!Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 5 || (!values.gateway && values['max-usd'] !== undefined)) {
     throw new Error('--max-usd requires controlled paid mode and must be above 0 and at most 5');
   }
   const lanes = values.lane.map(loadLane);
   if (lanes.length > 26 || new Set(lanes.map(({ id }) => id)).size !== lanes.length) {
     throw new Error('Supply up to 26 distinct lane IDs');
   }
-  return { ...values, lanes, timeoutMs, maxUsd, model: values.stub ? STUB_MODEL : values.model };
+  return { ...values, lanes, timeoutMs, maxUsd, local, model: values.stub ? STUB_MODEL : local ? `benchmark/${values.model}` : values.model,
+    ...(local && { localModel: values.model }) };
 }
 
 function helperOptions(scope, timeoutMs, extraEnv = {}) {
@@ -184,6 +192,10 @@ async function runLane(lane, root, context) {
   const { config, modelUrls, token } = context;
   const report = { id: lane.id, status: 'incomplete', sessions: [], answers: {} };
   const scope = { lane, ...scopeLane(lane, root, fixture.target, modelUrls[lane.id], config.model, token) };
+  if (config.local) {
+    scope.env.BENCHMARK_LOCAL_GPT_OSS = '1';
+    if (scope.env.VALISE_MODEL_LOCATION) report.valiseModelLocation = scope.env.VALISE_MODEL_LOCATION;
+  }
   const invocation = piInvocation(lane, scope, config);
   const modelMessages = () => report.sessions.flatMap(({ turns }) => turns.flatMap((turn) => turn.modelMessages));
   const sessionIds = new Set();
@@ -278,10 +290,11 @@ async function main(config) {
     systemPromptSha256: digest(systemPrompt),
     model: config.model,
     piVersion: PINNED_PI,
-    mode: config.stub ? 'stub' : 'controlled-gateway',
+    mode: config.stub ? 'stub' : config.local ? 'local-gpt-oss' : 'controlled-gateway',
     cost: { billedUsd: null, estimatedUsd: null, withinCap: null },
   };
   let stub;
+  let local;
   let reservation;
   try {
     let modelUrls;
@@ -289,6 +302,15 @@ async function main(config) {
       stub = await startStub(laneDirs);
       modelUrls = stub.urls;
       summary.cost.mode = 'loopback-stub';
+    } else if (config.local) {
+      summary.local = {
+        origin: config.local, model: config.localModel, reasoning: 'server-default',
+        captureDefaultMaxTokens: localCaptureMaxTokens,
+      };
+      summary.cost.mode = 'loopback-local-inference';
+      local = await startLocalGptOss({ origin: config.local, model: config.localModel,
+        laneIds: config.lanes.map(({ id }) => id), ledgerPath: join(root, 'local-usage.jsonl') });
+      modelUrls = local.urls;
     } else {
       const request = {
         runId, fixtureId: fixture.id, laneIds: config.lanes.map(({ id }) => id),
@@ -300,7 +322,7 @@ async function main(config) {
       writeJson(join(root, 'reservation.json'), reservation);
     }
     for (const lane of config.lanes) {
-      const report = await runLane(lane, laneDirs.get(lane.id), { config, modelUrls, token });
+      const report = await runLane(lane, laneDirs.get(lane.id), { config, modelUrls, token: local?.token ?? token });
       reports.push(report);
       console.log(`${lane.id}: ${report.status}`);
       if (report.error) console.error(report.error);
@@ -311,6 +333,17 @@ async function main(config) {
     console.error(summary.error);
   } finally {
     await stub?.close();
+    if (local) {
+      try {
+        await local.close();
+      } catch (error) {
+        summary.error ??= error.message;
+      }
+      for (const report of reports) report.gatewayUsage = gatewayUsage(local.rows, report.id);
+      if (local.rows.some(({ outcome }) => outcome === 'error')) {
+        summary.error ??= 'Local GPT-OSS reported a transport error; see local-usage.jsonl';
+      }
+    }
     if (reservation) {
       try {
         const receipt = await gateway('settle', { runId, reservationId: reservation.reservationId });

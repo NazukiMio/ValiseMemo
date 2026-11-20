@@ -1,10 +1,11 @@
-// Routes benchmark chat and ValiseMemo compile calls through the same budget gateway.
+// Routes benchmark chat and ValiseMemo compile calls through the lane gateway.
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 export default function (pi: ExtensionAPI) {
   const baseUrl = process.env.BENCHMARK_MODEL_URL;
   const token = process.env.BENCHMARK_GATEWAY_TOKEN;
   const selected = process.env.BENCHMARK_SELECTED_MODEL;
+  const local = process.env.BENCHMARK_LOCAL_GPT_OSS === '1';
   if (!baseUrl || !token || !selected?.startsWith('benchmark/')) {
     throw new Error('Benchmark gateway URL, token and model are required');
   }
@@ -24,6 +25,12 @@ export default function (pi: ExtensionAPI) {
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 131072,
       maxTokens: 1024,
+      ...(local && { compat: {
+        supportsStore: false,
+        supportsDeveloperRole: false,
+        supportsReasoningEffort: false,
+        maxTokensField: 'max_tokens',
+      } }),
     }],
   });
 }

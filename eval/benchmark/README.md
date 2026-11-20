@@ -62,6 +62,24 @@ The scored pair uses `valisememo.json` and `backends/mem0.json`. Start the local
 
 Start `backends/embedding-meter.mjs` with the embedder's loopback origin, a new private ledger path, and a new private ready-file path. Set `MEM0_EMBEDDING_URL` to the meter origin plus `/mem0/v1` and `MEM0_METRICS_URL` to the same origin plus `/mem0/metrics`. The runner supplies the scoped generation endpoint.
 
+## Run with local GPT-OSS
+
+With the same pinned Pi, Mem0 worker, and metered embedder, run the pair against a running Rapid-MLX service. Supply the exact ID advertised by that service. This example uses the service at `127.0.0.1:8000`.
+
+```sh
+scratch="$(mktemp -d /tmp/valise-gpt-oss.XXXXXXXX)"
+node eval/benchmark/run.mjs \
+  --lane eval/benchmark/valisememo.json \
+  --lane eval/benchmark/backends/mem0.json \
+  --output "$scratch/run" \
+  --local-gpt-oss http://127.0.0.1:8000 \
+  --model mlx-community/gpt-oss-20b-MXFP4-Q8
+```
+
+The runner sends chat, compilation and Mem0 capture to the same local service and leaves reasoning effort at the server default. Pi keeps the 1,024 output-token limit. Mem0 supplies its SDK limit, with an 8,192-token default when the SDK supplies none. The selection in `summary.json` includes the exact served model ID and the inference origin. The ValiseMemo lane still uses the frozen manifest's balanced privacy policy and `VALISE_MODEL_LOCATION=cloud` routing treatment for the synthetic fixture.
+
+The relay binds only to IPv4 loopback and uses a direct connection to the explicit origin. Its ephemeral lane token is used within the run. `local-usage.jsonl` records per-call categories, timings, status and available usage with owner-only access. The usage it observes also appears under each lane's `gatewayUsage`. Absent token counts and currency fields are null.
+
 ## Read the results
 
 - `summary.json` has per-probe provisional counts, timings, usage and deletion evidence. An unanswered question is unavailable. Ambiguous or semantic checks require blind review. A pre-delete recall and native deletion receipt are needed before crediting a later abstention as a successful forgetting pair.
