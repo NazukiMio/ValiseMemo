@@ -1,8 +1,16 @@
 # Status
 
-Maintained by the orchestrator session. Last updated: 2026-11-19.
+Maintained by the orchestrator session. Last updated: 2026-11-20.
 
 **Handoff:** the Codex stage table below has the current state. [The earlier handoff](handoff/orchestrator-handoff.md) explains the history through Grok Run 9. `MORNING.md` predates that handoff.
+
+## Local-only memory and recall generalization
+
+| Stage | Branch and entry | Verification and checkpoint |
+| --- | --- | --- |
+| Freeze a recall stress benchmark | `codex/pi-recall-stress` from `a6bb208`, with the archived Pi benchmark as the unchanged baseline. | Accepted suite `38c81c1112de67ccdce8aa19cd0b504946dbd5ec`. `node --test eval/recall-stress/runner.test.mjs` passed 6 checks. `node eval/recall-stress/run.mjs --split all` ran 36 scenarios and 144 probes. It measured 58/94 expected context labels, 21 forbidden private injections and 1 forbidden historical injection, with no model calls. The original benchmark is unchanged. [Protocol and measured results](handoff/reports/E-recall-stress.md). |
+| Local compile evaluation and protected Pi session | `codex/local-model-eval` from the accepted stress benchmark. | Compare the same synthetic inputs against a local compiler and Grok. Verify actual network isolation for a protected Pi run. Record quality, performance and unavailable evidence separately. |
+| Hybrid recall shadow evaluation | `codex/pi-hybrid-recall` from the accepted local-model stage. | Evaluate FTS, local embedding and optional Laya on the frozen probes. A separate approval is required to enable experimental behavior for user sessions. |
 
 ## Pi recall hardening (accepted 2026-11-19)
 
