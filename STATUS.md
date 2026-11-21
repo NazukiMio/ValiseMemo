@@ -6,15 +6,16 @@ Maintained by the orchestrator session. Last updated: 2026-11-21.
 
 ## Public benchmark rotation (started 2026-11-21)
 
-Branch `codex/public-benchmark` from `f9a3145` (the Hermes stages, committed 2026-11-21). Rules in `docs/07_evaluation.md` §7.8: fresh stratified 60-question samples from LongMemEval first, initial switch threshold 90% (two consecutive runs), low-scoring types recorded and analyzed later rather than rerun, privacy/forget/schedule cases freshly generated each round. Milestone report to the user after E-lme-1, T-lme-1 and E-synth-1; retrieval changes only after the user's word. Local-model round comes after that.
+Branch `codex/public-benchmark` from `f9a3145` (the Hermes stages, committed 2026-11-21). Rules in `docs/07_evaluation.md` §7.8: fresh stratified samples (30 questions, 6 per group, since 2026-11-21; was 60) from LongMemEval first, initial switch threshold 90% (two consecutive runs), low-scoring types recorded and analyzed later rather than rerun, privacy/forget/schedule cases freshly generated each round. Milestone report to the user after E-lme-1, T-lme-1 and E-synth-1; retrieval changes only after the user's word. Local-model round comes after that.
 
 | Task | Role | State |
 | --- | --- | --- |
-| [E-lme-1](handoff/tasks/E-lme-1.md) | Dev | open; dataset download needs the user's approval |
-| [T-lme-1](handoff/tasks/T-lme-1.md) | Test | waits for E-lme-1 |
-| [E-synth-1](handoff/tasks/E-synth-1.md) | Dev (second Dev session, `dev-synth`) | open; independent of E-lme-1 |
+| [E-lme-1](handoff/tasks/E-lme-1.md) | Dev (`dev-lme`) | accepted (E-lme-1 + 1b: pins, judge prompts, 21 harness tests) |
+| [E-synth-1](handoff/tasks/E-synth-1.md) | Dev (`dev-synth`) | accepted (13 tests; stub only, first real batch pending) |
+| [T-lme-1](handoff/tasks/T-lme-1.md) | Test | Part 0 pilot stopped at 45 min with 1/5 questions (~30 min per question, no call log); [report](handoff/reports/T-lme-1.md). Pilot rerun after E-lme-2, then Part 1 with 30 questions |
+| [E-lme-2](handoff/tasks/E-lme-2.md) | Dev (`dev-lme`) | open: incremental logs, concurrency, resume, Alibaba first |
 
-Staff (Claude, routing in `CLAUDE-ROUTING.md`): Dev `local_7e9e6b84-acbc-42a9-ac62-eccce9b0e82d` (Sonnet / high), second Dev `dev-synth` for E-synth-1, Test `local_798b21ff-01b0-4632-9ad4-06cd3d28c660`, Audit `local_0c370979-8936-4546-8394-a836b5fccf1c`. Contexts reset before this stage. Work happens in `/private/tmp/valise-repo-layout`.
+Staff (Claude, routing in `CLAUDE-ROUTING.md`): `dev-lme` `local_f93930e0-41e5-4c3d-9c90-0a12e42c9b8f` and `dev-synth` `local_1f810a8e-cb5e-43a3-981b-c614d22000c9` (Sonnet / high; the older Dev `local_7e9e6b84-acbc-42a9-ac62-eccce9b0e82d` is idle), Test `local_798b21ff-01b0-4632-9ad4-06cd3d28c660`, Audit `local_0c370979-8936-4546-8394-a836b5fccf1c`. Contexts reset before this stage. Work happens in `/private/tmp/valise-repo-layout`.
 
 ## Hermes memory reliability (local acceptance 2026-11-21)
 

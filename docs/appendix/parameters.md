@@ -84,9 +84,9 @@
 
 | 参数 | 默认 |
 |---|---|
-| `eval_sample_size` | 60（按题型分层） |
+| `eval_sample_size` | 30（按题型分层，每类 6 题；2026-11-21 由 60 降到 30，跑通后是否回到 60 由用户决定） |
 | `eval_switch_threshold` | 0.90（连续两次达到就换题库；是否提高到 0.95 由用户决定） |
-| `eval_model_chain` | qwen4-max:free → Alibaba → Grok（全程记录） |
+| `eval_model_chain` | Alibaba qwen4-max → 免费 qwen4-max → Grok（全程记录；2026-11-21 试跑后阿里改为首选） |
 
 ## 与 v0 的对应
 
