@@ -14,7 +14,7 @@ Branch `codex/public-benchmark` from `f9a3145` (the Hermes stages, committed 202
 | [E-synth-1](handoff/tasks/E-synth-1.md) | Dev (`dev-synth`) | accepted (13 tests; stub only, first real batch pending) |
 | [T-lme-1](handoff/tasks/T-lme-1.md) | Test | Part 0 pilot stopped at 45 min with 1/5 questions (~30 min per question, no call log); [report](handoff/reports/T-lme-1.md). Pilot rerun on the E-lme-2 runner dispatched; then Part 1 with 30 questions after the user's word |
 | [E-lme-2](handoff/tasks/E-lme-2.md) | Dev (`dev-lme`) | accepted e698ebc (29 harness tests, 746 pass + 2 skipped; real routes not pinged, left to Test) |
-| [E-lme-3](handoff/tasks/E-lme-3.md) | Dev (`dev-lme`) | open: calls over 300 s, `--extra-body` for thinking on/off. Infra session `colab-infra` (`local_911bb336-3334-4ab7-9a84-6f54f7d3a185`) sets up Inkling-2-Mini on Colab G4; next run: frozen compile suite gate, then 5-question pilot |
+| [E-lme-3](handoff/tasks/E-lme-3.md) | Dev (`dev-lme`) | accepted (33 harness tests; 300 s cause inferred, not reproduced). Was: calls over 300 s, `--extra-body` for thinking on/off. Infra session `colab-infra` (`local_911bb336-3334-4ab7-9a84-6f54f7d3a185`) sets up Inkling-2-Mini on Colab G4; next run: frozen compile suite gate, then 5-question pilot |
 
 Staff (Claude, routing in `CLAUDE-ROUTING.md`): `dev-lme` `local_f93930e0-41e5-4c3d-9c90-0a12e42c9b8f` and `dev-synth` `local_1f810a8e-cb5e-43a3-981b-c614d22000c9` (Sonnet / high; the older Dev `local_7e9e6b84-acbc-42a9-ac62-eccce9b0e82d` is idle), Test `local_798b21ff-01b0-4632-9ad4-06cd3d28c660`, Audit `local_0c370979-8936-4546-8394-a836b5fccf1c`. Contexts reset before this stage. Work happens in `/private/tmp/valise-repo-layout`.
 
