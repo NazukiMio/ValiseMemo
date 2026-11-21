@@ -50,7 +50,7 @@ export class ChatProvider {
           model: tier === 'main' ? this.mainModel : this.model,
           temperature: 0,
           ...(json && { response_format: { type: 'json_object' } }),
-          messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+          messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: user }],
         }),
       });
     } catch (err) {
