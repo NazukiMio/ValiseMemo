@@ -113,3 +113,40 @@ test('CLI stub run: writes record + jsonl, marks ids scored, a second run with t
   assert.equal(r4.status, 0, r4.stderr);
   assert.equal(JSON.parse(readFileSync(join(dir, 'longmemeval-2026-02-02-a', 'record.json'), 'utf8')).config.archive_used, false);
 });
+
+test('empty turns are skipped and the question phase never runs before the last session', async () => {
+  const q = structuredClone(byId['fx-u1']);
+  q.haystack_sessions[1].push({ role: 'user', content: '   ' });
+  q.question_date = '2023/05/10 (Wed) 01:00'; // earlier than the evidence session stamp (10:00 same day)
+  const chain = new StubChain();
+  const compiler = compilerFor(chain);
+  const { db, stats } = await ingestHaystack(q, { compiler });
+  assert.equal(stats.userTurns, 2);
+  await askPhase(db, q, { compiler });
+  const last = db.prepare('SELECT start_ts t FROM sessions ORDER BY start_ts DESC LIMIT 1').get().t;
+  assert.ok(last >= parseDate('2023/05/10 (Wed) 10:00'));
+  db.close();
+});
+
+test('extract-judge copies templates exactly from a python-shaped source and refuses a wrong hash', async () => {
+  const { extractTemplates, build } = await import('./extract-judge.mjs');
+  const { writeFileSync } = await import('node:fs');
+  const src = [
+    'def get_anscheck_prompt(task, question, answer, response, abstention=False):',
+    '    if not abstention:',
+    "        if task in ['a-one', 'a-two']:",
+    '            template = "T1 {} \\n {} {}"',
+    "        elif task == 'b':",
+    '            template = "T2 its {} {} {}"',
+    '    else:',
+    '        template = "T3 {} {} {}"',
+    '    return template',
+    '',
+    "if __name__ == '__main__':",
+    '    template = "NOT THIS {} {} {}"',
+  ].join('\n');
+  assert.deepEqual(extractTemplates(src), { 'a-one': 'T1 {} \n {} {}', 'a-two': 'T1 {} \n {} {}', b: "T2 its {} {} {}", abstention: 'T3 {} {} {}' });
+  const p = join(mkdtempSync(join(tmpdir(), 'lme-x-')), 'e.py');
+  writeFileSync(p, src);
+  assert.throws(() => build(p), /sha256 mismatch/);
+});

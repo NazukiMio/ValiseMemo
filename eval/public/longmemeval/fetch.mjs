@@ -5,19 +5,24 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { datasetPath } from './dataset.mjs';
+import { cachePath } from './dataset.mjs';
 
+// Pinned 2026-11-21. URLs are built from the repo and revision; the files were fetched and hash-checked by the orchestrator.
+const HF = 'https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/98d7416c24c778c2fee6e6f3006e7a073259d48f';
+const GH = 'https://raw.githubusercontent.com/xiaowu0162/LongMemEval/9e0b455f4ef0e2ab8f2e582289761153549043fc';
 export const PINS = {
-  revision: 'TODO-pin',
+  revision: { huggingface: '98d7416c24c778c2fee6e6f3006e7a073259d48f', github: '9e0b455f4ef0e2ab8f2e582289761153549043fc' },
+  license: 'MIT',
   files: {
-    s: { url: 'TODO-pin', sha256: 'TODO-pin' },
-    oracle: { url: 'TODO-pin', sha256: 'TODO-pin' },
-    judge_source: { url: 'TODO-pin', sha256: 'TODO-pin' },
+    s: { file: 'longmemeval_s_cleaned.json', url: `${HF}/longmemeval_s_cleaned.json`, bytes: 277383467, sha256: 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442' },
+    oracle: { file: 'longmemeval_oracle.json', url: `${HF}/longmemeval_oracle.json`, bytes: 15388478, sha256: '821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c' },
+    judge_source: { file: 'evaluate_qa.py', url: `${GH}/src/evaluation/evaluate_qa.py`, bytes: 7436, sha256: 'ecce9c4c79dc89d99534ac17b383a5cbb5b9f0c69ee98adaf0684742e3d95251' },
+    license: { file: 'LICENSE.upstream', url: `${GH}/LICENSE`, bytes: 1062, sha256: 'd3c4b9aa54759df6ded337978a6f3b55b75615e5e4525c3b82d7e2627d4b9732' },
   },
 };
 
 export function unpinned(pins = PINS) {
-  return [pins.revision, ...Object.values(pins.files).flatMap((f) => [f.url, f.sha256])].some((v) => String(v).startsWith('TODO-pin'));
+  return [...Object.values(pins.revision), ...Object.values(pins.files).flatMap((f) => [f.url, f.sha256])].some((v) => String(v).startsWith('TODO-pin'));
 }
 
 export async function fetchAll({ pins = PINS, fetchImpl = fetch, env = process.env, only } = {}) {
@@ -25,7 +30,7 @@ export async function fetchAll({ pins = PINS, fetchImpl = fetch, env = process.e
   const done = [];
   for (const [name, pin] of Object.entries(pins.files)) {
     if (only && !only.includes(name)) continue;
-    const target = name === 'judge_source' ? datasetPath('judge_source', env).replace(/\.json$/, '.py') : datasetPath(name, env);
+    const target = cachePath(pin.file ?? `${name}.bin`, env);
     const res = await fetchImpl(pin.url);
     if (!res.ok) throw new Error(`fetch ${name}: HTTP ${res.status}`);
     const buf = Buffer.from(await res.arrayBuffer());

@@ -161,6 +161,8 @@ async function main() {
     cacheDir = mkdtempSync(join(tmpdir(), 'lme-cache-'));
   } else {
     if (unpinned()) throw new Error('Dataset pins are still TODO-pin (SOURCE.md / fetch.mjs); a scored run needs a verified dataset.');
+    const pinned = PINS.files[v.variant];
+    if (!v['data-file'] && sha256File(dataFile) !== pinned?.sha256) throw new Error(`${dataFile} does not match the pinned sha256.`);
     judgePrompts = loadOfficialPrompts();
     const providers = providersFromEnv();
     if (process.env.LME_GROK_READY) {

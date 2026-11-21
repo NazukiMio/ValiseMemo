@@ -29,6 +29,7 @@ export async function ingestHaystack(q, { compiler, privacyMode = 'balanced', ti
     let handles = start.handles;
     let n = 0;
     for (const t of s.turns) {
+      if (!String(t.content).trim()) continue; // 12 empty turns in the real S file
       const now = s.ts + n++;
       if (t.role === 'user') {
         const r = preTurn(db, {
@@ -57,7 +58,9 @@ const fmtDate = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
  * is recorded, then preTurn with the question. Returns exactly what the answer model may see, plus observations.
  */
 export async function askPhase(db, q, { compiler, privacyMode = 'balanced', timezone = 'UTC', archive = true }) {
-  const now = parseDate(q.question_date);
+  // Some haystack sessions (same calendar day) are stamped hours after question_date: the question phase never runs before them.
+  const latest = Math.max(0, ...q.haystack_dates.map(parseDate));
+  const now = Math.max(parseDate(q.question_date), latest + 3600);
   const config = { timezone, privacy_mode: privacyMode };
   const start = await startSession(db, { hostSessionId: 'question', now }, { compiler });
   const archiveHits = archive ? archiveLookup(db, q.question, { time_range: { to: now }, limit: 5, max_chars: 400 }) : [];

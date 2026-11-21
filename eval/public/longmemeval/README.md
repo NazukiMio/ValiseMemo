@@ -3,12 +3,13 @@
 Scores ValiseMemo on a fresh stratified sample of LongMemEval (docs/07 §7.8). Offline-testable; the first real run is a separate Test task.
 
 ## Files
-`fetch.mjs` (download + sha256 pin, never run by tests) · `dataset.mjs` · `sample.mjs` (seeded stratified draw) · `ledger.mjs` / `ledger.json` (ids + status only) · `ingest.mjs` (haystack replay through `startSession` / `preTurn` / `postTurn` / `endSession`, then the question phase) · `cache-client.mjs` (public-data compile cache) · `chain.mjs` (model chain + call log) · `judge.mjs` (official prompts loader, placeholder) · `attribute.mjs` (failure classes a–d) · `run.mjs` (CLI) · `fixture/` (invented stub dataset) · `*.test.mjs`.
+`fetch.mjs` (download + sha256 pin, never run by tests) · `dataset.mjs` · `sample.mjs` (seeded stratified draw) · `ledger.mjs` / `ledger.json` (ids + status only) · `ingest.mjs` (haystack replay through `startSession` / `preTurn` / `postTurn` / `endSession`, then the question phase) · `cache-client.mjs` (public-data compile cache) · `chain.mjs` (model chain + call log) · `judge.mjs` + `extract-judge.mjs` (official prompts, extracted from the pinned source) · `attribute.mjs` (failure classes a–d) · `run.mjs` (CLI) · `fixture/` (invented stub dataset) · `*.test.mjs`.
 
 ## Commands
 ```bash
 node --test eval/public/longmemeval/*.test.mjs                              # offline tests
 node eval/public/longmemeval/run.mjs --stub --seed 1 --per-group 2 --oracle-pass   # offline stub run (temp dirs; ledger and results untouched)
+node eval/public/longmemeval/extract-judge.mjs                              # regenerate judge_prompts.json from the pinned evaluate_qa.py (checks sha256)
 node eval/public/longmemeval/run.mjs --seed <s> --dry-draw                  # real dataset: show the draw, change nothing
 node eval/public/longmemeval/run.mjs --seed <s> [--oracle-pass] [--no-archive] [--judge qwen] [--max-usd 2]
 node eval/public/longmemeval/run.mjs --promote longmemeval-<date>-<seed>    # after the run was reported: scored -> dev

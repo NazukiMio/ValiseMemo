@@ -17,8 +17,14 @@ const TYPE_TO_GROUP = {
 export function cacheRoot(env = process.env) {
   return env.VALISE_BENCH_CACHE || join(homedir(), '.cache', 'valisememo-bench');
 }
+export const DATASET_FILES = { s: 'longmemeval_s_cleaned.json', oracle: 'longmemeval_oracle.json' };
+export function cachePath(file, env = process.env) {
+  return join(cacheRoot(env), 'longmemeval', file);
+}
 export function datasetPath(variant, env = process.env) {
-  return join(cacheRoot(env), 'longmemeval', `longmemeval_${variant}.json`);
+  const file = DATASET_FILES[variant];
+  if (!file) throw new Error(`Unknown variant ${variant} (expected s or oracle).`);
+  return cachePath(file, env);
 }
 
 export function isAbstention(q) {

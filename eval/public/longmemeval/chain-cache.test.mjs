@@ -82,10 +82,12 @@ test('compile cache refuses anything not declared public benchmark data', () => 
   assert.throws(() => new CachingClient({}, { dir: '/x', namespace: 'm', publicData: 'yes' }), /public benchmark data only/);
 });
 
-test('fetch refuses while pins are TODO-pin, checks sha256, and never touches the network here', async () => {
-  assert.ok(unpinned());
-  await assert.rejects(fetchAll({ fetchImpl: async () => { throw new Error('network'); } }), /TODO-pin/);
-  const pins = { revision: 'r', files: { s: { url: 'u', sha256: '0'.repeat(64) } } };
+test('fetch refuses unpinned pins, checks sha256, and never touches the network here', async () => {
+  assert.equal(unpinned(), false, 'real pins are filled');
+  const todo = { revision: { x: 'TODO-pin' }, files: {} };
+  assert.ok(unpinned(todo));
+  await assert.rejects(fetchAll({ pins: todo, fetchImpl: async () => { throw new Error('network'); } }), /TODO-pin/);
+  const pins = { revision: { x: 'r' }, files: { s: { file: 's.json', url: 'u', sha256: '0'.repeat(64) } } };
   await assert.rejects(fetchAll({ pins, env: { VALISE_BENCH_CACHE: mkdtempSync(join(tmpdir(), 'lme-f-')) }, fetchImpl: async () => ({ ok: true, arrayBuffer: async () => new TextEncoder().encode('data').buffer }) }), /sha256 mismatch/);
 });
 
