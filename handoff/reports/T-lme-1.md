@@ -21,3 +21,56 @@ Calls, cost, cache hits, per-provider reachability inside the run, 429/switch re
 1. Write `calls.jsonl` incrementally and print per-question progress; record `calls` per provider even when a run is killed.
 2. Concurrency across compile calls (or across sessions) before Part 1.
 3. Nous agent key is short-lived; long runs need a refresh hook or the Alibaba route as primary.
+
+---
+
+# Part 0b — pilot rerun on the E-lme-2 runner (commit b4a6c14)
+
+Status: **run halted by the runner at 48 min with 0 of 5 questions finished: both providers unavailable (Alibaba free quota exhausted, Nous free route at 429).** Ingest of all five haystacks was almost done. No score, no ledger change.
+
+Command: `run.mjs --seed pilot2-2026-11-21 --per-group 1 --oracle-pass --chain alibaba,qwen --judge alibaba --concurrency 5`, started 17:10 UTC, last call 17:58 UTC. Run dir: `eval/results/longmemeval-2026-11-21-pilot2-2026-11-21` (`run.json`, `calls.jsonl`, `record.json` with `complete:false`; runner wrote the partial record itself, so `partial.mjs` was not needed). Ids: `577d4d32`, `f0e564bc`, `6e984301`, `7a87bd0c`, `c8090214_abs`.
+
+## Per-route ping (measured)
+| Time (UTC) | alibaba `qwen4-max` | qwen = Nous `qwen/qwen4-max:free` |
+|---|---|---|
+| 17:10 (before run) | ok, 1959 ms | ok, 2715 ms |
+| 17:59 (after run) | **403 `insufficient_quota`**: "Free quota exhausted ... add funds or disable the 'use free tier only' mode in the management console" | **429** |
+
+## Calls by provider and task (measured, `calls.jsonl`, 1264 rows)
+| Provider | Task | Calls | ok | errors | tokens in / out | mean latency (ok+err) |
+|---|---|---|---|---|---|---|
+| alibaba | compile | 463 | 462 | 1 (403) | 462,570 / 173,674 | 8.7 s |
+| qwen | compile | 494 | 67 | 427 (all 429) | 129,554 / 68,771 | 3.1 s |
+| qwen | answer | 3 | 0 | 3 (429) | 0 / 0 | 0.8 s |
+| any | judge | 0 | | | | run never got to judging |
+Retries logged: 301 (qwen compile) + 2 (qwen answer). Switches: 1, alibaba → qwen at call 459, 17:23:45 UTC, reason `http 403` (quota). So Alibaba carried everything for about 13 min (462 ok calls, about 35/min at concurrency 5), then the free Nous route took over and mostly returned 429 for the remaining 35 min.
+
+## Wall time (measured)
+Total 48 min to halt. Per question: none finished. Last heartbeat: sessions ingested 46/46, 46/50, 46/50, 47/48, 47/53 (232 of 247). So ingest of a 5-question pilot would have taken about 13 min on Alibaba alone; the earlier sequential single question took about 30 min.
+
+## Compile calls per session vs 2.3
+- Measured: 529 successful compile calls over 232 sessions ingested at the last heartbeat = **2.28 per session**. Cache stats (hit+miss over attempts) give 749 lookups / 232 = about 3.2, but those include calls that failed on 429 and were retried or re-requested; I do not trust that as a call rate.
+- By kind (measured, miss counts): extract 252, merge 373, profile 62 (+10 hits). Merge is far above the stub's 0.27 per session (about 1.6), extract about 1.0 as expected. Inferred: the 2.3 total matches the stub by coincidence; the mix differs.
+
+## Cache hits (measured)
+extract 0/252, merge 0/373, profile 10/62. About as expected: little sharing inside a 5-question sample.
+
+## 429s, retries, switches (measured)
+427 compile 429s and 3 answer 429s, all on the Nous free route; Alibaba had zero 429s and one 403 (quota). 303 retries; 1 switch (above). Run halted with "All providers failed for answer (last: provider http 429)".
+
+## Cost
+`null`/unknown for both providers (neither reports cost; the runner records 0 with `costKnown:false`). Tokens are in the table. Inferred: Alibaba's free tier was exhausted after about 636k tokens (462k in, 174k out) plus earlier pings and runs from the first pilot attempt; the plan's exact cap is unknown.
+
+## Scores
+None (0 of 5 finished; oracle pass not reached). The earlier one-question attempt (Part 0) judged `ad7109d1` correct; for information only.
+
+## Promotion
+`run.mjs --promote` refuses both runs ("Unknown run": no complete record). Not promoted; ledger unchanged. Ids to promote to `dev` by hand, as the orchestrator offered:
+- first pilot (seed `pilot-2026-11-21`): `ad7109d1`, `73d42213`, `gpt4_2d58bcd6`, `4b24c848`, `2311e44b_abs`
+- pilot2 (seed `pilot2-2026-11-21`): `577d4d32`, `f0e564bc`, `6e984301`, `7a87bd0c`, `c8090214_abs`
+(Neither run ever scored an id, so there is no ledger row; whether to mark them dev anyway is the orchestrator's call.)
+
+## What blocks the next run
+1. Alibaba: the account is in "use free tier only" mode and the free quota is exhausted. The user must add funds or turn that mode off in the Alibaba console. I cannot and did not.
+2. Nous free route: upstream 429 "at capacity" (also seen in the probe); not caused by our key.
+3. Resumable: `run.mjs --resume <runDir>` would continue once a provider is available; the compile cache already holds the finished compile calls (cache hits would skip them).
