@@ -80,6 +80,14 @@
 | `model_location` | cloud（local / cloud；用户显式设置） |
 | `privacy.<category>` | 随预设（open / private / sealed / ask；类别：health、money、intimacy、trauma、others） |
 
+## 测评
+
+| 参数 | 默认 |
+|---|---|
+| `eval_sample_size` | 60（按题型分层） |
+| `eval_switch_threshold` | 0.90（连续两次达到就换题库；是否提高到 0.95 由用户决定） |
+| `eval_model_chain` | qwen4-max:free → Alibaba → Grok（全程记录） |
+
 ## 与 v0 的对应
 
 v0 中的 `silence_threshold`、`Top-K=2/5`、`Δ_max=0.15`、`R(t)` 三段阈值（0.6 / 0.25 / 0.05）、存疑判定（相似度 0.80、预测误差 0.75）、30 天保护期、2-hop 扩散、婴儿期 `N_bootstrap` 均已移除或被上表参数取代，原因见 [v0 → v1 变更记录](v0_to_v1.md)。

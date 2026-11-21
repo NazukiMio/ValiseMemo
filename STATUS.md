@@ -4,6 +4,16 @@ Maintained by the orchestrator session. Last updated: 2026-11-21.
 
 **Handoff:** start with the [Hermes reliability handoff](handoff/hermes-reliability-handoff.md). [The earlier handoff](handoff/orchestrator-handoff.md) explains the history through Grok Run 9. `MORNING.md` predates that handoff.
 
+## Public benchmark rotation (started 2026-11-21)
+
+Branch `codex/public-benchmark` from `f9a3145` (the Hermes stages, committed 2026-11-21). Rules in `docs/07_evaluation.md` §7.8: fresh stratified 60-question samples from LongMemEval first, initial switch threshold 90% (two consecutive runs), low-scoring types recorded and analyzed later rather than rerun, privacy/forget/schedule cases freshly generated each round. Milestone report to the user after E-lme-1, T-lme-1 and E-synth-1; retrieval changes only after the user's word. Local-model round comes after that.
+
+| Task | Role | State |
+| --- | --- | --- |
+| [E-lme-1](handoff/tasks/E-lme-1.md) | Dev | open; dataset download needs the user's approval |
+| [T-lme-1](handoff/tasks/T-lme-1.md) | Test | waits for E-lme-1 |
+| [E-synth-1](handoff/tasks/E-synth-1.md) | Dev | open; independent of E-lme-1 |
+
 ## Hermes memory reliability (local acceptance 2026-11-21)
 
 Entry and accepted implementation are in the isolated `codex/hermes-memory-experience` worktree over `50625dc`, including the earlier uncommitted experience work. No new commit was created. The installed Hermes trial used temporary profiles. Telegram activation remains with the user.
