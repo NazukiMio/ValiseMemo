@@ -1,16 +1,22 @@
 // Offline stub: deterministic compile replies, answers and judge verdicts. No network, no keys.
 import { parseJsonReply } from './chain.mjs';
+import { currentQuestion, summarizeCalls } from './calllog.mjs';
 
 const tokens = (s) => new Set(String(s).toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
 
 export class StubChain {
-  constructor() {
+  constructor({ onRecord } = {}) {
     this.calls = [];
     this.switches = [];
+    this.retries = [];
     this.judgeProvider = 'stub';
+    this.onRecord = onRecord;
   }
+  halt() {}
   #log(task) {
-    this.calls.push({ task, provider: 'stub', model: 'stub', ms: 0, tokens: { input: null, output: null }, cost: 0, outcome: 'ok' });
+    const rec = { at: new Date().toISOString(), question_id: currentQuestion(), task, provider: 'stub', model: 'stub', ms: 0, tokens: { input: null, output: null }, cost: 0, outcome: 'ok' };
+    this.calls.push(rec);
+    this.onRecord?.('call', rec);
   }
 
   /** Compile: one fact candidate per user record line; merges are always "unrelated". */
@@ -51,7 +57,7 @@ export class StubChain {
   }
 
   summary() {
-    return { rows: [{ task: 'all', provider: 'stub', model: 'stub', calls: this.calls.length }], switches: [], judgeProvider: 'stub', totalCalls: this.calls.length };
+    return { ...summarizeCalls(this.calls.map((c) => ({ event: 'call', ...c }))), judgeProvider: 'stub' };
   }
 }
 export { parseJsonReply };

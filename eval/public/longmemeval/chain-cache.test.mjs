@@ -19,8 +19,8 @@ const provider = (name, responses, model = `${name}-model`) => {
 const req = { task: 'extract', tier: 'cheap', system: 's', user: 'u' };
 
 test('chain falls through qwen -> alibaba -> grok and records each switch', async () => {
-  const q = provider('qwen', [bad(429), bad(429)]);
-  const a = provider('alibaba', [bad(500), bad(500)]);
+  const q = provider('qwen', [bad(429), bad(429), bad(429)]);
+  const a = provider('alibaba', [bad(500), bad(500), bad(500)]);
   const g = provider('grok', [ok('{"candidates":[]}')]);
   const chain = new ChainClient({ providers: [q.p, a.p, g.p], backoffMs: 0 });
   assert.deepEqual(await chain.complete(req), { candidates: [] });
@@ -28,7 +28,7 @@ test('chain falls through qwen -> alibaba -> grok and records each switch', asyn
   // sticky: the next call goes straight to grok
   g.seen.length = 0;
   await chain.complete(req).catch(() => {});
-  assert.equal(q.seen.length, 2);
+  assert.equal(q.seen.length, 3);
   assert.equal(chain.summary().switches.length, 2);
 });
 
@@ -44,7 +44,7 @@ test('call log has task/provider/model/ms/tokens/cost/outcome and never a key, r
   const chain = new ChainClient({ providers: [q.p], backoffMs: 0 });
   await chain.complete(req);
   await chain.answer({ system: 'SYS-TEXT', user: 'USER-TEXT' });
-  assert.deepEqual(Object.keys(chain.calls[0]).sort(), ['cost', 'model', 'ms', 'outcome', 'provider', 'task', 'tokens']);
+  assert.deepEqual(Object.keys(chain.calls[0]).sort(), ['at', 'cost', 'model', 'ms', 'outcome', 'provider', 'question_id', 'task', 'tokens']);
   assert.equal(chain.calls[0].cost, 0.002);
   const dump = JSON.stringify([chain.calls, chain.summary(), chain.switches]);
   assert.ok(!dump.includes(SECRET) && !dump.includes('USER-TEXT') && !dump.includes('hello answer'));
@@ -52,7 +52,7 @@ test('call log has task/provider/model/ms/tokens/cost/outcome and never a key, r
 });
 
 test('judge is fixed to one provider and never switches mid-run', async () => {
-  const q = provider('qwen', [bad(500), bad(500)]);
+  const q = provider('qwen', [bad(500), bad(500), bad(500)]);
   const a = provider('alibaba', [ok('yes')]);
   const chain = new ChainClient({ providers: [q.p, a.p], judgeProvider: 'qwen', backoffMs: 0 });
   await assert.rejects(chain.judge({ system: 's', user: 'u' }), JudgeFailed);

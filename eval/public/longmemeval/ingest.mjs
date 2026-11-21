@@ -19,11 +19,12 @@ export function sessionOrder(q) {
  * @returns {{db, stats}}; the caller owns db.
  * Assistant turns go through postTurn; user turns through preTurn (which also recalls and logs an injection).
  */
-export async function ingestHaystack(q, { compiler, privacyMode = 'balanced', timezone = 'UTC' }) {
+export async function ingestHaystack(q, { compiler, privacyMode = 'balanced', timezone = 'UTC', onSession }) {
   const db = openStore(':memory:');
   const config = { timezone, privacy_mode: privacyMode };
   const stats = { sessions: 0, userTurns: 0, assistantTurns: 0, rollovers: 0 };
-  for (const s of sessionOrder(q)) {
+  const order = sessionOrder(q);
+  for (const s of order) {
     const start = await startSession(db, { hostSessionId: s.id, now: s.ts }, { compiler });
     let sessionId = start.session_id;
     let handles = start.handles;
@@ -46,6 +47,7 @@ export async function ingestHaystack(q, { compiler, privacyMode = 'balanced', ti
       }
     }
     stats.sessions++;
+    onSession?.(stats.sessions, order.length);
   }
   await endSession(db, { now: parseDate(q.haystack_dates.at(-1) ?? q.question_date) + 3600 }, { compiler });
   return { db, stats };

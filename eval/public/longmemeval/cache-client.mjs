@@ -18,6 +18,7 @@ export class CachingClient {
     this.inner = inner;
     this.root = join(dir, namespace.replace(/[^A-Za-z0-9._-]+/g, '_'));
     this.stats = {};
+    this.inflight = new Map(); // single flight: concurrent questions asking the same thing make one call
   }
 
   #tally(task, key) {
@@ -35,7 +36,21 @@ export class CachingClient {
         // corrupt entry: fall through to a real call
       }
     }
+    if (this.inflight.has(file)) {
+      this.#tally(req.task, 'hit');
+      return structuredClone(await this.inflight.get(file));
+    }
     this.#tally(req.task, 'miss');
+    const pending = this.#fill(file, req);
+    this.inflight.set(file, pending);
+    try {
+      return structuredClone(await pending);
+    } finally {
+      this.inflight.delete(file);
+    }
+  }
+
+  async #fill(file, req) {
     const reply = await this.inner.complete(req);
     mkdirSync(join(this.root, req.task), { recursive: true, mode: 0o700 });
     const tmp = join(this.root, req.task, `.${randomUUID()}.tmp`);
