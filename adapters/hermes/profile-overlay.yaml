@@ -1,0 +1,36 @@
+# Merge these keys into a separate Hermes profile. Preserve existing toolset entries.
+context:
+  engine: valisememo
+plugins:
+  isolation: in_process
+memory:
+  provider: none
+  memory_enabled: false
+  user_profile_enabled: false
+agent:
+  disabled_toolsets:
+    - memory
+    - session_search
+platform_toolsets:
+  telegram:
+    - hermes-telegram
+    - context_engine
+valisememo:
+  # Set the exact numeric Telegram chat and sender ids before activation.
+  mode: shadow
+  telegram:
+    chat_id: ""
+    user_id: ""
+  database: valisememo.sqlite
+  # Configure both for an active trial. An unavailable dependency falls back to lexical recall with a host warning.
+  embeddings_url: http://127.0.0.1:8082/v1/embeddings
+  sqlite_vec_path: /absolute/path/to/vec0.dylib
+  # Host response location governs raw archive access. Cloud is the default.
+  foreground_model_location: cloud
+  # Optional existing Hermes calendar read tool. It must return the normalized events receipt documented in the report.
+  # calendar_read_tool: your_existing_calendar_lookup
+  # Compile is disabled until all three values name one explicit high-reasoning route.
+  # compile:
+  #   model: provider-model-with-high-reasoning
+  #   base_url: https://your-approved-provider.example/v1
+  #   api_key_env: VALISE_COMPILE_API_KEY

@@ -20,3 +20,8 @@ export * from './compile/prompts.ts';
 export * from './compile/compile.ts';
 export * from './compile/faithful.ts';
 export * from './compile/profile.ts';
+export * from './compile/experience.ts';
+export * from './control/experience.ts';
+export { detectExperienceRemember } from './capture/experience.ts';
+export { experienceRecordPrivacy, experienceVisibleRecordText } from './store/experience.ts';
+export type { ExperienceRecallAuthority } from './retrieve/experience-policy.ts';

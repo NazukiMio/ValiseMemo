@@ -1,6 +1,6 @@
 # ValiseMemo 设计文档
 
-[项目入口](../README.md) · [中文使用说明](zh/README.md) · [测试报告](testing/report.md)
+[项目入口](../README.md) · [中文使用说明](zh/README.md) · [测试报告](testing/report.md) · [当前体验重构](hermes-experience.md)
 
 > 状态：**v1 设计草案**（2026-11-17）。由 v0 概念稿重写而来，v0 原文保留在 [archive/v0-concept/](archive/v0-concept/)。
 

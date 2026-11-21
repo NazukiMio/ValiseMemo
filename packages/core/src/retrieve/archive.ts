@@ -1,6 +1,8 @@
+import { redact } from '../capture/redact.ts';
 import type { Db } from '../store/db.ts';
 import type { RecordRow, Role, Sensitivity, Trust } from '../store/records.ts';
 import { TextIndex } from './text-index.ts';
+import { termsOf } from './tokenize.ts';
 
 export interface ArchiveLookupOptions {
   /** Unix seconds, inclusive bounds on the record timestamp. */
@@ -8,6 +10,13 @@ export interface ArchiveLookupOptions {
   limit?: number;
   /** Longest excerpt returned per record, in characters. */
   max_chars?: number;
+  /** Trusted callers can narrow raw access before the index is built and request verbatim excerpts. */
+  access?: {
+    canRead(record: RecordRow): boolean;
+    visibleText?(record: RecordRow): string;
+    recordIds?: ReadonlySet<string>;
+    anchors?: ReadonlyMap<string, string>;
+  };
 }
 
 export interface ArchiveHit {
@@ -33,17 +42,25 @@ export function archiveLookup(db: Db, query: string, options: ArchiveLookupOptio
   const maxChars = options.max_chars ?? 400;
   const from = options.time_range?.from ?? Number.MIN_SAFE_INTEGER;
   const to = options.time_range?.to ?? Number.MAX_SAFE_INTEGER;
-  const rows = db
+  const scoped = options.access;
+  const rows = (db
     .prepare('SELECT * FROM records WHERE ts >= ? AND ts <= ?')
-    .all(from, to) as unknown as RecordRow[];
+    .all(from, to) as unknown as RecordRow[])
+    .filter((r) => !scoped || ((!scoped.recordIds || scoped.recordIds.has(r.record_id)) && scoped.canRead(r)))
+    .map((r) => scoped?.visibleText ? { ...r, content: scoped.visibleText(r) } : r)
+    .filter((r) => !scoped?.visibleText || /[\p{L}\p{N}]/u.test(r.content));
   if (rows.length === 0) return [];
   const byId = new Map(rows.map((r) => [r.record_id, r]));
-  const index = new TextIndex(rows.map((r) => ({ id: r.record_id, text: r.content })));
-  let hits;
-  try {
-    hits = index.search(query, Math.max(limit * 3, limit));
-  } finally {
-    index.close();
+  let hits: { id: string; rank: number }[];
+  if (scoped && !query) {
+    hits = rows.map((r) => ({ id: r.record_id, rank: 0 }));
+  } else {
+    const index = new TextIndex(rows.map((r) => ({ id: r.record_id, text: r.content })));
+    try {
+      hits = index.search(query, Math.max(limit * 3, limit));
+    } finally {
+      index.close();
+    }
   }
   return hits
     .map((h) => ({ rec: byId.get(h.id)!, rank: h.rank }))
@@ -58,11 +75,30 @@ export function archiveLookup(db: Db, query: string, options: ArchiveLookupOptio
       source: rec.source,
       trust: rec.trust,
       sensitivity: rec.sensitivity,
-      excerpt: excerpt(rec.content, query, maxChars),
+      excerpt: scoped
+        ? verbatimExcerpt(redact(rec.content).text, query, scoped.anchors?.get(rec.record_id), maxChars)
+        : excerpt(rec.content, maxChars),
     }));
 }
 
-function excerpt(content: string, _query: string, maxChars: number): string {
+function excerpt(content: string, maxChars: number): string {
   const chars = [...content.replace(/\s+/g, ' ').trim()];
   return chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : chars.join('');
+}
+
+function locationOf(content: string, text: string): { start: number; length: number } | null {
+  if (!text) return null;
+  const match = new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu').exec(content);
+  return match && { start: [...content.slice(0, match.index)].length, length: [...match[0]].length };
+}
+
+function verbatimExcerpt(content: string, query: string, anchor: string | undefined, maxChars: number): string {
+  const chars = [...content];
+  if (chars.length <= maxChars) return content;
+  const terms = [...new Set(termsOf(query || anchor || ''))].sort((a, b) => b.length - a.length);
+  const match = [query, anchor ?? '', ...terms].map((text) => locationOf(content, text)).find((location) => location !== null);
+  const center = match ? match.start + Math.min(match.length, maxChars) / 2 : 0;
+  const start = Math.max(0, Math.min(chars.length - maxChars, Math.round(center - maxChars / 2)));
+  const end = start + maxChars;
+  return `${start > 0 ? '…' : ''}${chars.slice(start, end).join('')}${end < chars.length ? '…' : ''}`;
 }

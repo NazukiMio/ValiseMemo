@@ -1,6 +1,8 @@
 # Orchestrator handoff (written 2026-11-19, HEAD `58cb266`, branch `mvp-1`, never pushed)
 
-Read this first, then `STATUS.md`, `CLAUDE.md`, `docs/README.md`, `docs/08_roadmap.md` §8.4 (decision log). This file supersedes `MORNING.md` (stale, 397-test era). The user talks Chinese; everything the tool is built from is English.
+For the current Hermes worktree and open questions, start with the [Hermes reliability handoff](hermes-reliability-handoff.md). This file records the earlier Pi stage.
+
+The Pi stage used `STATUS.md`, `CLAUDE.md`, `docs/README.md` and `docs/08_roadmap.md` §8.4 (decision log). `MORNING.md` predates this stage. The user talks Chinese; everything the tool is built from is English.
 
 ## 1. Where the project stands
 

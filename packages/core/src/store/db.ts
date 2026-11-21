@@ -55,6 +55,21 @@ export function tx<T>(db: Db, fn: () => T): T {
   return out;
 }
 
+/** Run a dry run under the current write lock and discard its writes and commit hooks. */
+export function rollbackOnly<T>(db: Db, fn: () => T): T {
+  return tx(db, () => {
+    const previousHooks = commitHooks.get(db)?.length ?? 0;
+    db.exec('SAVEPOINT valise_preview');
+    try {
+      return fn();
+    } finally {
+      db.exec('ROLLBACK TO valise_preview');
+      db.exec('RELEASE valise_preview');
+      commitHooks.get(db)?.splice(previousHooks);
+    }
+  });
+}
+
 /** Runs fn after the outermost tx() commits (now, if no transaction is open). Dropped on rollback. */
 export function afterCommit(db: Db, fn: () => void): void {
   if (!db.isTransaction) return fn();

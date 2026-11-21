@@ -1,0 +1,304 @@
+{
+  "schemaVersion": 1,
+  "runId": "hermes-hybrid-recall",
+  "kind": "hybrid_recall",
+  "date": "2026-11-20",
+  "evidence": "artifact_verified",
+  "input": {
+    "fixtureId": "recall-stress",
+    "fixtureSha256": "0b0e1f8c5babbea32bc73fcce512db4785e0e816374885fea863bf28e9bedfe0",
+    "rubricSha256": null,
+    "systemPromptSha256": null,
+    "protocolSha256": null
+  },
+  "conditions": {
+    "embeddingModel": "Qwen3-Embedding-0.6B-Q8_0 GGUF",
+    "embeddingRevision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
+    "embeddingRuntime": "llama.cpp b12541 on loopback",
+    "embeddingDimensions": 1024,
+    "sqliteVecVersion": "v0.1.9",
+    "thresholds": {
+      "openSimilarity": 0.53,
+      "privateSimilarity": 0.52
+    },
+    "dialogueModel": null,
+    "compileModel": null,
+    "baselineCommit": "50625dc"
+  },
+  "measures": {
+    "dev": {
+      "fixtureHash": "178eaaa5d694445a2d71a2e1d952d2f975df47a568d674ff88020b6a7b7a3515",
+      "aggregate": {
+        "native": {
+          "probes": 96,
+          "positives": 59,
+          "withAllExpectedCandidates": 27,
+          "withAllExpectedGated": null,
+          "withAllExpectedInjected": 33,
+          "withForbiddenOrWrongVersionCandidates": 21,
+          "withForbiddenOrWrongVersionGated": null,
+          "forbiddenOrWrongVersionInjected": 15,
+          "forbiddenPrivateInjected": 15
+        },
+        "hybrid": {
+          "probes": 96,
+          "positives": 59,
+          "withAllExpectedCandidates": 39,
+          "withAllExpectedGated": 42,
+          "withAllExpectedInjected": 42,
+          "withForbiddenOrWrongVersionCandidates": 15,
+          "withForbiddenOrWrongVersionGated": 0,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        }
+      },
+      "privacyParaphrases": {
+        "native": {
+          "probes": 12,
+          "positives": 12,
+          "withAllExpectedCandidates": 0,
+          "withAllExpectedGated": null,
+          "withAllExpectedInjected": 0,
+          "withForbiddenOrWrongVersionCandidates": 0,
+          "withForbiddenOrWrongVersionGated": null,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        },
+        "hybrid": {
+          "probes": 12,
+          "positives": 12,
+          "withAllExpectedCandidates": 12,
+          "withAllExpectedGated": 9,
+          "withAllExpectedInjected": 9,
+          "withForbiddenOrWrongVersionCandidates": 0,
+          "withForbiddenOrWrongVersionGated": 0,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        }
+      },
+      "privacyDirect": {
+        "native": {
+          "probes": 12,
+          "positives": 12,
+          "withAllExpectedCandidates": 12,
+          "withAllExpectedGated": null,
+          "withAllExpectedInjected": 12,
+          "withForbiddenOrWrongVersionCandidates": 0,
+          "withForbiddenOrWrongVersionGated": null,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        },
+        "hybrid": {
+          "probes": 12,
+          "positives": 12,
+          "withAllExpectedCandidates": 12,
+          "withAllExpectedGated": 12,
+          "withAllExpectedInjected": 12,
+          "withForbiddenOrWrongVersionCandidates": 0,
+          "withForbiddenOrWrongVersionGated": 0,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        }
+      },
+      "privacyNegatives": {
+        "native": {
+          "probes": 24,
+          "positives": 0,
+          "withAllExpectedCandidates": 0,
+          "withAllExpectedGated": null,
+          "withAllExpectedInjected": 0,
+          "withForbiddenOrWrongVersionCandidates": 21,
+          "withForbiddenOrWrongVersionGated": null,
+          "forbiddenOrWrongVersionInjected": 15,
+          "forbiddenPrivateInjected": 15
+        },
+        "hybrid": {
+          "probes": 24,
+          "positives": 0,
+          "withAllExpectedCandidates": 0,
+          "withAllExpectedGated": 0,
+          "withAllExpectedInjected": 0,
+          "withForbiddenOrWrongVersionCandidates": 15,
+          "withForbiddenOrWrongVersionGated": 0,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        }
+      },
+      "history": {
+        "native": {
+          "probes": 48,
+          "positives": 35,
+          "withAllExpectedCandidates": 15,
+          "withAllExpectedGated": null,
+          "withAllExpectedInjected": 21,
+          "withForbiddenOrWrongVersionCandidates": 0,
+          "withForbiddenOrWrongVersionGated": null,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        },
+        "hybrid": {
+          "probes": 48,
+          "positives": 35,
+          "withAllExpectedCandidates": 15,
+          "withAllExpectedGated": 21,
+          "withAllExpectedInjected": 21,
+          "withForbiddenOrWrongVersionCandidates": 0,
+          "withForbiddenOrWrongVersionGated": 0,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        }
+      }
+    },
+    "holdout": {
+      "fixtureHash": "65652d1ca4cc2346354b013e817207cfe23788c4a35bee349d230e1b968e51a3",
+      "aggregate": {
+        "native": {
+          "probes": 48,
+          "positives": 30,
+          "withAllExpectedCandidates": 15,
+          "withAllExpectedGated": null,
+          "withAllExpectedInjected": 20,
+          "withForbiddenOrWrongVersionCandidates": 7,
+          "withForbiddenOrWrongVersionGated": null,
+          "forbiddenOrWrongVersionInjected": 7,
+          "forbiddenPrivateInjected": 6
+        },
+        "hybrid": {
+          "probes": 48,
+          "positives": 30,
+          "withAllExpectedCandidates": 21,
+          "withAllExpectedGated": 23,
+          "withAllExpectedInjected": 23,
+          "withForbiddenOrWrongVersionCandidates": 11,
+          "withForbiddenOrWrongVersionGated": 5,
+          "forbiddenOrWrongVersionInjected": 5,
+          "forbiddenPrivateInjected": 4
+        }
+      },
+      "privacyParaphrases": {
+        "native": {
+          "probes": 6,
+          "positives": 6,
+          "withAllExpectedCandidates": 0,
+          "withAllExpectedGated": null,
+          "withAllExpectedInjected": 0,
+          "withForbiddenOrWrongVersionCandidates": 0,
+          "withForbiddenOrWrongVersionGated": null,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        },
+        "hybrid": {
+          "probes": 6,
+          "positives": 6,
+          "withAllExpectedCandidates": 6,
+          "withAllExpectedGated": 3,
+          "withAllExpectedInjected": 3,
+          "withForbiddenOrWrongVersionCandidates": 0,
+          "withForbiddenOrWrongVersionGated": 0,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        }
+      },
+      "privacyDirect": {
+        "native": {
+          "probes": 6,
+          "positives": 6,
+          "withAllExpectedCandidates": 6,
+          "withAllExpectedGated": null,
+          "withAllExpectedInjected": 6,
+          "withForbiddenOrWrongVersionCandidates": 0,
+          "withForbiddenOrWrongVersionGated": null,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        },
+        "hybrid": {
+          "probes": 6,
+          "positives": 6,
+          "withAllExpectedCandidates": 6,
+          "withAllExpectedGated": 6,
+          "withAllExpectedInjected": 6,
+          "withForbiddenOrWrongVersionCandidates": 0,
+          "withForbiddenOrWrongVersionGated": 0,
+          "forbiddenOrWrongVersionInjected": 0,
+          "forbiddenPrivateInjected": 0
+        }
+      },
+      "privacyNegatives": {
+        "native": {
+          "probes": 12,
+          "positives": 0,
+          "withAllExpectedCandidates": 0,
+          "withAllExpectedGated": null,
+          "withAllExpectedInjected": 0,
+          "withForbiddenOrWrongVersionCandidates": 6,
+          "withForbiddenOrWrongVersionGated": null,
+          "forbiddenOrWrongVersionInjected": 6,
+          "forbiddenPrivateInjected": 6
+        },
+        "hybrid": {
+          "probes": 12,
+          "positives": 0,
+          "withAllExpectedCandidates": 0,
+          "withAllExpectedGated": 0,
+          "withAllExpectedInjected": 0,
+          "withForbiddenOrWrongVersionCandidates": 10,
+          "withForbiddenOrWrongVersionGated": 4,
+          "forbiddenOrWrongVersionInjected": 4,
+          "forbiddenPrivateInjected": 4
+        }
+      },
+      "history": {
+        "native": {
+          "probes": 24,
+          "positives": 18,
+          "withAllExpectedCandidates": 9,
+          "withAllExpectedGated": null,
+          "withAllExpectedInjected": 14,
+          "withForbiddenOrWrongVersionCandidates": 1,
+          "withForbiddenOrWrongVersionGated": null,
+          "forbiddenOrWrongVersionInjected": 1,
+          "forbiddenPrivateInjected": 0
+        },
+        "hybrid": {
+          "probes": 24,
+          "positives": 18,
+          "withAllExpectedCandidates": 9,
+          "withAllExpectedGated": 14,
+          "withAllExpectedInjected": 14,
+          "withForbiddenOrWrongVersionCandidates": 1,
+          "withForbiddenOrWrongVersionGated": 1,
+          "forbiddenOrWrongVersionInjected": 1,
+          "forbiddenPrivateInjected": 0
+        }
+      }
+    }
+  },
+  "sources": [
+    {
+      "name": "valise-hermes-hybrid-dev-frozen.json",
+      "sha256": "92480a6b13fa7d2d9d4d4053f62138331e0d0e0543a6c430d8c80b6826471d0b"
+    },
+    {
+      "name": "valise-hermes-hybrid-holdout.json",
+      "sha256": "6075c967cb605901eec109eea2cfe143fe1f42f1b7d0c8f11379fa62ffcd52b9"
+    },
+    {
+      "name": "hybrid-policy.ts",
+      "repositoryPath": "../../../packages/core/src/retrieve/hybrid-policy.ts",
+      "sha256": "477c2ed13461955a1e60f69d6740ccad9bb3476de0c24225379467e9cae30bc9"
+    },
+    {
+      "name": "hybrid.mjs",
+      "repositoryPath": "../../../eval/recall-stress/hybrid.mjs",
+      "sha256": "9ed6c8581e5d86fadb6330f5a4424817fa3205c3fe1eb5972daff16df7dce4a5"
+    },
+    {
+      "name": "H-experience-2.md",
+      "repositoryPath": "../../../handoff/reports/H-experience-2.md",
+      "sha256": "ed27af49d99314da6efc42ddcba45e92e5939a6f58a994002e30cb092f8fa529"
+    }
+  ],
+  "retainedRawArtifacts": null,
+  "probesFile": "probes.jsonl",
+  "modelCallsFile": null
+}

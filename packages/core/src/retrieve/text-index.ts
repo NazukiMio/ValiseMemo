@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { ftsQueryFor, segmentForIndex } from './tokenize.ts';
+import { chineseWords, ftsQueryFor, segmentForIndex } from './tokenize.ts';
 
 export interface IndexHit {
   id: string;
@@ -15,7 +15,7 @@ export interface IndexHit {
 export class TextIndex {
   readonly #db: DatabaseSync;
 
-  constructor(rows: Iterable<{ id: string; text: string }>) {
+  constructor(rows: Iterable<{ id: string; text: string }>, channel: 'bigrams' | 'words' = 'bigrams') {
     this.#db = new DatabaseSync(':memory:');
     this.#db.exec('CREATE VIRTUAL TABLE t USING fts5(body, tokenize = "unicode61 remove_diacritics 0")');
     this.#db.exec('CREATE TABLE ids (rowid INTEGER PRIMARY KEY, id TEXT NOT NULL)');
@@ -25,14 +25,22 @@ export class TextIndex {
     let n = 0;
     for (const r of rows) {
       n++;
-      insFts.run(n, segmentForIndex(r.text));
+      insFts.run(n, channel === 'bigrams' ? segmentForIndex(r.text) : chineseWords(r.text).join(' '));
       insId.run(n, r.id);
     }
     this.#db.exec('COMMIT');
   }
 
   search(query: string, limit: number): IndexHit[] {
-    const match = ftsQueryFor(query);
+    return this.#search(ftsQueryFor(query), limit);
+  }
+
+  searchWords(query: string, limit: number): IndexHit[] {
+    const terms = [...new Set(chineseWords(query))];
+    return this.#search(terms.map((word) => `"${word}"`).join(' OR '), limit);
+  }
+
+  #search(match: string, limit: number): IndexHit[] {
     if (!match) return [];
     return this.#db
       .prepare('SELECT i.id AS id, t.rank AS rank FROM t JOIN ids i ON i.rowid = t.rowid WHERE t MATCH ? ORDER BY t.rank LIMIT ?')

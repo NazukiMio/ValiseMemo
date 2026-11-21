@@ -211,4 +211,25 @@ ALTER TABLE items DROP COLUMN sensitivity;
   /* v5: retrieval aliases (M-fix-14): a JSON array, indexed for recall, never rendered. */ `
 ALTER TABLE items ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]';
 `,
+  /* v6: verified archive anchors. Existing citations still resolve without an anchor. */ `
+ALTER TABLE item_evidence ADD COLUMN quote TEXT;
+`,
+  /* v7: Hermes logical forget masks and single-use physical deletion previews. */ `
+CREATE TABLE experience_forgotten_items (
+    item_id TEXT PRIMARY KEY REFERENCES items(item_id) ON DELETE CASCADE
+);
+CREATE TABLE experience_forgotten_spans (
+    record_id TEXT NOT NULL REFERENCES records(record_id) ON DELETE CASCADE,
+    start     INTEGER NOT NULL CHECK (start >= 0),
+    end       INTEGER NOT NULL CHECK (end > start),
+    PRIMARY KEY (record_id, start, end)
+);
+CREATE TABLE experience_forget_confirmations (
+    confirmation_id TEXT PRIMARY KEY,
+    session_id      TEXT NOT NULL REFERENCES sessions(session_id),
+    item_ids        TEXT NOT NULL,
+    impact_hash     TEXT NOT NULL,
+    request_tick    INTEGER NOT NULL
+);
+`,
 ];

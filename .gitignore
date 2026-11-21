@@ -2,3 +2,5 @@
 eval/datasets/
 node_modules/
 .claude/worktrees/
+__pycache__/
+*.pyc

@@ -28,6 +28,16 @@ export function segmentForIndex(text: string): string {
   return text.replace(CJK_G, (c) => ` ${c} `);
 }
 
+const chinese = new Intl.Segmenter('zh', { granularity: 'word' });
+
+/** Chinese words complement the bigram index and preserve proper names and phrases across scoring. */
+export function chineseWords(text: string): string[] {
+  return [...chinese.segment(text.normalize('NFKC'))]
+    .filter(({ segment, isWordLike }) => isWordLike && /^\p{Script=Han}{2,}$/u.test(segment) &&
+      [...segment].some((ch) => !STOP_CHARS.has(ch)))
+    .map(({ segment }) => segment);
+}
+
 export interface Analysis {
   /** Weight of each atom: a CJK character weighs 1, a Latin word its length (capped at 6), a stop character or word 0. */
   atomWeights: number[];

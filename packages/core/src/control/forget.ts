@@ -1,6 +1,6 @@
 import type { Db } from '../store/db.ts';
-import { tx, truncateWal } from '../store/db.ts';
-import { forgetItem, forgetRange, forgetRecords, type ForgetResult } from '../store/forget.ts';
+import { rollbackOnly, tx, truncateWal } from '../store/db.ts';
+import { forgetItem, forgetItems, forgetRange, forgetRecords, type ForgetResult } from '../store/forget.ts';
 
 // User forgetting from the control plane (05 §5.10). The preview runs the real forget inside a
 // transaction and rolls it back, so what is shown is exactly what will happen (no second copy of the
@@ -8,6 +8,7 @@ import { forgetItem, forgetRange, forgetRecords, type ForgetResult } from '../st
 
 export type ForgetTarget =
   | { type: 'item'; itemId: string }
+  | { type: 'items'; itemIds: string[] }
   | { type: 'records'; recordIds: string[] }
   | { type: 'range'; fromTs: number; toTs: number };
 
@@ -33,18 +34,12 @@ export interface ForgetPreview {
   matched: boolean;
 }
 
-class RollBack extends Error {
-  preview: ForgetPreview;
-  constructor(preview: ForgetPreview) {
-    super('rollback');
-    this.preview = preview;
-  }
-}
-
 function runStore(db: Db, t: ForgetTarget): ForgetResult {
   switch (t.type) {
     case 'item':
       return forgetItem(db, t.itemId, 'user');
+    case 'items':
+      return forgetItems(db, t.itemIds, 'user');
     case 'records':
       return forgetRecords(db, t.recordIds, 'user');
     case 'range':
@@ -91,30 +86,23 @@ function strip({ reason: _reason, ...b }: Brief): ItemBrief {
 
 /** Dry run. The store is unchanged afterwards (the transaction is rolled back). */
 export function previewForget(db: Db, target: ForgetTarget): ForgetPreview {
-  if (db.isTransaction) throw new Error('previewForget cannot run inside a transaction');
-  const before = briefs(db);
-  try {
-    tx(db, () => {
-      const result = run(db, target);
-      const after = briefs(db);
-      const named = target.type === 'item' ? target.itemId : undefined;
-      const deleted = [...before.values()].filter((b) => !after.has(b.item_id)).map(strip);
-      const queued = [...after.values()].filter((a) => a.reason !== undefined && a.reason !== before.get(a.item_id)?.reason);
-      throw new RollBack({
-        result,
-        deleted,
-        queuedForRewrite: queued.filter((q) => q.reason === 'forget').map(strip),
-        queuedForUser: queued.filter((q) => q.reason === 'forget_locked').map(strip),
-        expiredChildrenDeleted: deleted.filter((d) => d.evidence_expired && d.item_id !== named),
-        lockedDeleted: deleted.filter((d) => d.locked),
-        matched: result.records > 0 || result.itemsDeleted > 0 || result.feedbackDropped > 0,
-      });
-    });
-  } catch (e) {
-    if (e instanceof RollBack) return e.preview;
-    throw e;
-  }
-  throw new Error('unreachable');
+  return rollbackOnly(db, () => {
+    const before = briefs(db);
+    const result = run(db, target);
+    const after = briefs(db);
+    const named = new Set(target.type === 'item' ? [target.itemId] : target.type === 'items' ? target.itemIds : []);
+    const deleted = [...before.values()].filter((b) => !after.has(b.item_id)).map(strip);
+    const queued = [...after.values()].filter((a) => a.reason !== undefined && a.reason !== before.get(a.item_id)?.reason);
+    return {
+      result,
+      deleted,
+      queuedForRewrite: queued.filter((q) => q.reason === 'forget').map(strip),
+      queuedForUser: queued.filter((q) => q.reason === 'forget_locked').map(strip),
+      expiredChildrenDeleted: deleted.filter((d) => d.evidence_expired && !named.has(d.item_id)),
+      lockedDeleted: deleted.filter((d) => d.locked),
+      matched: result.records > 0 || result.itemsDeleted > 0 || result.feedbackDropped > 0,
+    };
+  });
 }
 
 /** Real forget as the user. Retries the WAL truncate once if it could not finish (residue may remain). */

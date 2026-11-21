@@ -1,17 +1,36 @@
 import type { Db } from '../store/db.ts';
 import { aliasesOf, type ItemRow } from '../store/items.ts';
+import { experienceForbiddenIds, experienceVisibleRecordText } from '../store/experience.ts';
+import { experiencePersonalTask, experiencePriorUserText, type ExperienceRecallAuthority } from './experience-policy.ts';
 import { currentTick } from '../store/records.ts';
 import { resolveConfig, type RetrieveConfig } from './config.ts';
+import { currentRecallRows, REWRITE_FILTER, scopeFilterFor } from './eligible.ts';
+import { queryKey, rowKey, type RecallCandidate } from './hybrid.ts';
+import { hybridTopicFrame, resolveHybridRecall, type HybridRecallConfig } from './hybrid-policy.ts';
 import { evaluateRule } from './rules.ts';
 import { score } from './score.ts';
 import { TextIndex } from './text-index.ts';
-import { analyze, relevanceOf, topicMatch, type Analysis } from './tokenize.ts';
+import { analyze, chineseWords, relevanceOf, topicMatch, type Analysis } from './tokenize.ts';
 import { historyAnchor, historyTopic, supportsHistoryValue } from './history.ts';
 import { renderEntryLines } from './render.ts';
 import { estimateTokens } from './tokens.ts';
 import type { RecallEntry, RecallResult, RecallTrigger } from './types.ts';
 
-export interface RecallInput {
+export type RecallObservation =
+  | { stage: 'candidate'; channel: 'bigrams' | 'words' | 'semantic' | 'history'; item_id: string; similarity?: number }
+  | { stage: 'gate'; item_id: string; decision: 'pass' | 'ineligible' | 'intent' | 'privacy' | 'suppressed' | 'relevance' };
+
+export interface RecallOptions {
+  /** Optional vector-recall results, unioned with the FTS candidates (05 §5.3 step 1). Relevance 0..1. */
+  extraCandidates?: RecallCandidate[];
+  /** Presence opts into Chinese word FTS, relevance-first ranking and abstention. */
+  hybrid?: HybridRecallConfig;
+  observe?: (observation: RecallObservation) => void;
+  /** Host-verified Hermes policy. Legacy recall keeps its existing behavior. */
+  experience?: ExperienceRecallAuthority;
+}
+
+export interface RecallInput extends RecallOptions {
   /** Text to recall for: the user's message, or an assistant search string. */
   query: string;
   trigger: RecallTrigger;
@@ -23,8 +42,6 @@ export interface RecallInput {
   scopes?: string[];
   /** Item ids already shown elsewhere (the resident profile): never recalled again. */
   exclude?: Iterable<string>;
-  /** Optional vector-recall results, unioned with the FTS candidates (05 §5.3 step 1). Relevance 0..1. */
-  extraCandidates?: { item_id: string; relevance: number }[];
   config?: Partial<RetrieveConfig>;
 }
 
@@ -55,26 +72,23 @@ function indexText(item: ItemRow, aliases = aliasesOf(item)): string {
  */
 export function recall(db: Db, input: RecallInput): RecallResult {
   const cfg = resolveConfig(input.config);
+  const hybrid = input.hybrid && resolveHybridRecall(input.hybrid);
+  const observe = input.observe;
   const now = input.now ?? Math.floor(Date.now() / 1000);
   const tick = input.tick ?? currentTick(db);
+  const experience = input.experience;
+  const ownerTask = experience && experiencePersonalTask(input.query, experiencePriorUserText(db, tick, experience));
+  const taskQuery = ownerTask?.authorized ? ownerTask.topic : input.query;
+  const frame = hybrid && hybridTopicFrame(taskQuery);
+  const query = frame?.query ?? taskQuery;
+  const blocked = experience ? experienceForbiddenIds(db, true) : new Set<string>();
+  if (experience && experience.authorized !== true) return { trigger: input.trigger, now, entries: [], tokens: 0, droppedForBudget: [] };
   const excluded = new Set(input.exclude ?? []);
   const scopes = [...new Set(input.scopes ?? [])];
-  const scopeFilter = `(scope = 'global'${scopes.length ? ` OR scope IN (${scopes.map(() => '?').join(',')})` : ''})`;
-  const rewriteFilter = 'item_id NOT IN (SELECT item_id FROM rewrite_queue)';
-
-  // Filter: status, world-time validity, scope. candidate / superseded / archived never come in on their own.
-  const rows = db
-    .prepare(
-      `SELECT * FROM items
-       WHERE status IN ('tentative', 'confirmed', 'contested')
-         AND ${rewriteFilter}
-         AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
-         AND ${scopeFilter}`,
-    )
-    .all(now, ...scopes) as unknown as ItemRow[];
+  const rows = currentRecallRows(db, now, scopes, !!hybrid).filter((row) => !blocked.has(row.item_id));
 
   const isUser = input.trigger === 'user_message';
-  const pastTopic = isUser ? historyTopic(input.query) : null;
+  const pastTopic = isUser ? historyTopic(query) : null;
   const anchor = pastTopic ? historyAnchor(rows, pastTopic, cfg.use_relevance_threshold, now) : null;
   // Follow one link. An ineligible or forgotten predecessor cannot select an older version.
   const predecessor = anchor?.supersedes_id && !excluded.has(anchor.supersedes_id)
@@ -82,16 +96,17 @@ export function recall(db: Db, input: RecallInput): RecallResult {
       `SELECT * FROM items WHERE item_id = ? AND kind = 'fact' AND status = 'superseded'
        AND visibility = 'open' AND suppressed = 0 AND parent_id IS NULL AND valid_to_ts <= ?
        AND (valid_from_ts IS NULL OR valid_from_ts <= valid_to_ts)
-       AND ${rewriteFilter} AND ${scopeFilter}`,
+       AND ${REWRITE_FILTER} AND ${scopeFilterFor(scopes)}`,
     ).get(anchor.supersedes_id, now, ...scopes) as ItemRow | undefined
     : undefined;
-  const previous = predecessor && pastTopic && supportsHistoryValue(pastTopic, predecessor) ? predecessor : undefined;
+  const previous = predecessor && !blocked.has(predecessor.item_id) && pastTopic && supportsHistoryValue(pastTopic, predecessor) ? predecessor : undefined;
+  if (predecessor) observe?.({ stage: 'candidate', channel: 'history', item_id: predecessor.item_id });
 
   const sleepVariants = isUser ? [
-    ...(input.query.includes(SLEEP_SHORT) ? [SLEEP_LONG] : []),
-    ...(input.query.includes(SLEEP_LONG) ? [SLEEP_SHORT] : []),
+    ...(query.includes(SLEEP_SHORT) ? [SLEEP_LONG] : []),
+    ...(query.includes(SLEEP_LONG) ? [SLEEP_SHORT] : []),
   ] : [];
-  const sleepQuery = sleepVariants.length ? normalizeSleep(input.query) : null;
+  const sleepQuery = sleepVariants.length ? normalizeSleep(query) : null;
   // Eligible open rows include profile items excluded from recall. Their terms gate private aliases everywhere.
   let openTerms: Set<string>[] | null = null;
   const inOpenItem = (alias: Analysis): boolean => {
@@ -111,16 +126,33 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     pool.set(item.item_id, { item, indexText: text, text: analyze(text), aliases: aliases.map((a) => a.analysis), sleepText });
   }
   const empty: RecallResult = { trigger: input.trigger, now, entries: [], tokens: 0, droppedForBudget: [] };
-  if (pool.size === 0 && !previous) return empty;
+  if (pool.size === 0 && !previous && !observe) return empty;
 
   // Recall: FTS candidates ∪ extra (vector) candidates.
-  const queryAnalysis = analyze(input.query);
+  const queryAnalysis = analyze(query);
   const matched = new Map<string, number>(); // item_id -> relevance override from supplemental candidates
-  const index = new TextIndex([...pool.values()].map((p) => ({ id: p.item.item_id, text: p.indexText })));
+  const indexedRows = [...pool.values()].map((p) => ({ id: p.item.item_id, text: p.indexText }));
+  const index = new TextIndex(indexedRows);
   try {
-    for (const hit of index.search(input.query, cfg.candidate_limit)) matched.set(hit.id, 0);
+    for (const hit of index.search(query, cfg.candidate_limit)) {
+      matched.set(hit.id, 0);
+      observe?.({ stage: 'candidate', channel: 'bigrams', item_id: hit.id });
+    }
   } finally {
     index.close();
+  }
+  const words = new Set<string>();
+  if (hybrid) {
+    const wordIndex = new TextIndex(indexedRows, 'words');
+    try {
+      for (const hit of wordIndex.searchWords(query, cfg.candidate_limit)) {
+        matched.set(hit.id, 0);
+        words.add(hit.id);
+        observe?.({ stage: 'candidate', channel: 'words', item_id: hit.id });
+      }
+    } finally {
+      wordIndex.close();
+    }
   }
   // Candidate search on the alternate exact phrase applies only to private rows on a user turn.
   if (sleepQuery) {
@@ -132,10 +164,49 @@ export function recall(db: Db, input: RecallInput): RecallResult {
       matched.set(hit.id, hit.relevance);
     }
   }
-  for (const c of input.extraCandidates ?? []) if (pool.has(c.item_id)) matched.set(c.item_id, Math.max(matched.get(c.item_id) ?? 0, c.relevance));
+  const semantic = new Map<string, number>();
+  const boundQueryKey = (input.extraCandidates?.length ?? 0) > 0 ? queryKey(input.query) : undefined;
+  for (const c of input.extraCandidates ?? []) {
+    const pooled = pool.get(c.item_id);
+    if (!pooled || (c.rowKey !== undefined && c.rowKey !== rowKey(pooled.item)) ||
+        (c.queryKey !== undefined && c.queryKey !== boundQueryKey) || !Number.isFinite(c.relevance)) {
+      observe?.({ stage: 'gate', item_id: c.item_id, decision: 'ineligible' });
+      continue;
+    }
+    const resemblance = hybrid ? Math.min(1, Math.max(0, c.relevance)) : c.relevance;
+    semantic.set(c.item_id, Math.max(semantic.get(c.item_id) ?? 0, resemblance));
+    matched.set(c.item_id, Math.max(matched.get(c.item_id) ?? 0, resemblance));
+    observe?.({ stage: 'candidate', channel: 'semantic', item_id: c.item_id, similarity: resemblance });
+  }
+
+  const queryWords = hybrid ? chineseWords(query) : [];
+  const lexicalTopic = (id: string): boolean => {
+    const { text, aliases, sleepText } = pool.get(id)!;
+    return topicMatch(queryAnalysis, text, cfg.use_relevance_threshold, aliases) ||
+      (sleepQuery !== null && sleepText !== null && topicMatch(sleepQuery, sleepText, cfg.use_relevance_threshold));
+  };
+
+  const wordTopic = (id: string): boolean => {
+    if (!words.has(id)) return false;
+    const documentWords = new Set(chineseWords(pool.get(id)!.indexText));
+    const shared = new Set(queryWords.filter((word) => documentWords.has(word)));
+    return shared.size >= 2;
+  };
+
+  const semanticTopic = (id: string): boolean => {
+    const similarity = semantic.get(id);
+    if (!hybrid || !isUser || similarity === undefined) return false;
+    const { item } = pool.get(id)!;
+    if (item.suppressed || item.visibility === 'sealed' || pastTopic) return false;
+    return similarity >= (item.visibility === 'private' ? hybrid.privateSimilarity : hybrid.openSimilarity);
+  };
 
   const relevanceFor = (id: string): number => {
     const p = pool.get(id)!;
+    if (hybrid) {
+      const lexical = lexicalTopic(id) || wordTopic(id) ? Math.max(relevanceOf(queryAnalysis, p.text), 0.5) : 0;
+      return Math.max(lexical, semanticTopic(id) ? semantic.get(id)! : 0);
+    }
     return Math.max(relevanceOf(queryAnalysis, p.text), matched.get(id) ?? 0);
   };
 
@@ -155,19 +226,19 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     else if (pool.has(parentId)) roots.add(parentId);
   }
 
-  const mayShow = (id: string): boolean => {
-    const { item, text, aliases, sleepText } = pool.get(id)!;
-    // The user themself brought the topic up: their own message touches the item's topic (05 §5.3, M-fix-14).
-    const topic = isUser && (
-      topicMatch(queryAnalysis, text, cfg.use_relevance_threshold, aliases) ||
-      (sleepQuery !== null && sleepText !== null && topicMatch(sleepQuery, sleepText, cfg.use_relevance_threshold))
-    );
-    // 06 §6.2: sealed is never injected; private only on topic (M-priv-1).
-    if (item.visibility === 'sealed') return false;
-    if (item.visibility === 'private' && !topic) return false;
-    // Suppressed items stay out unless the user themself brings the topic up.
-    return !item.suppressed || topic;
+  const gate = (id: string): Extract<RecallObservation, { stage: 'gate' }>['decision'] => {
+    const { item } = pool.get(id)!;
+    if (frame && !query) return 'intent';
+    const direct = isUser && lexicalTopic(id);
+    // Sealed is never injected. Existing direct evidence can still recover a suppressed item.
+    if (item.visibility === 'sealed') return 'privacy';
+    if (item.suppressed && (!direct || (frame && !frame.personal))) return 'suppressed';
+    if (item.visibility === 'private' && experience && (!ownerTask?.authorized || (cfg.privacy_mode === 'strict' && experience.modelLocation !== 'local'))) return 'privacy';
+    if (item.visibility === 'private' &&
+        (!(direct || semanticTopic(id)) || (frame && !frame.personal && !experience))) return 'privacy';
+    return 'pass';
   };
+  const relevant = (id: string): boolean => !hybrid || relevanceFor(id) > 0;
 
   const toEntry = (id: string): RecallEntry => {
     const { item } = pool.get(id)!;
@@ -178,20 +249,30 @@ export function recall(db: Db, input: RecallInput): RecallResult {
       relevance,
       children: [],
       ruleToday: item.kind === 'rule' ? evaluateRule(item, { now, config: cfg }) : null,
-      counterclaim: item.status === 'contested' ? counterclaimOf(db, item.item_id, cfg.gist_max_chars) : null,
+      counterclaim: item.status === 'contested' ? counterclaimOf(db, item.item_id, cfg.gist_max_chars, !!experience) : null,
     };
   };
 
-  const groups: { entry: RecallEntry; groupScore: number }[] = [];
+  const groups: { entry: RecallEntry; groupScore: number; relevance: number }[] = [];
   for (const rootId of roots) {
+    const childIds = childrenOf.get(rootId) ?? [];
+    const children = childIds.filter((id) => gate(id) === 'pass');
+    let decision = gate(rootId);
+    if (decision === 'pass' && !relevant(rootId) && !children.some(relevant)) decision = 'relevance';
+    observe?.({ stage: 'gate', item_id: rootId, decision });
+    if (decision !== 'pass') continue;
     const entry = toEntry(rootId);
-    if (!mayShow(rootId)) continue;
-    for (const childId of childrenOf.get(rootId) ?? []) {
-      const child = toEntry(childId);
-      if (mayShow(childId)) entry.children.push(child);
+    for (const childId of childIds) {
+      const childDecision = gate(childId);
+      observe?.({ stage: 'gate', item_id: childId, decision: childDecision });
+      if (childDecision === 'pass') entry.children.push(toEntry(childId));
     }
-    entry.children.sort(byScore);
-    groups.push({ entry, groupScore: Math.max(entry.score, ...entry.children.map((c) => c.score)) });
+    entry.children.sort(hybrid ? byRelevance : byScore);
+    groups.push({
+      entry,
+      groupScore: Math.max(entry.score, ...entry.children.map((c) => c.score)),
+      relevance: Math.max(entry.relevance, ...entry.children.map((c) => c.relevance)),
+    });
   }
   // The exact requested predecessor is a standalone group in the standard scoring and budget path.
   if (previous) {
@@ -199,13 +280,16 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     groups.push({
       entry: { item: previous, score: groupScore, relevance: 1, children: [], ruleToday: null, counterclaim: null },
       groupScore,
+      relevance: 1,
     });
+    observe?.({ stage: 'gate', item_id: previous.item_id, decision: 'pass' });
   }
-  groups.sort((a, b) => b.groupScore - a.groupScore || (a.entry.item.item_id < b.entry.item.item_id ? -1 : 1));
+  groups.sort((a, b) => (hybrid ? b.relevance - a.relevance : 0) || b.groupScore - a.groupScore ||
+    (a.entry.item.item_id < b.entry.item.item_id ? -1 : 1));
 
   // Assemble: by score until the budget is used; a group goes in whole or not at all. A group that
   // does not fit is skipped and smaller ones behind it may still fit.
-  const ctx = { now, config: cfg };
+  const ctx = { now, config: cfg, includeReason: !!hybrid };
   const placeholder = () => '#a1';
   const entries: RecallEntry[] = [];
   const droppedForBudget: string[] = [];
@@ -248,9 +332,10 @@ export function recall(db: Db, input: RecallInput): RecallResult {
         if (!p || shown.has(item_id) || p.item.parent_id !== null || p.item.suppressed) continue;
         const vis = p.item.visibility;
         if (vis === 'sealed' || (vis === 'private' && rootVis !== 'private')) continue;
+        if ((hybrid || experience) && vis === 'private' && gate(item_id) !== 'pass') continue;
         found.push(toEntry(item_id));
       }
-      found.sort(byScore);
+      found.sort(hybrid ? byRelevance : byScore);
       let taken = 0;
       for (const sib of found) {
         if (taken >= cfg.sibling_max_per_item || total >= cfg.sibling_max_total) break;
@@ -275,16 +360,22 @@ function byScore(a: RecallEntry, b: RecallEntry): number {
   return b.score - a.score || (a.item.item_id < b.item.item_id ? -1 : 1);
 }
 
+function byRelevance(a: RecallEntry, b: RecallEntry): number {
+  return b.relevance - a.relevance || byScore(a, b);
+}
+
 /** Other side of a contested item: its latest contradicting evidence from a non-low-trust record. */
-function counterclaimOf(db: Db, itemId: string, maxChars: number): string | null {
+function counterclaimOf(db: Db, itemId: string, maxChars: number, experience: boolean): string | null {
   const r = db
     .prepare(
-      `SELECT r.content FROM item_evidence e JOIN records r ON r.record_id = e.record_id
+      `SELECT r.record_id, r.content, e.quote FROM item_evidence e JOIN records r ON r.record_id = e.record_id
        WHERE e.item_id = ? AND e.relation = 'contradicts' AND r.trust != 'low'
        ORDER BY r.ts DESC, r.rowid DESC LIMIT 1`,
     )
-    .get(itemId) as { content: string } | undefined;
+    .get(itemId) as { record_id: string; content: string; quote: string | null } | undefined;
   if (!r) return null;
-  const chars = [...r.content.replace(/\s+/g, ' ').trim()];
+  const text = experience ? (r.quote && experienceVisibleRecordText(db, r).includes(r.quote) ? r.quote : '') : r.content;
+  if (!text) return null;
+  const chars = [...text.replace(/\s+/g, ' ').trim()];
   return chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : chars.join('');
 }

@@ -4,19 +4,22 @@
 // Profile snapshots and handoff cards come from compile (M2).
 
 import { type Db, tx, nowTs } from './store/db.ts';
-import { addStaging, appendRecord, closeSession, openSession, sessionDirectives, type EndReason, type RecordRow } from './store/records.ts';
+import { addStaging, appendRecord, closeSession, getRecord, openSession, sessionDirectives, type EndReason, type RecordRow } from './store/records.ts';
+import { detectExperienceRemember } from './capture/experience.ts';
+import { secrecyRequested } from './compile/faithful.ts';
 import { classifyIncoming, type HostRule } from './capture/host.ts';
 import { detectDirective, detectNewSessionRequest } from './capture/directives.ts';
 import { checkRollover, rollover, type RolloverConfig } from './capture/rollover.ts';
 import { logInjection } from './store/injections.ts';
+import { experienceForbiddenIds, experienceVisibleRecordText } from './store/experience.ts';
 import { forgetGeneration } from './store/forget.ts';
 import { frozenProfile, type FrozenProfile } from './compile/profile.ts';
-import { HandleMap, renderMemoryBlock } from './retrieve/render.ts';
+import { HandleMap, renderEntryLines, renderMemoryBlock } from './retrieve/render.ts';
 import { resolveConfig, type RetrieveConfig } from './retrieve/config.ts';
-import { recall } from './retrieve/recall.ts';
+import { recall, type RecallOptions } from './retrieve/recall.ts';
 import { countUserTopicUse } from './retrieve/use.ts';
 import { estimateTokens } from './retrieve/tokens.ts';
-import { allEntries, type RecallResult } from './retrieve/types.ts';
+import { allEntries, type RecallEntry, type RecallResult } from './retrieve/types.ts';
 import type { ItemRow } from './store/items.ts';
 import type { ModelClient } from './compile/model.ts';
 import { compile, compiledThrough, recordCompileError, uncompiledUserTurns, type CompileOptions, type CompileResult } from './compile/compile.ts';
@@ -101,6 +104,8 @@ export interface PreTurnInput {
   now?: number;
   /** Retrieval parameters (timezone, budget, weights); defaults from parameters.md. */
   config?: Partial<RetrieveConfig>;
+  /** Host opt-in retrieval policy and prebuilt semantic candidates. */
+  recallOptions?: RecallOptions;
   /** Snapshot the session's profile came from, for the injection log. */
   snapshot_id?: string | null;
   /** Items already in the frozen profile; excluded from recall. */
@@ -182,8 +187,11 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
       if (d) directive = { staging_id: addStaging(db, record.record_id, d.directive), text: d.directive, rule: d.rule };
     }
 
+    const experience = input.recallOptions?.experience;
     // Recall on the stored (redacted) text, so a secret in the message is never a search term.
     const recalled = recall(db, {
+      ...input.recallOptions,
+      ...(experience && { experience: { ...experience, sessionId } }),
       query: record.content,
       trigger: isUser ? 'user_message' : 'other',
       now,
@@ -192,10 +200,22 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
       exclude: input.profileItemIds ?? [],
     });
     if (isUser) countUserTopicUse(db, recalled, config);
-    addStanding(db, recalled, sessionId, now, config, input.profileItemIds ?? []);
+    const hybrid = !!input.recallOptions?.hybrid;
+    addStanding(db, recalled, sessionId, now, config, input.profileItemIds ?? [], hybrid, !!experience);
 
-    const staged = sessionDirectives(db, sessionId);
-    const block = renderMemoryBlock({ now, config, handles, recalled, directives: staged.map((d) => d.directive) });
+    const staged = sessionDirectives(db, sessionId).filter((entry) => {
+      if (!experience) return true;
+      const source = db.prepare('SELECT record_id FROM staging WHERE staging_id = ?').get(entry.staging_id) as { record_id: string } | undefined;
+      const row = source && getRecord(db, source.record_id);
+      return experience.authorized && !!row && row.sensitivity !== 'sensitive' && !detectExperienceRemember(row.content)?.private &&
+        !secrecyRequested([row.content]) && experienceVisibleRecordText(db, row).includes(entry.directive);
+    });
+    const block = renderMemoryBlock({
+      now, config, handles, recalled, includeReason: hybrid, directives: staged.map((d) => d.directive),
+    });
+    if (experience && block.privateIds.length) {
+      db.prepare("UPDATE records SET meta = json_set(coalesce(meta, '{}'), '$.experience_private_injected', 1) WHERE record_id = ?").run(record.record_id);
+    }
     const scores = new Map(allEntries(recalled).map((e) => [e.item.item_id, e.score]));
     const via = new Map(recalled.entries.filter((e) => e.via).map((e) => [e.item.item_id, `sibling of ${e.via}`]));
     const injection_id = logInjection(db, {
@@ -216,14 +236,17 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
  * Standing instructions for the first K injections of a logical session (M-final F2). They are added to the
  * recalled entries (not counted as use), so the injection log lists them and forgetting still reaches them.
  */
-function addStanding(db: Db, recalled: RecallResult, sessionId: string, now: number, config: RetrieveConfig, profileIds: string[]): void {
+function addStanding(
+  db: Db, recalled: RecallResult, sessionId: string, now: number, config: RetrieveConfig, profileIds: string[],
+  hybrid: boolean, experience: boolean,
+): void {
   if (config.standing_injections <= 0) return;
   // Only the user's own turns use up the slots; host text (cron, notifications) does not (M-final-2 N2).
   const shown = (
     db.prepare("SELECT count(*) n FROM injections i JOIN records r ON r.record_id = i.record_id WHERE i.session_id = ? AND r.source = 'user'").get(sessionId) as { n: number }
   ).n;
   if (shown >= config.standing_injections) return;
-  const skip = new Set([...profileIds, ...allEntries(recalled).map((e) => e.item.item_id)]);
+  const skip = new Set([...profileIds, ...allEntries(recalled).map((e) => e.item.item_id), ...(experience ? experienceForbiddenIds(db, true) : [])]);
   // Same filters as recall (status, validity, scope: only global, since preTurn passes no topic scopes), then
   // newest first, capped by count and by their own token budget (M-final-2 N1).
   const pool = (
@@ -231,25 +254,27 @@ function addStanding(db: Db, recalled: RecallResult, sessionId: string, now: num
       .prepare(
         `SELECT * FROM items WHERE kind IN ('directive', 'boundary') AND status = 'confirmed' AND importance >= 3
            AND visibility = 'open' AND suppressed = 0 AND scope = 'global' AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
+           ${hybrid ? 'AND (valid_from_ts IS NULL OR valid_from_ts <= ?)' : ''}
            AND item_id NOT IN (SELECT item_id FROM rewrite_queue)
          ORDER BY updated_ts DESC, created_tick DESC`,
       )
-      .all(now) as unknown as ItemRow[]
+      .all(...(hybrid ? [now, now] : [now])) as unknown as ItemRow[]
   ).filter((i) => !skip.has(i.item_id));
-  const standing: ItemRow[] = [];
+  const standing: RecallEntry[] = [];
   let tokens = 0;
   for (const item of pool) {
     if (standing.length >= config.standing_max) break;
-    const t = estimateTokens(`- #a00 [${item.kind}] ${item.gist}${item.condition ? ` | if: ${item.condition}` : ''}`);
+    const entry = { item, score: 1, relevance: 0, children: [], ruleToday: null, counterclaim: null };
+    const line = hybrid
+      ? renderEntryLines(entry, () => '#a00', { now, config, includeReason: true }).join('\n')
+      : `- #a00 [${item.kind}] ${item.gist}${item.condition ? ` | if: ${item.condition}` : ''}`;
+    const t = estimateTokens(line);
     if (tokens + t > config.standing_budget_tokens) break;
-    standing.push(item);
+    standing.push(entry);
     tokens += t;
   }
   if (!standing.length) return;
-  recalled.entries = [
-    ...standing.map((item) => ({ item, score: 1, relevance: 0, children: [], ruleToday: null, counterclaim: null })),
-    ...recalled.entries,
-  ];
+  recalled.entries = [...standing, ...recalled.entries];
   recalled.tokens += tokens;
 }
 

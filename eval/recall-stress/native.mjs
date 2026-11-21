@@ -13,8 +13,8 @@ import { DISPLAY_TIME_ZONE, HOST_PREFIX, utcSeconds } from './fixtures.mjs';
 
 export const CONFIG = Object.freeze({ timezone: DISPLAY_TIME_ZONE });
 
-/** Run a synchronous comparison against a newly seeded store. IDs in fixture order stay stable across runs. */
-export function withScenarioStore(scenario, probe, evaluate) {
+/** Seed a store for an observer. The observer owns the returned database connection. */
+export function openScenarioStore(scenario, probe) {
   const db = openStore(':memory:');
   const originalClock = Date.now;
   const itemIds = new Map();
@@ -98,9 +98,25 @@ export function withScenarioStore(scenario, probe, evaluate) {
       return nativeIds.get(nativeId);
     };
     assert.deepEqual(session.profileItemIds.map(toSemanticId), profileItems.map((item) => item.id), probe.id);
-    return evaluate({ db, now, session, toSemanticId, itemIds, deletedItemIds });
+    return { db, now, session, toSemanticId, itemIds, deletedItemIds };
+  } catch (error) {
+    db.close();
+    throw error;
   } finally {
     Date.now = originalClock;
+  }
+}
+
+/** Run a synchronous comparison against a newly seeded store. */
+export function withScenarioStore(scenario, probe, evaluate) {
+  const state = openScenarioStore(scenario, probe);
+  const originalClock = Date.now;
+  Date.now = () => state.now * 1000;
+  try {
+    return evaluate(state);
+  } finally {
+    Date.now = originalClock;
+    const { db } = state;
     db.close();
   }
 }

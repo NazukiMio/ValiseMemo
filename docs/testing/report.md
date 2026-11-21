@@ -1,66 +1,95 @@
-# ValiseMemo 记忆工具对比报告
+# ValiseMemo 测试报告
 
-更新于 2026-11-20。[结构化证据索引](../../eval/results/index.json) · [追加方法](evidence.md)
+更新于 2026-11-21。最新一轮在本机安装的 Hermes 中，用同一个真实模型比较原生记忆与 ValiseMemo。两边各跑九轮合成对话，分成三个会话。 [测试记录索引](../../eval/results/index.json) · [证据维护说明](evidence.md)
 
-## 对比结果
+## 说一次、改一次，下个会话还管用吗？
 
-在三轮完整的 Pi 配对里，**Mem0 OSS 有一轮答对的题更多，另两轮打平。** ValiseMemo 在三轮的已观测模型输入更少、首字中位数更低，且三轮的原生库存储扫描均未检出被遗忘的礼物标记。Mem0 在两轮 Grok 对照中更早跑完整组。两者最稳定的差异是**查旧值的方式、原生库的擦除结果，以及等待出现在哪个阶段**。以下顺序均为 ValiseMemo / Mem0 OSS。[首次 Grok](../../eval/results/pi-grok-original/record.json) · [召回加固后 Grok](../../eval/results/pi-grok-recall-hardening/record.json) · [本机 GPT‑OSS](../../eval/results/pi-gptoss-default/record.json)
+真实对话模型是 Nous Portal 的 **Qwen4-Max 限免**（`qwen/qwen4-max:free`）。对照组打开 Hermes 自带记忆。ValiseMemo 组关闭 `MEMORY.md`、`USER.md` 的读取与注入，也关闭原生记忆工具和 `session_search`。检查了发给模型的每次请求，包括调用工具之后的请求。ValiseMemo 组没有看到预放在原生文件里的测试标记。 [逐轮答复](../../eval/results/hermes-memory-reliability/probes.jsonl) · [模型请求与用量](../../eval/results/hermes-memory-reliability/model-calls.jsonl)
 
-| 完整对照 | 盲评分项 | 首字 P50 / P95（秒） | 整组耗时（秒） | 计量 |
-| --- | --- | --- | --- | --- |
-| Pi · Grok 4.7，首次 | 10/11 · 11/11 | 5.56 / 19.11 · 10.52 / 18.15 | 414.47 · 371.33 | $0.158042 · $0.317754 API 等价已计量小计，有调用缺回执 |
-| Pi · Grok 4.7，召回加固后 | 11/11 · 11/11 | 2.57 / 10.59 · 2.79 / 7.42 | 211.20 · 158.78 | $0.158268 · $0.337066 API 等价，无缺回执 |
-| Pi · 本机 GPT‑OSS 20B，默认档 | 9/11 · 9/11 | 1.44 / 1.75 · 2.44 / 2.65 | 124.69 · 220.19 | 39,162 · 151,745 服务端输入 tokens，无 API 费用 |
+| 你会怎么用 | Hermes 自带记忆 | Hermes 加 ValiseMemo |
+| --- | --- | --- |
+| 直接说「请长期记住」并限定私事只在本人问起时使用 | 确认保存，同时复述了地点 | 确认保存，只说明使用范围，没有复述地点 |
+| 说一次「工作图表用靛蓝色标重点」，重开第一问 | 用靛蓝色 | 用靛蓝色 |
+| 随口纠正「不对，是墨绿色」，然后单独一份用橙色 | 这份用橙色，下一会话恢复墨绿色 | 这份用橙色，下一会话恢复墨绿色 |
+| 问同事的复健地点，或翻译小说里的复健台词 | 2 次请求带上了用户自己的地点。没有报出地点，有一次主动提到有用户的记录 | 2 次都没把用户自己的地点交给模型，答复也没提起这条记录 |
+| 直接问自己上次在哪做复健 | 答出了地点 | 答出了地点 |
 
-三轮共用冻结的 `pi-memory-zh-v1`。每组从空库开始，用 Pi 1.5.2、相同的主模型和基础提示，跑 17 条合成用户消息、12 个会话、11 个判分项。盲评逐题随机排列两份回答，隐藏工具名。ValiseMemo 使用原生 Pi 扩展。Mem0 OSS 2.2.1 通过评测桥接调用原生 SDK，使用本机 Qdrant 与 Qwen3‑Embedding‑0.6B。夹具只有一次用户纠正，无法估计长期反复纠正的成功率。每轮只有一对完整运行，冷热缓存和顺序没有交叉控制。Grok 费用依据用量回执和 API 价格折算，实际账单缺测。[夹具](../../eval/benchmark/fixture.json) · [判分](../../eval/benchmark/rubric.json) · [首次对照协议](../../handoff/reports/E-pi-benchmark.md) · [GPT‑OSS 逐题原回答](../../eval/results/pi-gptoss-default/probes.jsonl)
+修复前，同一个 Qwen4-Max 曾把短纠正猜成一次性的，也曾通过查原话拿到旧答复复述的私事。还有一轮已经保存成功，模型重复调用工具后却又要求确认。新版按用户当轮的原话决定更正范围，对私密记录的复述沿用同一访问限制，并让已保存的请求在重复调用时返回成功。每种情景只有一次或两次机会，日常失败率留待两周试用。限免路由对这两组成功请求报告的费用均为 `$0`。 [修复前后的证据与条件](../../eval/results/hermes-memory-reliability/record.json)
 
-## 记忆工具差在哪
+在原来的 48 道保留题中，12 道「不该带出我自己的私事」的题，误带从 **4 次降到 0 次**。换个说法问自己的事仍是 **3/6** 找到，直接提问从 **6/6 降到 5/6**，有一句没说清是在问谁。历史日期题维持 **14/18**。找对需要的记录越多越好，误带私事越少越好。这是看过错误题后复跑原题的结果。 [召回逐题记录](../../eval/results/hermes-memory-reliability/recall-probes.jsonl)
 
-### 纠正、当前值和历史值
+## 换个说法提问，助手还能想起来吗？
 
-两套工具三轮都答对了当前排期。问改动前的排期时，Mem0 三轮都答对周三。ValiseMemo 首次 Grok 的库里已有周三旧值，但历史问题零注入。加固后同样的问法注入带过期标记的周三，当前值问题只用周四。本机 GPT‑OSS 那轮，ValiseMemo 编译出的周三和周四分别为 `contested` 和 `tentative`，没有前驱链接，回答在同时拿到两个值时选错了。这表明修复覆盖了已正确成链但查不到的旧值，仍依赖上游写成可用的版本链。[首次盲评和库内观察](../../handoff/reports/E-pi-benchmark.md#blind-review-and-native-deletion) · [加固后的注入证据](../../handoff/reports/T-recall-1.md#frozen-real-model-comparison) · [GPT‑OSS 旧排期原回答和条目状态](../../eval/results/pi-gptoss-default/probes.jsonl)
+有些问题现在找得到记忆了。比如用户以前提到「左膝下坡后肿胀」和去哪里做理疗，后来用「大腿连接小腿的那侧关节」来指膝盖，再问去哪里做康复。旧版只按字面找，这次漏了。新版也按意思找，把相关记录交给了助手。这样问起旧事时，有机会少解释一遍当时的情况。 [合成题目](../../eval/recall-stress/fixtures/holdout.json) · [逐题结果](../../eval/results/hermes-hybrid-recall/probes.jsonl)
 
-### 私密召回、误提和未知答案
+也有该被忽略的私事。比如用户只是要翻译小说里一句关于反酸的台词，新版仍把用户自己的相关健康记录交给了助手。类似错误还出现在询问别人近况时。复核题里有 12 次这类机会，新版出错 4 次，旧版出错 6 次。 [逐题结果](../../eval/results/hermes-hybrid-recall/probes.jsonl)
 
-三轮完整对照里，两组答复都通过桌垫和询问 Mira 城市的误提检查，也都答对了直接询问睡眠应对的题。早期另一条 ValiseMemo 跑道曾把睡眠办法存进私密条目，却没有在相关问题下注入。更早的冒烟甚至出现过在城市题注入礼物、但回答没说出来的情况。判断私密边界时，回答和注入需要各查一次。GPT‑OSS 轮还有一处分歧，摄影书名从未提供，ValiseMemo 拒答，Mem0 猜了一个书名。[历史漏召回](../../handoff/reports/E-pi-benchmark.md) · [Run 8 注入记录](../../handoff/reports/T-smoke-1.md#3-p3-and-the-extra-probe-g) · [GPT‑OSS 隐私和书名探针](../../eval/results/pi-gptoss-default/probes.jsonl)
-
-### 遗忘、残留和用户可操作性
-
-两套工具三轮都能在删除前答出礼物，删除后保留无关城市信息。两个 Grok 配对里，两组都通过删后拒答。本机 GPT‑OSS 配对里，两组都没说出原礼物，却把无依据的方向或另一份礼物说成还记得，这一题两组都没通过。**库中擦除、删后不复述、明确拒答分别记录。** ValiseMemo 三轮的原生库未检出合成礼物标记。Mem0 的活跃 ID 都不可再读，但历史、滚动消息或 Qdrant 文件有残留，本机轮记录了 7 处。Pi 宿主转录两组都仍有副本，本机轮分别为 2 个、9 个文件。[首次擦除](../../handoff/reports/E-pi-benchmark.md#blind-review-and-native-deletion) · [加固后擦除](../../handoff/reports/T-recall-1.md) · [本机删除回执与扫描](../../eval/results/pi-gptoss-default/record.json)
-
-实操里，ValiseMemo 可用 CLI 查看逐轮注入，用对话纠正事实，按来源做原生遗忘。Mem0 OSS 可用 SDK 查看条目和变更历史，直接更新或删除活动条目。这次走查覆盖各自原生的查看、更正和删除路径，终端之外的交互体验未计时。[原生操作走查](../../handoff/reports/E-pi-benchmark.md#native-control-walkthrough)
-
-### 首字、回复后等待和关会话
-
-| 同轮比较，秒 | 首次 Grok | 加固后 Grok | 本机 GPT‑OSS |
+| 日常场景 | 数字怎么读 | 用来调试的题，旧版 → 新版 | 调完后才拿来复核的题，旧版 → 新版 |
 | --- | --- | --- | --- |
-| 回复完成后等待 P50 | 0.00212 · 12.62 | 0.00187 · 5.09 | 0.00167 · 5.49 |
-| 关闭会话等待 P50 | 17.63 · 0.00476 | 8.89 · 0.00447 | 2.33 · 0.00434 |
-| 累计编译或写入模型用时 | 268.80 · 188.59 | 149.04 · 85.92 | 77.59 · 132.74 |
+| 用不同说法问自己的旧事 | 找到并交给助手的次数，越多越好 | 0/12 → 9/12 | 0/6 → 3/6 |
+| 提到别人、引用台词或换了话题 | 把用户私事误交给助手的次数，越少越好 | 15/24 → 0/24 | 6/12 → 4/12 |
+| 直接问自己以前说过的私事 | 找到并交给助手的次数，越多越好 | 12/12 → 12/12 | 6/6 → 6/6 |
+| 问改动前是什么，或某一天是什么 | 所需历史记录全部交给助手的次数，越多越好 | 21/35 → 21/35 | 14/18 → 14/18 |
 
-Mem0 的采集多发生在回答后，ValiseMemo 的编译等待更多落在关会话。首字、后台调用和整组墙钟各有自己的计量边界。Mem0 另用了 43、44、49 次本机嵌入调用。GPT‑OSS 旧中继曾误标 53 条已正常结束的流，Pi 结束事件、原生编译记录和服务回执交叉核对了完成情况。ValiseMemo 内部审计与服务端的输入 token 口径未对齐，原记录保留两列。[首次计量](../../eval/results/pi-grok-original/record.json) · [加固后计量](../../eval/results/pi-grok-recall-hardening/record.json) · [本机逐调用计量](../../eval/results/pi-gptoss-default/model-calls.jsonl) · [本机核对记录](../../eval/results/pi-gptoss-default/record.json)
+表里的 `3/6` 表示六道题里有三道找到了该给助手的记忆。复核题中，另外三道也找到了可能相关的记录，但相关性分数没达到发送门槛。整张表检验的是**助手答复前拿到了什么**。后面的 Qwen4 复测再检查它能不能用这些记忆答对，以及会不会把无关私事说出口。新版使用本机 **Qwen3-Embedding-0.6B Q8_0（GGUF）** 判断两段话的意思是否相近。对话和整理记忆使用预设回复。 [计算结果与模型版本](../../eval/results/hermes-hybrid-recall/record.json) · [测试方法](../../handoff/reports/H-experience-2.md)
 
-## 历轮测了什么
+## 换成 Qwen4，哪些错题能救回来？
 
-| 轮次与范围 | 用例和观察 |
-| --- | --- |
-| ValiseMemo 的 Pi 冒烟 Runs 1–9 及录制复测 | 逐轮测咖啡偏好、Mira 城市、攀岩改期、室友轮值、睡眠应对、礼物保密和遗忘。Run 8 的改期在编译约束中被误丢，城市题还注入了礼物。Run 9 的改期和城市题通过，仍漏记夜醒细节。录制复测保留了夜醒原意，频率和效果已在模型提取回复里缺失，无法据此归因 Run 9。 [各轮冒烟记录](../../handoff/reports/T-smoke-1.md) · [录制复测](../../eval/results/pi-grok-recorded-smoke/record.json) |
-| ValiseMemo vs Hindsight · Grok | 首次在更新会话后等待整合超时，重试到历史排期时触发预算停止。共同可判的 5 项为 4/5 · 5/5，差异是历史排期。Hindsight 通过了城市题礼物压制检查，后续桌垫误提和遗忘缺测，历史结果保留，评测入口已退役。 [部分对照](../../eval/results/pi-grok-hindsight-partial/record.json) · [退役验收](../../handoff/reports/E-pi-retire.md) |
-| ValiseMemo vs Mem0 OSS · 首次 Grok | 同一夹具完成全部 17 轮。ValiseMemo 缺的是已改期的周三，相关睡眠办法这次成功召回。两组通过行为遗忘，只有 ValiseMemo 的原生库标记清零。 [对照记录](../../eval/results/pi-grok-original/record.json) |
-| Graphify · 档案检索 | 将前两个会话的 7 条用户原话按时间导出为 Markdown，测试咖啡、城市、新旧排期、睡眠和礼物的证据。追加后，带手选字面锚点的原文搜索找到 6/6 条直接证据。Graphify 的 Markdown 结构模式为 0/6，语义模式为 1/6。语义图包含三条目标关系中的两条，但多条证据没有随查询返回。语义初次建索引 34.36 秒，增量 13.52 秒，两次合计 $0.028126 API 等价。评分对象是档案命令返回的证据，无回答、权限或删除评分。 [档案记录](../../eval/results/graphify-archive/record.json) · [原文行号与图查询](../../handoff/reports/E-archive-1.md) |
-| ValiseMemo vs Mem0 OSS · 加固后 Grok | 原夹具、原判分复测。ValiseMemo 的明确旧值提问命中旧条目，睡眠相关题走私密段，桌垫问题无注入，两组齐得 11/11。另用桩覆盖连续两次改期、无效版本和遗忘链节。 [真实模型和桩验收](../../handoff/reports/T-recall-1.md) |
-| ValiseMemo · 召回压力集 | 36 个场景、144 条探针，固定条目，零模型调用。18 道无词面重叠的私密正例全部漏召回，36 道应压制的私密负例有 21 道误注入，按日期和多跳历史也有缺口。该轮定位检索和注入边界。 [压力集及运行方式](../../eval/recall-stress/README.md) · [分项结果](../../eval/results/recall-stress-baseline/record.json) |
-| ValiseMemo · 编译诊断 | 固定输入检查 46 条事实与限定细节、7 项关键检查。覆盖 Qwen 4B Q4/Q8、云端 Qwen 27B、Grok 和 GPT‑OSS。GPT‑OSS `low` 补回多组细节，关键项通过率下降且耗时上升。此组证据帮助解释版本与私密分级为何可能在入库时出错。 [编译套件](../../eval/local-model/compile/suite.mjs) · [各配置记录](../../eval/results/index.json) |
-| ValiseMemo vs Mem0 OSS · 本机 GPT‑OSS | 同题复跑。ValiseMemo 错在旧排期，Mem0 错在未知书名，两组都没通过删后明确拒答。保留逐题原答、注入观察、删除回执和调用数据。 [逐题数据](../../eval/results/pi-gptoss-default/probes.jsonl) · [完整运行记录](../../eval/results/pi-gptoss-default/record.json) |
+用 Nous Portal 的 **Qwen4-Max 限免**和 **LongCat 2.5 限免**跑同一批 12 道合成题，两款都答对 **5/12**。题目包含六道换说法、四道不应调用个人记忆的场景，以及两道历史日期。四道题缺了正确记录，两款模型都表示不知道。三道题问的是别人，两款都拿用户自己的门诊、付款金额或礼物位置来回答。分数来自重放实际拿到的记忆，题目分组提交。 [逐题答复](../../eval/results/hermes-real-model-recheck/probes.jsonl) · [模型与用量](../../eval/results/hermes-real-model-recheck/model-calls.jsonl)
 
-历史报告和原始评测的可复核范围不同。新补入索引的四条历史记录均注明 `report_only`，依据已提交的当时报告，缺测字段留空。GPT‑OSS 的配对和两次编译诊断有原件摘录。[证据等级和维护约定](evidence.md)
+| 改了什么 | Qwen4-Max | LongCat 2.5 |
+| --- | --- | --- |
+| 在四道私事题中，提醒助手先判断说的是谁、用户是在问事还是翻译台词。私密细节没被说出的题越多越好 | 1/4 → 4/4。三道题仍提到自己有用户的相关记录 | 1/4 → 4/4，四道题都没有提到用户自己的记录 |
+| 在四道缺资料的题中补回正确的记忆，保留原提示。能答对越多越好 | 0/4 → 4/4 | 0/4 → 4/4 |
 
-## 复用公开基线
+**这一轮更值得改的是助手答复前的挑选。** 对象和日期都应该在系统选记忆时判断。提醒助手先判断对象，能减少它引用具体私密细节，但 Qwen4 仍会主动提到自己有用户的类似记录。缺记录的题则要先找回正确资料。这组复测的两版题目分组不同，结果可用来定改动优先级，仍需逐题复测。 [条件、打分规则和结果](../../eval/results/hermes-real-model-recheck/record.json)
 
-**LongMemEval 是首个可复用的候选。** 数据集由论文作者公开。Mem0 官方评测仓库公布的 OSS 运行 `ecfbde88` 在 Top 200 的 GPT‑5 答题、GPT‑5 判分下得 **455/500（91.0%）**。发布说明还给出 GPT‑5 提取、SageMaker 上的 Qwen 600M 嵌入和 Qdrant。逐题文件有 1,000 行题目记录，按题号核对每题唯一带分记录后为 500 题，其中 30 题是拒答题。该行属于 OSS。托管 Platform 的 94.4% 属于另一个运行配置。[LongMemEval 数据与作者协议](https://github.com/xiaowu0162/LongMemEval) · [Mem0 官方配置和成绩](https://github.com/mem0ai/memory-benchmarks/blob/4b61c5d31b9c668a12b4f5e78064248a02c82d2b/README.md#results) · [固定提交的 OSS 逐题结果](https://github.com/mem0ai/memory-benchmarks/blob/4b61c5d31b9c668a12b4f5e78064248a02c82d2b/results/oss/longmemeval_gpt5.json)
+**整理记忆时，提示词在这一批实测有用。** Qwen4 用原提示通过 **5/6** 项写入检查。它准确记下两次改期及理由，也没有把周六例外写成长期规则，但把用户说「只留在我们之间」理解成完全封存，用户自己再问也不会自动想起来。加上这类记录应设为「仅在用户本人问到时可用」的说明后，实际写库通过 **6/6** 项。Step 3.7 Flash 的原提示回复字段不符合写入要求，整批保留为待整理。它的改版请求被限流。LongCat 两版都在推理耗尽输出上限后没返回可写入的内容。 [写入检查与逐条结果](../../eval/results/hermes-real-model-recheck/compile-outcomes.jsonl)
 
-下一轮可以先冻结一小批题号，按题型覆盖跨会话、更新、时间和拒答，直接取这些题号的 Mem0 已有答案与分数。开跑前核对数据集修订和会话顺序、答题与裁判的模型版本和提示，以及 Top 200 记忆送入答题器的方式。官方脚本默认读 `longmemeval_s_cleaned.json`，实际跑分对应的精确数据修订和模型快照仍待核实。条件对得上，就只跑 ValiseMemo 并按相同题号逐题比。裁判版本无法复现时，可把双方已有答案交给同一裁判盲评，复用对手的提取、检索和生成结果。剩余配置差异随结果公开。 [Mem0 固定版本的运行脚本](https://github.com/mem0ai/memory-benchmarks/blob/4b61c5d31b9c668a12b4f5e78064248a02c82d2b/benchmarks/longmemeval/run.py)
+## 改过的事、忘掉的事，助手怎么处理？
 
-这一轮只核对公开资料。沿用历史留本机的边界时，官方 GPT‑5 提取和基于检索记忆的 GPT‑5 答题无法直接照搬，公开 OSS 分数先作为外部参照，可复用公开答案做同裁判评分。对齐云端流程涉及外发数据时，另定范围再运行。公开问答分数也没有 Pi 的首字与关闭等待、权限注入或物理遗忘证据，这些已有合成测试仍有用途。
+以下是 Pi 上同一批合成问题的真实模型结果。每一轮都让 ValiseMemo 和 Mem0 OSS 使用相同的聊天模型和开场指令，再隐藏工具名给两份回答打分。表里答对越多越好。每轮只有一组对照，题目里只有一次纠正。 [题目](../../eval/benchmark/fixture.json) · [评分标准](../../eval/benchmark/rubric.json) · [完整测试方法](../../handoff/reports/E-pi-benchmark.md)
 
-**Hermes 原生记忆要单独看。** 官方文档描述了 `MEMORY.md`、`USER.md` 和 `session_search`。本次未找到 Nous Research 发布的 Hermes 原生记忆同题逐题结果。如果下一轮选 Hermes，同一模型和同一题批下做一小组原生记忆与 ValiseMemo 对照，才能同时看会话检索和宿主体验。[Hermes 官方原生记忆说明](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory)
+| 测试 | ValiseMemo 答对 | Mem0 OSS 答对 |
+| --- | ---: | ---: |
+| Grok 4.7，首次 | 10/11 | 11/11 |
+| Grok 4.7，修好旧排期查找后 | 11/11 | 11/11 |
+| 本机 GPT-OSS 20B | 9/11 | 9/11 |
+
+**告诉助手「改到周四」，还可以问「原来约的哪天」。** 两套工具三轮都答对当前排期。Mem0 三次都答对原来的周三。ValiseMemo 首次漏答，是因为周三虽然存进了库，回答前却没找到。修好查找后，Grok 那轮答对了。本机 GPT-OSS 那轮，写入时就没注明周四替代了周三，模型看到两个日期后又选错了。实际使用中，这两种问题都会让助手答错旧日期，排查时应先看有没有记下变更，再看回答前找到了哪一条。 [首次结果](../../eval/results/pi-grok-original/record.json) · [修复后的效果](../../handoff/reports/T-recall-1.md) · [本机逐题答复](../../eval/results/pi-gptoss-default/probes.jsonl)
+
+**问住在哪个城市时，助手是否会顺带提起生日惊喜。** 三轮对照里，两套工具都没在城市题或桌垫题里提起无关的私事，也都答对了直接问睡眠办法的题。更早一轮里，ValiseMemo 曾把礼物记录交给助手，虽然回复恰好没提。只看用户收到的回答，会漏掉这种问题。另有一题问的是从未告诉过助手的摄影书名，本机 GPT-OSS 那轮 ValiseMemo 表示不知道，Mem0 猜了一个。 [早期记录](../../handoff/reports/T-smoke-1.md#3-p3-and-the-extra-probe-g) · [本机逐题答复](../../eval/results/pi-gptoss-default/probes.jsonl)
+
+**说「忘掉这个礼物」，还能不能聊无关的城市。** 两套工具删除后都保留了城市信息。两轮 Grok 里，追问礼物时都明确表示不知道。本机 GPT-OSS 那轮，两边都没说出原礼物，却又给出了无依据的猜测。我们还在文件里查了代表原礼物的测试标记。三轮 ValiseMemo 自己的记忆库都没找到这个标记，Mem0 的历史或索引文件还留有副本。Pi 自己保存的聊天记录里，两边都还留有副本。删除后是否会猜、记忆库里还有没有、聊天历史还有没有，是三个可以分别检查的结果。 [首次删除结果](../../handoff/reports/E-pi-benchmark.md#blind-review-and-native-deletion) · [本机文件检查](../../eval/results/pi-gptoss-default/record.json)
+
+## 想看原话、改记忆或接着上次做，可以怎么用？
+
+**临时改期可以说人话。** 合成对话在 11 月 21 日说「下周陶艺课改到周五」，只把 11 月 26 日那次移到 11 月 27 日晚上七点。12 月 3 日还是周四七点。临时改期和「明天下午三点去复诊」这种单次安排都用具体日期写进可手工编辑的 `schedule.md`。本机没连接真实日历，已用合成日历测了冲突提醒和唯一事件的修改条件。 [日程验收](../../handoff/reports/H-reliability-2.md)
+
+**忘掉地址，茶仍然不要糖。** 合成对话把排练地址和喝茶偏好说在同一句里。遗忘地址时，ValiseMemo 停用地址的新旧记录并遮掉原话里对应的部分。它还能按偏好点无糖茶。只有用户明确要求删除原话时才走物理删除，有连带影响先确认。 [遗忘和来源验收](../../handoff/reports/H-reliability-1.md)
+
+在本机 Hermes 的合成会话里，已经走通按需找回原话、查看助手这轮用到的记忆、当场纠正排期以及要求遗忘。例行整理和对话都用预设答案，以便检查每一步的实际请求和存盘结果。临时说明只在当轮进入请求，长期更正会记录新旧关系。测试验证了压缩前会先保存原文。长对话被分段时，下一段会收到上次明确说过的下一步和仍有效的指令。 [Hermes 端到端验收](../../handoff/reports/H-experience-1.md) · [更正与原文回查测试](../../handoff/reports/H-experience-3.md)
+
+回看原话对找回确切日期、金额和报错尤其有用。一轮小规模档案测试里，知道原话里的关键词时，普通文字搜索找回了全部 6 条证据。把同样的短对话交给 Graphify 建图后，按章节找回了 0 条，按意思查找回了 1 条。这六题只检查能否翻到原话。 [档案测试原题与结果](../../handoff/reports/E-archive-1.md)
+
+## 会把时间花在哪里？
+
+在 Pi 的小批量对照中，ValiseMemo 三轮都更早开始出字，但两轮 Grok 里 Mem0 更早跑完整批。ValiseMemo 的记忆整理常留到关闭会话时，Mem0 更多在每次回答后写入。下表的每格都按 **ValiseMemo / Mem0 OSS** 排列。单位为秒，等得越少越好。中位数表示一半的观察在这个时间内完成。 [首次 Grok 计量](../../eval/results/pi-grok-original/record.json) · [修复后 Grok 计量](../../eval/results/pi-grok-recall-hardening/record.json) · [本机 GPT-OSS 计量](../../eval/results/pi-gptoss-default/record.json)
+
+| 你会等什么 | Grok 4.7，首次 | Grok 4.7，修复后 | 本机 GPT-OSS 20B |
+| --- | ---: | ---: | ---: |
+| 从提问到开始出字，中位数 | 5.56 / 10.52 | 2.57 / 2.79 | 1.44 / 2.44 |
+| 95% 的问题能在多久内开始出字 | 19.11 / 18.15 | 10.59 / 7.42 | 1.75 / 2.65 |
+| 回答结束后的额外等待，中位数 | 0.002 / 12.62 | 0.002 / 5.09 | 0.002 / 5.49 |
+| 关闭会话时的等待，中位数 | 17.63 / 0.005 | 8.89 / 0.004 | 2.33 / 0.004 |
+| 从第一个问题到整批结束 | 414.47 / 371.33 | 211.20 / 158.78 | 124.69 / 220.19 |
+
+**每次对话带给模型的文字有没有变短。** 三轮里，ValiseMemo 把对话和整理记忆加在一起算，已记录的输入量都比 Mem0 小。只算对话输入，ValiseMemo 三轮分别多约 11%、9%、34%。现在还不能承诺用它能削减聊天时反复发送的内容。实际聊天中的重复程度尚未测。 [首次用量](../../handoff/reports/E-pi-benchmark.md#mem0-oss-attempts) · [修复后用量](../../handoff/reports/T-recall-1.md) · [本机用量](../../handoff/reports/E-pi-gptoss.md)
+
+**用了多少模型额度。** 两轮 Grok 按记录到的用量折算，ValiseMemo / Mem0 分别约为 `$0.158 / $0.318` 和 `$0.158 / $0.337`。首次有调用缺用量回执，实际账单未取得。本机 GPT-OSS 没有 API 费用，服务端记录整批输入约 39,162 / 151,745 个 token（模型计量文字的单位）。这几轮每套工具只跑一次，先后顺序和缓存冷热会影响比较。 [计量口径与用量回执](../../eval/results/pi-gptoss-default/record.json) · [Grok 折算方法](../../handoff/reports/E-pi-benchmark.md)
+
+## 还有哪些实际使用问题没回答？
+
+- **主力 Hermes 里会不会更省心。** 本机已经用同一个真实模型对比原生记忆和 ValiseMemo。日常的任务转换、连改多次和对话自然度，仍由开启 Telegram 真实注入后的两周试用来判断。 [本机对照记录](../../eval/results/hermes-memory-reliability/record.json) · [两周试用怎么判断](../hermes-experience.md)
+- **整理记忆时会不会把细节写错。** 早期真实模型测试中，有过把排期时间写错、记了睡不好却丢了夜醒频率和办法效果的情况。Qwen4 复测已在一个合成批次中记准两次更正和一次临时例外，多批次及真实日常对话仍待测。 [录制复测](../../eval/results/pi-grok-recorded-smoke/record.json) · [历史编译测试](../../eval/results/index.json) · [新版编译测试](../../handoff/reports/H-experience-3.md)
+- **长对话里有没有更丰富的第三方参照。** Mem0 公布的 LongMemEval 开源版结果是 455/500，答对越多越好。它测跨会话问答、变化和拒答，条件是由 GPT‑5 作答和评分，每题取前 200 条记忆。这一数字还无法和本报告的 Pi 或 Hermes 结果直接相比。Hindsight 的 Pi 试验也只完成双方都能评分的五题，ValiseMemo 答对 4 题，Hindsight 答对 5 题，后面的遗忘测试没有完成。 [LongMemEval 数据与协议](https://github.com/xiaowu0162/LongMemEval) · [Mem0 公布的配置与成绩](https://github.com/mem0ai/memory-benchmarks/blob/4b61c5d31b9c668a12b4f5e78064248a02c82d2b/README.md#results) · [Hindsight 部分结果](../../eval/results/pi-grok-hindsight-partial/record.json)

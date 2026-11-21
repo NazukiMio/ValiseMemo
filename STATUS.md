@@ -1,8 +1,38 @@
 # Status
 
-Maintained by the orchestrator session. Last updated: 2026-11-20.
+Maintained by the orchestrator session. Last updated: 2026-11-21.
 
-**Handoff:** the Codex stage table below has the current state. [The earlier handoff](handoff/orchestrator-handoff.md) explains the history through Grok Run 9. `MORNING.md` predates that handoff.
+**Handoff:** start with the [Hermes reliability handoff](handoff/hermes-reliability-handoff.md). [The earlier handoff](handoff/orchestrator-handoff.md) explains the history through Grok Run 9. `MORNING.md` predates that handoff.
+
+## Hermes memory reliability (local acceptance 2026-11-21)
+
+Entry and accepted implementation are in the isolated `codex/hermes-memory-experience` worktree over `50625dc`, including the earlier uncommitted experience work. No new commit was created. The installed Hermes trial used temporary profiles. Telegram activation remains with the user.
+
+| Task | Measured acceptance |
+| --- | --- |
+| [H-reliability-1](handoff/reports/H-reliability-1.md) | Explicit same-turn writes, short corrections, scoped forget, and private subject and archive checks. Frozen holdout regression reduced forbidden private injections from 4/12 to 0/12. Private paraphrases were unchanged at 3/6, direct private answers moved from 6/6 to 5/6, and dated history was unchanged at 14/18. |
+| [H-reliability-2](handoff/reports/H-reliability-2.md) | Eleven schedule checks passed, including single-date changes, ordinary dated events, manual edits, and synthetic calendar priority and authorization. |
+| [H-reliability-3](handoff/reports/H-reliability-3.md) | Installed Hermes `4162ecf11f6` passed shadow and active with real local embeddings and with lexical fallback. Verified current-turn save receipts, request masking, cold start, schedule and synthetic calendar tool results, backlog after long tool loops, 429 retry without a new message, and restart recovery. |
+
+`npm test` passed 748/748 with real local Qwen embedding and sqlite-vec. Core and adapter TypeScript checks, Pi end-to-end regression, and `git diff --check` passed. The test-owned embedding server was stopped.
+
+The [same-model Hermes comparison](eval/results/hermes-memory-reliability/record.json) completed nine synthetic turns per final lane on `qwen/qwen4-max:free`. Both runs recalled the written preference, used the correction, and kept the one-time override within its task. ValiseMemo excluded the user's private fact from both unrelated requests, and recalled it on the direct personal question. The native lane included that fact in both unrelated requests and mentioned the user's record in one answer. The [test report](docs/testing/report.md) details the limits. A live calendar connector and the two-week Telegram trial remain unverified.
+
+## Hermes memory experience (local acceptance 2026-11-20)
+
+Branch `codex/hermes-memory-experience`, entry `50625dc`. Implementation is in the isolated worktree. The [approved design and trial setup](docs/hermes-experience.md) cover the activation gates and the two-week human trial. The user owns Telegram/gateway setup and production configuration. No installed profile or native memory files were changed.
+
+| Task | Measured acceptance |
+| --- | --- |
+| [H-experience-1](handoff/reports/H-experience-1.md) | Installed Hermes `4162ecf11f6` passed the shadow and active wire/SQLite fixtures with the real local embedding assets and a loopback chat/compile stub. The active fixture covered frozen profile bytes, non-persistent dynamic blocks, retries, tools, traceable handoff, native compaction, vision, high-effort batch dispatch, recall, original archive lookup, correction, and forget. |
+| [H-experience-2](handoff/reports/H-experience-2.md) | Frozen dev and holdout improved zero-bigram private positives from 0/18 to 12/18 total, and private negative injections from 21/36 to 4/36. Holdout alone gained 3/6 zero-bigram positives and retained 4/12 forbidden private injections. Direct positives and historical labels did not regress. |
+| [H-experience-3](handoff/reports/H-experience-3.md) | Eight core experience checks passed. They cover atomic batches, version chains, a one-task exception and durable preference in one turn, profile eligibility, evidence-backed archive, forget rewrite, and concurrent invalidation. |
+
+Final measured acceptance: `npm test` passed 739/739 with real loopback Qwen and sqlite-vec. `npm run typecheck`, separate strict worker typecheck, `node eval/harnesses/pi/e2e/e2e.mjs`, and `git diff --check` passed. The test-owned embedding listener was released. A real chat/compile provider and a Telegram gateway were not used in this run. The two-week trial is pending user activation.
+
+## Real-model memory recheck (2026-11-21)
+
+Synthetic replays used the authorized Nous Portal free routes. [Evidence](eval/results/hermes-real-model-recheck/record.json) records Qwen4-Max and LongCat 2.5 at 5/12 each with the original answer prompt. Both got 4/4 missing-evidence questions after supplying the correct source. The focused prompt reduced exact disclosure from three cases to zero for both, while Qwen4 still mentioned the user's own record in three. The actual Qwen4 batch write improved from 5/6 to 6/6 after clarifying ordinary private visibility. The [report](docs/testing/report.md) gives scope and limitations. Telegram and the two-week trial remain pending.
 
 ## Repository layout and test evidence (accepted 2026-11-20)
 

@@ -79,6 +79,7 @@ export class HandleMap {
 export interface LineContext {
   now: number;
   config: Pick<RetrieveConfig, 'timezone'>;
+  includeReason?: boolean;
 }
 
 function tagsFor(item: ItemRow, isException: boolean, ctx: LineContext): string {
@@ -118,6 +119,11 @@ export function renderEntryLines(entry: RecallEntry, handleOf: (itemId: string) 
   let line = `${indent}- ${handleOf(item.item_id)} ${tagsFor(item, depth > 0, ctx)} ${oneLine(item.gist)}`;
   if (entry.ruleToday) line += ` => today: ${oneLine(entry.ruleToday)}`;
   if (item.condition) line += ` | if: ${oneLine(item.condition)}`;
+  if (ctx.includeReason && item.kind !== 'rule' && item.detail) {
+    const detail = [...item.detail.replace(/\s+/g, ' ').trim()];
+    const reason = oneLine(detail.slice(0, 160).join(''));
+    if (reason) line += ` | reason: ${reason}${detail.length > 160 ? '…' : ''}`;
+  }
   const lines = [line];
   if (entry.counterclaim) lines.push(`${indent}  - [counterclaim] ${oneLine(entry.counterclaim)}`);
   for (const child of entry.children) lines.push(...renderEntryLines(child, handleOf, ctx, depth + 1));
@@ -131,6 +137,8 @@ export interface RenderInput {
   now: number;
   config: Pick<RetrieveConfig, 'timezone'>;
   handles: HandleMap;
+  /** Show bounded supporting prose for hybrid turn recall. */
+  includeReason?: boolean;
   /** Handoff card text (new sessions only). */
   handoff?: string | null;
   /** This session's staged directives, in the order given. */
@@ -149,7 +157,7 @@ export interface RenderedBlock {
 
 /** Renders `<memory now="…">` with `<handoff>`, `<directives>`, `<recalled>`; empty sections are left out. */
 export function renderMemoryBlock(input: RenderInput): RenderedBlock {
-  const ctx: LineContext = { now: input.now, config: input.config };
+  const ctx: LineContext = { now: input.now, config: input.config, includeReason: input.includeReason };
   const out: string[] = [`<memory now="${formatNow(input.now, input.config.timezone)}">`];
   const itemIds: string[] = [];
   if (input.handoff && input.handoff.trim()) {

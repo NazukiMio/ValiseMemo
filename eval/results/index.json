@@ -78,6 +78,24 @@
       "kind": "deterministic_recall",
       "evidence": "report_only",
       "record": "recall-stress-baseline/record.json"
+    },
+    {
+      "runId": "hermes-hybrid-recall",
+      "kind": "hybrid_recall",
+      "evidence": "artifact_verified",
+      "record": "hermes-hybrid-recall/record.json"
+    },
+    {
+      "runId": "hermes-real-model-recheck",
+      "kind": "real_model_memory_recheck",
+      "evidence": "artifact_verified",
+      "record": "hermes-real-model-recheck/record.json"
+    },
+    {
+      "runId": "hermes-memory-reliability",
+      "kind": "paired_hermes_reliability",
+      "evidence": "artifact_verified",
+      "record": "hermes-memory-reliability/record.json"
     }
   ]
 }

@@ -4,9 +4,13 @@
 
 ValiseMemo is a long-term memory layer for personal and companion agents. It captures conversation records, compiles supported facts and preferences, and selects memory for each turn. SQLite stores the records, their evidence, and what was injected. The control CLI lets you inspect, change visibility, and forget specific memories.
 
-Pi is the current experimental integration. It uses your selected Pi model for conversation and memory compilation. Your choice of provider and privacy settings determines where model requests go. See the [privacy design](docs/06_privacy_security.md) before using personal data with a cloud provider.
+## Try it with Hermes
 
-## Try it with Pi
+If you already run Hermes, start with the [isolated-profile setup and readiness check](docs/hermes-experience.md#试用配置). In a fresh test profile, ask Hermes to remember one harmless preference and check that it recalls it on the first turn of a new session. The guide includes the compile and embedding checks and the configuration to restore after the trial.
+
+Your choice of provider and privacy settings determines where model requests go. Review the [privacy design](docs/06_privacy_security.md) before using personal data with a cloud provider.
+
+## Run the Pi regression lab
 
 Install Node.js 24 or later. Configure a model in Pi using Pi's own provider settings. From the repository root, start the isolated lab with a fresh database and session directory.
 

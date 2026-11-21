@@ -5,7 +5,7 @@
 import { type Db, getFlag, nowTs } from '../store/db.ts';
 import { latestSnapshot } from '../store/injections.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
-import type { ItemRow } from '../store/items.ts';
+import { getItem, type ItemRow } from '../store/items.ts';
 
 export const PROFILE_DIRTY = 'profile_dirty';
 export const DEFAULT_PROFILE_BUDGET = 2000;
@@ -19,15 +19,16 @@ export function profileEligible(db: Db, itemId: string, now = nowTs()): boolean 
 }
 
 /** Items the profile is built from, in priority order: locked self items and importance ≥ 3, then up to 8 others. */
-export function profilePicks(db: Db, now = nowTs()): ItemRow[] {
+export function profilePicks(db: Db, now = nowTs(), includes?: (item: ItemRow) => boolean): ItemRow[] {
   const items = db
     .prepare(
       `SELECT * FROM items WHERE ${ELIGIBLE}
        ORDER BY (partition = 'self' AND locked = 1) DESC, importance DESC, evidence_count DESC, created_tick ASC`,
     )
     .all(now) as unknown as ItemRow[];
+  const eligible = includes ? items.filter(includes) : items;
   const core = (i: ItemRow) => i.importance >= 3 || (i.partition === 'self' && i.locked === 1);
-  return [...items.filter(core), ...items.filter((i) => !core(i)).slice(0, 8)];
+  return [...eligible.filter(core), ...eligible.filter((i) => !core(i)).slice(0, 8)];
 }
 
 export interface FrozenProfile {
@@ -43,15 +44,18 @@ export interface FrozenProfile {
  * plain line each, within the budget, with no model call; it is not stored, so the snapshot table only ever
  * holds model-written profiles, and the next compile rebuilds the real one.
  */
-export function frozenProfile(db: Db, budget = DEFAULT_PROFILE_BUDGET): FrozenProfile {
+export function frozenProfile(db: Db, budget = DEFAULT_PROFILE_BUDGET, includes?: (item: ItemRow) => boolean): FrozenProfile {
   const snap = latestSnapshot(db);
   const now = nowTs();
-  if (snap && getFlag(db, PROFILE_DIRTY) !== '1' && snap.item_ids.every((id) => profileEligible(db, id, now))) {
+  if (snap && getFlag(db, PROFILE_DIRTY) !== '1' && snap.item_ids.every((id) => {
+    const item = includes ? getItem(db, id) : undefined;
+    return (!includes || (!!item && includes(item))) && profileEligible(db, id, now);
+  })) {
     return { profile: snap.content, snapshot_id: snap.snapshot_id, profileItemIds: snap.item_ids };
   }
   const lines: string[] = [];
   const ids: string[] = [];
-  for (const i of profilePicks(db, now)) {
+  for (const i of profilePicks(db, now, includes)) {
     const line = `- ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`;
     if (estimateTokens([...lines, line].join('\n')) > budget) break;
     lines.push(line);

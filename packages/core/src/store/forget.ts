@@ -61,11 +61,19 @@ export function forgetRecords(db: Db, recordIds: string[], actor: Actor = 'user'
 
 /** Forget one item and the records it came from. */
 export function forgetItem(db: Db, itemId: string, actor: Actor = 'user', opts: ForgetOptions = {}): ForgetResult {
+  return forgetItems(db, [itemId], actor, opts);
+}
+
+/** Forget selected items and their source records in one cascade. */
+export function forgetItems(db: Db, itemIds: string[], actor: Actor = 'user', opts: ForgetOptions = {}): ForgetResult {
   return withTruncate(db, () => {
-    const it = db.prepare('SELECT locked FROM items WHERE item_id = ?').get(itemId) as { locked: number } | undefined;
-    if (it?.locked && actor !== 'user') throw new LockedItem(`${itemId} is locked; only the user can forget it`);
-    const recs = db.prepare('SELECT record_id FROM item_evidence WHERE item_id = ?').all(itemId) as { record_id: string }[];
-    return purge(db, recs.map((r) => r.record_id), [itemId], actor, opts);
+    const ids = JSON.stringify(itemIds);
+    const locked = db.prepare('SELECT item_id FROM items WHERE locked = 1 AND item_id IN (SELECT value FROM json_each(?)) LIMIT 1')
+      .get(ids) as { item_id: string } | undefined;
+    if (locked && actor !== 'user') throw new LockedItem(`${locked.item_id} is locked; only the user can forget it`);
+    const recs = db.prepare('SELECT DISTINCT record_id FROM item_evidence WHERE item_id IN (SELECT value FROM json_each(?))')
+      .all(ids) as { record_id: string }[];
+    return purge(db, recs.map((r) => r.record_id), itemIds, actor, opts);
   });
 }
 

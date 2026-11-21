@@ -43,7 +43,7 @@ const RULES: DirectiveRule[] = [
   { name: 'stop', re: /^\s*(?:please\s+)?stop\s+(?:calling|using|saying|sending|mentioning|asking)\b/i },
   // Chinese
   // A few words may sit between the negation and the verb ("以后别在早上提醒我"), and 少/多 limit an action.
-  { name: 'yihou', re: new RegExp(String.raw`(?:${YIHOU_LEAD})以后(?:你)?(?:请|都|每次|记得|先)?(?:(?:别|不要|不用)(?:再)?[^，,。！？!?]{0,6}?|少|多)?(?:${ACT}|叫我|回答|回复|说话)|(?:${YIHOU_LEAD})以后(?:你)?(?:每次)?(?:都)?先(?:说|给|讲|列|写|回答|告诉)`) },
+  { name: 'yihou', re: new RegExp(String.raw`(?:${YIHOU_LEAD})以后(?:你)?(?:请|都|每次|记得|先)?(?:(?:别|不要|不用)(?:再)?[^，,。！？!?]{0,6}?|少|多)?(?:${ACT}|叫我|回答|回复|说话)|(?:${YIHOU_LEAD})以后(?:你)?(?:请)?(?:每次)?(?:都)?先(?:说|给|讲|列|写|回答|告诉)`) },
   { name: 'jizhu', re: new RegExp(String.raw`(?:${CLAUSE_START}|你|请)记住(?:[，,：:]|我)`), not: QUESTION },
   { name: 'biezai', re: new RegExp(String.raw`(?:${CLAUSE_START}|你|请)别再${ACT}`) },
   // Advice about things ("不要用那个牌子的洗发水，它掉色") is not about how the assistant acts.
