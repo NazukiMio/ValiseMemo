@@ -1,6 +1,6 @@
 # T-lme-1 — First scored LongMemEval run
 
-Entry: accepted E-lme-1. Suggested tier: Sonnet / medium (Claude) or GPT-6.1 Terra / low (Codex). Edits only `eval/results/longmemeval-*`, `eval/public/longmemeval/ledger.json` (through the runner) and `handoff/reports/T-lme-1.md`.
+Entry: accepted E-lme-1. Suggested tier: Sonnet / low for the runs, Sonnet / medium for the report (see `CLAUDE-ROUTING.md`). Edits only `eval/results/longmemeval-*`, `eval/public/longmemeval/ledger.json` (through the runner) and `handoff/reports/T-lme-1.md`.
 
 Run the S variant on one fresh seed (60 questions, stratified), then the oracle variant on the same ids. Use the model chain as configured; if the free route is too slow (the orchestrator sets the limit in the dispatch message) switch and record it. Stop on auth errors or the Grok cost cap.
 

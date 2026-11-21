@@ -1,6 +1,6 @@
 # E-synth-1 — Freshly generated privacy, forget and schedule cases
 
-Entry: `codex/public-benchmark` (independent of E-lme-1; no shared paths). Suggested tier: Opus / medium (Claude) or GPT-6.2 Sol / medium (Codex). Own `eval/synth/` and `handoff/reports/E-synth-1.md`. Rules: `docs/07_evaluation.md` §7.8 (last paragraph).
+Entry: `codex/public-benchmark` (independent of E-lme-1; no shared paths). Suggested tier: Sonnet / high (see `CLAUDE-ROUTING.md`). Own `eval/synth/` and `handoff/reports/E-synth-1.md`. Rules: `docs/07_evaluation.md` §7.8 (last paragraph).
 
 ## Finish line
 

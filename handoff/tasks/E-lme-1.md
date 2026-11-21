@@ -1,6 +1,6 @@
 # E-lme-1 — LongMemEval offline harness (public benchmark rotation, stage 1)
 
-Entry: `codex/public-benchmark` at the commit that adds this sheet (parent `f9a3145`). Suggested tier: Opus / medium (Claude) or GPT-6.2 Sol / high (Codex). Own `eval/public/` and `handoff/reports/E-lme-1.md`. Do not edit `packages/core/` behavior; if the harness needs a hook the core does not expose, stop and report it. Rules: `docs/07_evaluation.md` §7.8.
+Entry: `codex/public-benchmark` at the commit that adds this sheet (parent `f9a3145`). Suggested tier: Sonnet / high (see `CLAUDE-ROUTING.md`; escalate to Opus / medium after one capability rejection). Own `eval/public/` and `handoff/reports/E-lme-1.md`. Do not edit `packages/core/` behavior; if the harness needs a hook the core does not expose, stop and report it. Rules: `docs/07_evaluation.md` §7.8.
 
 ## Finish line
 

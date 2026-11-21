@@ -12,7 +12,9 @@ Branch `codex/public-benchmark` from `f9a3145` (the Hermes stages, committed 202
 | --- | --- | --- |
 | [E-lme-1](handoff/tasks/E-lme-1.md) | Dev | open; dataset download needs the user's approval |
 | [T-lme-1](handoff/tasks/T-lme-1.md) | Test | waits for E-lme-1 |
-| [E-synth-1](handoff/tasks/E-synth-1.md) | Dev | open; independent of E-lme-1 |
+| [E-synth-1](handoff/tasks/E-synth-1.md) | Dev (second Dev session, `dev-synth`) | open; independent of E-lme-1 |
+
+Staff (Claude, routing in `CLAUDE-ROUTING.md`): Dev `local_7e9e6b84-acbc-42a9-ac62-eccce9b0e82d` (Sonnet / high), second Dev `dev-synth` for E-synth-1, Test `local_798b21ff-01b0-4632-9ad4-06cd3d28c660`, Audit `local_0c370979-8936-4546-8394-a836b5fccf1c`. Contexts reset before this stage. Work happens in `/private/tmp/valise-repo-layout`.
 
 ## Hermes memory reliability (local acceptance 2026-11-21)
 

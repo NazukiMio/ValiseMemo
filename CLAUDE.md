@@ -54,7 +54,7 @@ The user picks the session model. If a task clearly fits a different tier than t
 - Opus: multi-file changes, long agent runs, production-critical code.
 - Fable (temporarily prohibited, no usage left): migrations, big refactors, hard research, bugs that Opus already failed.
 
-When you start a subagent, give it the cheapest tier above that fits its job. Task sheets name a suggested tier and effort.
+When you start a subagent, give it the cheapest tier above that fits its job. Task sheets name a suggested tier and effort. The orchestrator's rules for routing work to cheaper models without losing quality, and for adding sessions, are in `CLAUDE-ROUTING.md`.
 
 ## Working style
 
