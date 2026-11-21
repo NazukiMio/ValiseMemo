@@ -1,13 +1,16 @@
 // Model chain: qwen free -> Alibaba -> Grok (cost-capped gateway). Keys are read from the environment by the
 // caller and live only in provider objects; nothing here logs, stores or echoes a credential, a request or a reply.
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { currentQuestion, summarizeCalls } from './calllog.mjs';
+import { httpFetch } from './transport.mjs';
 
 export class ProviderError extends Error {
   name = 'ProviderError';
-  constructor(kind, status, retryAfterMs = null) {
+  constructor(kind, status, retryAfterMs = null, usage = null) {
     super(`provider ${kind}${status ? ` ${status}` : ''}`);
-    this.kind = kind; // http | timeout | network | reply
+    this.usage = usage; // token counts the server reported, when the call got that far
+    this.kind = kind; // http | timeout | network | reply | empty_content
     this.status = status ?? null;
     this.retryAfterMs = retryAfterMs;
   }
@@ -44,10 +47,56 @@ export function parseJsonReply(text) {
   }
 }
 
+const RESERVED_BODY_KEYS = ['model', 'messages', 'stream'];
+
+/** Validate one extra-body value: a JSON object that does not override model, messages or stream. */
+export function checkExtraBody(value, where = 'extra body') {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${where} must be a JSON object.`);
+  for (const k of RESERVED_BODY_KEYS) if (k in value) throw new Error(`${where} may not set "${k}".`);
+  return value;
+}
+
+/**
+ * `--extra-body` values (`name=<json>` for one provider, bare `<json>` for all) over per-provider env values.
+ * Returns { providerName: object } for the given provider names; throws before any call on bad input.
+ */
+export function resolveExtraBodies(names, specs = [], env = process.env, prefixes = { qwen: 'LME_QWEN', alibaba: 'LME_ALIBABA' }) {
+  const out = {};
+  const parse = (text, where) => {
+    let v;
+    try {
+      v = JSON.parse(text);
+    } catch {
+      throw new Error(`${where} is not valid JSON.`);
+    }
+    return checkExtraBody(v, where);
+  };
+  for (const n of names) {
+    const raw = prefixes[n] && env[`${prefixes[n]}_EXTRA_BODY`];
+    if (raw) out[n] = parse(raw, `${prefixes[n]}_EXTRA_BODY`);
+  }
+  for (const spec of specs) {
+    const m = /^([a-z][a-z0-9_-]*)=([\s\S]*)$/.exec(spec);
+    const target = m ? m[1] : null;
+    const text = m ? m[2] : spec;
+    if (target && !names.includes(target)) throw new Error(`--extra-body names provider ${target}, which is not in the chain (${names.join(',')}).`);
+    const v = parse(text, '--extra-body');
+    for (const n of target ? [target] : names) out[n] = v;
+  }
+  return out;
+}
+
+/** Short stable id of an extra body; part of the compile cache namespace so thinking-on and thinking-off never share entries. */
+export function extraBodyTag(obj) {
+  const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+  return createHash('sha256').update(JSON.stringify(canon(obj))).digest('hex').slice(0, 8);
+}
+
 /** OpenAI-compatible chat provider. `model` serves cheap tier, `mainModel` the main tier. */
 export class ChatProvider {
-  constructor({ name, baseUrl, apiKey, model, mainModel, fetchImpl, timeoutMs = 120_000, extraHeaders = {} }) {
+  constructor({ name, baseUrl, apiKey, model, mainModel, fetchImpl, timeoutMs = 120_000, extraHeaders = {}, extraBody = null }) {
     this.name = name;
+    this.extraBody = extraBody ? checkExtraBody(extraBody, `extra body for ${name}`) : null;
     this.model = model;
     this.mainModel = mainModel ?? model;
     Object.defineProperty(this, '_cfg', { value: { baseUrl, apiKey, fetchImpl, timeoutMs, extraHeaders }, enumerable: false });
@@ -57,14 +106,15 @@ export class ChatProvider {
     const { baseUrl, apiKey, fetchImpl, timeoutMs, extraHeaders } = this._cfg;
     let res;
     try {
-      res = await (fetchImpl ?? fetch)(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+      res = await (fetchImpl ?? httpFetch)(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}`, ...extraHeaders },
         signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({
-          model: tier === 'main' ? this.mainModel : this.model,
           temperature: 0,
           ...(json && { response_format: { type: 'json_object' } }),
+          ...this.extraBody, // may override the defaults above, never model, messages or stream
+          model: tier === 'main' ? this.mainModel : this.model,
           messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: user }],
         }),
       });
@@ -78,21 +128,25 @@ export class ChatProvider {
     } catch {
       throw new ProviderError('reply');
     }
-    const text = body?.choices?.[0]?.message?.content;
-    if (typeof text !== 'string') throw new ProviderError('reply');
-    const u = body.usage ?? {};
-    return { text, usage: { input: u.prompt_tokens ?? null, output: u.completion_tokens ?? null }, cost: typeof u.cost === 'number' ? u.cost : null };
+    const message = body?.choices?.[0]?.message;
+    const u = body?.usage ?? {};
+    const usage = { input: u.prompt_tokens ?? null, output: u.completion_tokens ?? null, reasoning: u.completion_tokens_details?.reasoning_tokens ?? null };
+    const text = message?.content;
+    if (typeof text !== 'string') throw new ProviderError('reply', null, null, usage);
+    // A thinking model can spend its whole budget on reasoning_content and return no content: a failed call, not an empty answer.
+    if (!text.trim()) throw new ProviderError('empty_content', null, null, usage);
+    return { text, usage, cost: typeof u.cost === 'number' ? u.cost : null };
   }
 }
 
 /** Providers from the environment. Names are the documented placeholders (README.md). Missing ones are skipped. */
-export function providersFromEnv(env = process.env, fetchImpl, { timeoutMs } = {}) {
+export function providersFromEnv(env = process.env, fetchImpl, { timeoutMs, extraBodies = {} } = {}) {
   const out = [];
   const add = (name, prefix, defaultModel) => {
     const baseUrl = env[`${prefix}_BASE_URL`];
     const apiKey = env[`${prefix}_API_KEY`];
     const model = env[`${prefix}_MODEL`] || defaultModel;
-    if (baseUrl && apiKey && model) out.push(new ChatProvider({ name, baseUrl, apiKey, model, mainModel: env[`${prefix}_MODEL_MAIN`] || model, ...(fetchImpl && { fetchImpl }), ...(timeoutMs && { timeoutMs }) }));
+    if (baseUrl && apiKey && model) out.push(new ChatProvider({ name, baseUrl, apiKey, model, mainModel: env[`${prefix}_MODEL_MAIN`] || model, ...(fetchImpl && { fetchImpl }), ...(timeoutMs && { timeoutMs }), ...(extraBodies[name] && { extraBody: extraBodies[name] }) }));
   };
   add('qwen', 'LME_QWEN', 'qwen/qwen4-max:free');
   add('alibaba', 'LME_ALIBABA', undefined);
@@ -177,7 +231,7 @@ export class ChainClient {
       return r;
     } catch (err) {
       const e = err instanceof ProviderError ? err : new ProviderError('network');
-      const rec = { at, question_id, task, provider: provider.name, model: provider.model, ms: Math.round(this.now() - t0), tokens: null, cost: null, outcome: `error:${e.kind}${e.status ? `:${e.status}` : ''}` };
+      const rec = { at, question_id, task, provider: provider.name, model: provider.model, ms: Math.round(this.now() - t0), tokens: e.usage ?? null, cost: null, outcome: `error:${e.kind}${e.status ? `:${e.status}` : ''}` };
       this.calls.push(rec);
       this.#emit('call', rec);
       throw e;
@@ -199,7 +253,7 @@ export class ChainClient {
         return parse ? parse(r.text) : r.text;
       } catch (err) {
         last = err;
-        if (err instanceof RunHalted || (!err.transient && err.kind !== 'reply')) break;
+        if (err instanceof RunHalted || (!err.transient && err.kind !== 'reply' && err.kind !== 'empty_content')) break;
         if (i + 1 >= this.attempts) break;
         const wait_ms = this.#wait(i, err);
         const rec = { at: new Date().toISOString(), question_id: currentQuestion(), task, provider: provider.name, attempt: i + 1, reason: `${err.kind}${err.status ? ` ${err.status}` : ''}`, wait_ms };

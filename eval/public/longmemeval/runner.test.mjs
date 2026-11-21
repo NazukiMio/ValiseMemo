@@ -178,3 +178,139 @@ test('ping reports provider, model, outcome, ms and tokens only', async () => {
   assert.deepEqual(out.map((o) => [o.provider, o.outcome]), [['alibaba', 'ok'], ['qwen', 'error:http:429']]);
   assert.ok(!JSON.stringify(out).includes('x.example'));
 });
+
+// ---- E-lme-3: long calls, extra body, empty content ----
+import http from 'node:http';
+import { extraBodyTag, resolveExtraBodies } from './chain.mjs';
+import { summarizeCalls } from './calllog.mjs';
+
+function server(handler) {
+  return new Promise((res) => {
+    const s = http.createServer(handler);
+    s.listen(0, '127.0.0.1', () => res({ s, url: `http://127.0.0.1:${s.address().port}/v1` }));
+  });
+}
+const reply = (content, extra = {}) => JSON.stringify({ choices: [{ message: { content, ...extra } }], usage: { prompt_tokens: 4, completion_tokens: 9, completion_tokens_details: { reasoning_tokens: 7 } } });
+const real = (url, o = {}) => new ChatProvider({ name: 'local', baseUrl: url, apiKey: 'k', model: 'm', ...o }); // default transport, no fetchImpl
+
+test('default transport: a slow reply completes within --timeout-ms; a shorter timeout is error:timeout; a dropped socket is error:network', async () => {
+  const slow = await server((req, res) => setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(reply('done')); }, 400));
+  const drop = await server((req) => req.socket.destroy());
+  try {
+    const ok = await real(slow.url, { timeoutMs: 5000 }).chat({ user: 'u' });
+    assert.equal(ok.text, 'done');
+    const t = await real(slow.url, { timeoutMs: 100 }).chat({ user: 'u' }).catch((e) => e);
+    assert.equal(t.kind, 'timeout');
+    const n = await real(drop.url, { timeoutMs: 5000 }).chat({ user: 'u' }).catch((e) => e);
+    assert.equal(n.kind, 'network');
+    const refused = await real('http://127.0.0.1:1/v1', { timeoutMs: 5000 }).chat({ user: 'u' }).catch((e) => e);
+    assert.equal(refused.kind, 'network');
+    const events = [];
+    const chain = new ChainClient({ providers: [real(slow.url, { timeoutMs: 100 })], attempts: 1, backoffMs: 0, onRecord: (e, r) => events.push(r) });
+    await chain.answer({ system: '', user: 'u' }).catch(() => {});
+    assert.equal(events[0].outcome, 'error:timeout');
+  } finally {
+    slow.s.close();
+    drop.s.close();
+  }
+});
+
+test('--extra-body: parsing, scoping, refusals, env, override order, and the bytes the server receives', async () => {
+  const names = ['alibaba', 'qwen'];
+  const think = '{"chat_template_kwargs":{"enable_thinking":false}}';
+  assert.deepEqual(resolveExtraBodies(names, [`qwen=${think}`]), { qwen: { chat_template_kwargs: { enable_thinking: false } } });
+  assert.deepEqual(Object.keys(resolveExtraBodies(names, [think])).sort(), names);
+  assert.deepEqual(resolveExtraBodies(names, [], { LME_QWEN_EXTRA_BODY: '{"a":1}' }), { qwen: { a: 1 } });
+  assert.deepEqual(resolveExtraBodies(names, ['qwen={"a":2}'], { LME_QWEN_EXTRA_BODY: '{"a":1}' }), { qwen: { a: 2 } }, 'flag beats env');
+  assert.throws(() => resolveExtraBodies(names, ['qwen={nope']), /not valid JSON/);
+  assert.throws(() => resolveExtraBodies(names, ['qwen=[1]']), /must be a JSON object/);
+  assert.throws(() => resolveExtraBodies(names, ['qwen={"model":"x"}']), /may not set "model"/);
+  assert.throws(() => resolveExtraBodies(names, ['grok={"a":1}']), /not in the chain/);
+  assert.equal(extraBodyTag({ a: 1, b: { c: 2, d: 3 } }), extraBodyTag({ b: { d: 3, c: 2 }, a: 1 }));
+  assert.notEqual(extraBodyTag({ a: 1 }), extraBodyTag({ a: 2 }));
+  let body;
+  const srv = await server((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => { body = JSON.parse(b); res.writeHead(200); res.end(reply('ok')); }); });
+  try {
+    await real(srv.url, { extraBody: { chat_template_kwargs: { enable_thinking: false }, temperature: 0.2 } }).chat({ system: 'S', user: 'U', json: true });
+    assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false });
+    assert.equal(body.temperature, 0.2);
+    assert.equal(body.model, 'm');
+    assert.deepEqual(body.messages.map((m) => m.role), ['system', 'user']);
+    assert.deepEqual(body.response_format, { type: 'json_object' });
+  } finally {
+    srv.s.close();
+  }
+});
+
+test('empty content (with or without reasoning_content) is error:empty_content with reasoning tokens kept; ok calls keep them too', async () => {
+  const mk = (content, extra) => prov('local', [{ ok: true, status: 200, json: async () => JSON.parse(reply(content, extra)) }]);
+  const e = await mk('', { reasoning_content: 'thinking...' }).chat({ user: 'u' }).catch((x) => x);
+  assert.equal(e.kind, 'empty_content');
+  assert.deepEqual(e.usage, { input: 4, output: 9, reasoning: 7 });
+  assert.equal((await mk('  \n', {}).chat({ user: 'u' }).catch((x) => x)).kind, 'empty_content');
+  assert.equal((await mk('hi', {}).chat({ user: 'u' })).usage.reasoning, 7);
+
+  const events = [];
+  const empty = () => ({ ok: true, status: 200, json: async () => JSON.parse(reply('', { reasoning_content: 'x' })) });
+  const chain = new ChainClient({ providers: [prov('local', empty)], attempts: 2, backoffMs: 0, onRecord: (ev, r) => events.push([ev, r]) });
+  await assert.rejects(chain.judge({ system: '', user: 'u' }), JudgeFailed);
+  assert.deepEqual(events.filter(([ev]) => ev === 'call').map(([, r]) => [r.outcome, r.tokens.reasoning]), [['error:empty_content', 7], ['error:empty_content', 7]]);
+  assert.equal(events.filter(([ev]) => ev === 'retry').length, 1);
+  await assert.rejects(new ChainClient({ providers: [prov('local', empty)], attempts: 1, backoffMs: 0 }).answer({ system: '', user: 'u' }), /All providers failed/);
+  const sum = summarizeCalls(events.filter(([ev]) => ev === 'call').map(([, r]) => ({ event: 'call', ...r })));
+  assert.equal(sum.rows[0].reasoning, 14);
+  assert.equal(sum.rows[0].errors, 2);
+});
+
+test('CLI: extra body is recorded in run.json and record.json, changes the cache namespace, and resume refuses a changed or missing value', async () => {
+  const { writeFileSync, mkdirSync } = await import('node:fs');
+  const { spawn: spawnAsync } = await import('node:child_process');
+  const srv = await server((req, res) => {
+    let b = '';
+    req.on('data', (d) => (b += d));
+    req.on('end', () => {
+      const body = JSON.parse(b);
+      const content = body.response_format ? '{"candidates":[],"profile":"p","relation":"unrelated","target":null}' : 'yes';
+      res.writeHead(200);
+      res.end(JSON.stringify({ choices: [{ message: { content } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+    });
+  });
+  try {
+    const cache = tmp();
+    mkdirSync(join(cache, 'longmemeval'), { recursive: true });
+    const t = 'Q {} A {} R {}';
+    writeFileSync(join(cache, 'longmemeval', 'judge_prompts.json'), JSON.stringify({ source: {}, templates: Object.fromEntries(['single-session-user', 'single-session-assistant', 'single-session-preference', 'multi-session', 'temporal-reasoning', 'knowledge-update', 'abstention'].map((k) => [k, t])) }));
+    const env = { VALISE_BENCH_CACHE: cache, LME_QWEN_BASE_URL: srv.url, LME_QWEN_API_KEY: 'k', LME_QWEN_MODEL: 'm', LME_ALIBABA_BASE_URL: '', LME_GROK_READY: '' };
+    const go = (args) => new Promise((resolve) => {
+      const c = spawnAsync(process.execPath, [script('run'), '--data-file', FIXTURE, '--chain', 'qwen', '--judge', 'qwen', '--per-group', '1', '--heartbeat', '0', '--date', '2026-01-01', ...args], { env: { ...process.env, ...env } });
+      let err = '';
+      c.stderr.on('data', (d) => (err += d));
+      c.on('close', (status) => resolve({ status, err }));
+    });
+    const dir = tmp();
+    const think = 'qwen={"chat_template_kwargs":{"enable_thinking":false}}';
+    const a = await go(['--seed', 'x', '--ledger', join(dir, 'a.json'), '--out-root', dir, '--extra-body', think]);
+    assert.equal(a.status, 0, a.err);
+    const runDir = join(dir, 'longmemeval-2026-01-01-x');
+    const manifest = JSON.parse(readFileSync(join(runDir, 'run.json'), 'utf8'));
+    const record = JSON.parse(readFileSync(join(runDir, 'record.json'), 'utf8'));
+    assert.deepEqual(manifest.config.extra_body, { qwen: { chat_template_kwargs: { enable_thinking: false } } });
+    assert.deepEqual(record.config.extra_body, manifest.config.extra_body);
+    assert.match(record.config.compile_chain, /^qwen:m#[0-9a-f]{8}$/);
+    const b = await go(['--seed', 'y', '--ledger', join(dir, 'b.json'), '--out-root', dir]);
+    assert.equal(b.status, 0, b.err);
+    const plain = JSON.parse(readFileSync(join(dir, 'longmemeval-2026-01-01-y', 'record.json'), 'utf8'));
+    assert.equal(plain.config.compile_chain, 'qwen:m');
+    assert.deepEqual(plain.config.extra_body, {});
+    assert.ok(readdirSync(join(cache, 'longmemeval-compile')).length === 2, 'thinking-on and thinking-off use separate cache namespaces');
+    const missing = await go(['--resume', runDir, '--ledger', join(dir, 'a.json')]);
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.err, /Extra request body differs/);
+    const changed = await go(['--resume', runDir, '--ledger', join(dir, 'a.json'), '--extra-body', 'qwen={"chat_template_kwargs":{"enable_thinking":true}}']);
+    assert.match(changed.err, /Extra request body differs/);
+    const same = await go(['--resume', runDir, '--ledger', join(dir, 'a.json'), '--extra-body', 'qwen={"chat_template_kwargs":{"enable_thinking":false}}']);
+    assert.ok(!/Extra request body differs/.test(same.err), 'the same value is accepted');
+  } finally {
+    srv.s.close();
+  }
+});

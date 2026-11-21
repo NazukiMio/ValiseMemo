@@ -24,13 +24,14 @@ export function summarizeCalls(records) {
     }
     totalCalls++;
     const k = `${c.task}|${c.provider}|${c.model}`;
-    const r = (by[k] ??= { task: c.task, provider: c.provider, model: c.model, calls: 0, errors: 0, errors429: 0, ms: 0, input: 0, output: 0, cost: 0, costKnown: true });
+    const r = (by[k] ??= { task: c.task, provider: c.provider, model: c.model, calls: 0, errors: 0, errors429: 0, ms: 0, input: 0, output: 0, reasoning: 0, cost: 0, costKnown: true });
     r.calls++;
     if (c.outcome !== 'ok') r.errors++;
     if (c.outcome === 'error:http:429') r.errors429++;
     r.ms += c.ms;
     r.input += c.tokens?.input ?? 0;
     r.output += c.tokens?.output ?? 0;
+    r.reasoning += c.tokens?.reasoning ?? 0;
     if (c.cost === null || c.cost === undefined) r.costKnown = false; // cost stays unknown when the provider reports none
     else r.cost += c.cost;
   }

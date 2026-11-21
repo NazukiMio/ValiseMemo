@@ -14,7 +14,7 @@ import { ingestHaystack, askPhase, answerPrompt } from './ingest.mjs';
 import { attribute } from './attribute.mjs';
 import { judgeAnswer, loadOfficialPrompts } from './judge.mjs';
 import { CachingClient } from './cache-client.mjs';
-import { ChainClient, RunHalted, grokProvider, providersFromEnv } from './chain.mjs';
+import { ChainClient, RunHalted, extraBodyTag, grokProvider, providersFromEnv, resolveExtraBodies } from './chain.mjs';
 import { runWithQuestion } from './calllog.mjs';
 import { FILES, Monitor, appendJsonl, buildRecord, readJsonl, readManifest, writeManifest } from './progress.mjs';
 import { StubChain } from './stub.mjs';
@@ -152,6 +152,12 @@ function sha256File(p) {
   return createHash('sha256').update(readFileSync(p)).digest('hex');
 }
 
+/** Stable JSON form (sorted keys) so a stored value can be compared with a new one. */
+function extraBodiesCanon(map) {
+  const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+  return canon(map);
+}
+
 function chainNames(spec, env) {
   if (spec) return spec.split(',').map((x) => x.trim()).filter(Boolean);
   return ['alibaba', 'qwen', ...(env.LME_GROK_READY ? ['grok'] : [])];
@@ -165,7 +171,7 @@ async function main() {
       judge: { type: 'string' }, 'max-usd': { type: 'string', default: '2' }, 'out-root': { type: 'string' }, ledger: { type: 'string' },
       'dry-draw': { type: 'boolean' }, promote: { type: 'string' }, date: { type: 'string' }, 'data-file': { type: 'string' },
       concurrency: { type: 'string', default: '6' }, chain: { type: 'string' }, 'timeout-ms': { type: 'string', default: '120000' },
-      retries: { type: 'string', default: '3' }, heartbeat: { type: 'string', default: '60' }, resume: { type: 'string' },
+      retries: { type: 'string', default: '3' }, 'extra-body': { type: 'string', multiple: true }, heartbeat: { type: 'string', default: '60' }, resume: { type: 'string' },
     },
   });
   const ledgerPath = v.ledger ?? (v.stub ? join(mkdtempSync(join(tmpdir(), 'lme-ledger-')), 'ledger.json') : DEFAULT_LEDGER);
@@ -188,6 +194,7 @@ async function main() {
     if (v.stub && !prior.stub) throw new Error('--stub disagrees with the run being resumed.');
   } else if (v.seed === undefined) throw new Error('--seed is required');
   const stub = prior ? prior.stub : !!v.stub;
+  if (stub && v['extra-body']) throw new Error('--extra-body has no effect with --stub.');
   const seed = prior?.seed ?? v.seed;
   const variant = prior?.variant ?? v.variant ?? 's';
   const perGroup = prior?.perGroup ?? Number(v['per-group'] ?? 6);
@@ -216,7 +223,7 @@ async function main() {
   const outDir = resumeDir ?? join(outRoot, runId);
   if (!prior && existsSync(outDir)) throw new Error(`${outDir} already exists`);
 
-  let judgePrompts = null, grok = null, cacheDir, providers = null, names = null;
+  let judgePrompts = null, grok = null, cacheDir, providers = null, names = null, extraBodies = {};
   if (stub) {
     cacheDir = mkdtempSync(join(tmpdir(), 'lme-cache-'));
   } else {
@@ -224,8 +231,9 @@ async function main() {
     const pinned = PINS.files[variant];
     if (!v['data-file'] && sha256File(dataFile) !== pinned?.sha256) throw new Error(`${dataFile} does not match the pinned sha256.`);
     judgePrompts = loadOfficialPrompts();
-    const configured = Object.fromEntries(providersFromEnv(process.env, undefined, { timeoutMs: Number(v['timeout-ms']) }).map((p) => [p.name, p]));
     names = chainNames(prior ? prior.config.chain.join(',') : v.chain, process.env);
+    extraBodies = resolveExtraBodies(names, v['extra-body'] ?? [], process.env);
+    const configured = Object.fromEntries(providersFromEnv(process.env, undefined, { timeoutMs: Number(v['timeout-ms']), extraBodies }).map((p) => [p.name, p]));
     if (!v.chain && !prior) names = names.filter((n) => n === 'grok' || configured[n]);
     for (const n of names) if (n !== 'grok' && !configured[n]) throw new Error(`Provider ${n} is not configured (see README.md for LME_* variables).`);
     if (names.includes('grok') && !process.env.LME_GROK_READY) throw new Error('Provider grok needs LME_GROK_READY.');
@@ -238,8 +246,10 @@ async function main() {
     }
     cacheDir = join(cacheRoot(), 'longmemeval-compile');
   }
-  const compilerId = stub ? 'stub' : providers.map((p) => `${p.name}:${p.model}`).join('+');
+  const compilerId = stub ? 'stub' : providers.map((p) => `${p.name}:${p.model}${p.extraBody ? `#${extraBodyTag(p.extraBody)}` : ''}`).join('+');
   const judgeName = stub ? 'stub' : (prior?.config.judge_provider ?? v.judge ?? providers[0].name);
+  const storedExtra = prior?.config.extra_body ?? {};
+  if (prior && JSON.stringify(storedExtra) !== JSON.stringify(stub ? {} : extraBodiesCanon(extraBodies))) throw new Error(`Extra request body differs from the run being resumed (stored: ${JSON.stringify(storedExtra)}); pass the same --extra-body or env value.`);
   if (prior && prior.config.compile_chain !== compilerId) throw new Error(`Compile chain ${compilerId} differs from the run being resumed (${prior.config.compile_chain}).`);
 
   mkdirSync(outDir, { recursive: true });
@@ -247,6 +257,7 @@ async function main() {
     runId, seed: String(seed), variant: stub ? 'fixture' : variant, date, stub, perGroup, sampledIds,
     config: {
       privacy_mode: privacy, archive_used: archive, oracle_pass: oraclePass, compile_chain: compilerId, chain: stub ? ['stub'] : names, judge_provider: judgeName,
+      extra_body: stub ? {} : extraBodiesCanon(extraBodies),
       rollover: 'disabled inside dataset sessions', timezone: 'UTC',
     },
     dataset: stub ? { fixture: 'eval/public/longmemeval/fixture/longmemeval_fixture.json' } : { sha256: sha256File(dataFile), pins: PINS },
