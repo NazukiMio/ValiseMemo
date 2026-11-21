@@ -74,3 +74,36 @@ None (0 of 5 finished; oracle pass not reached). The earlier one-question attemp
 1. Alibaba: the account is in "use free tier only" mode and the free quota is exhausted. The user must add funds or turn that mode off in the Alibaba console. I cannot and did not.
 2. Nous free route: upstream 429 "at capacity" (also seen in the probe); not caused by our key.
 3. Resumable: `run.mjs --resume <runDir>` would continue once a provider is available; the compile cache already holds the finished compile calls (cache hits would skip them).
+
+---
+
+# Part 0c — pilot on the local model (commit 77b9743)
+
+Here the **"qwen" route means the local Inkling model** (`./Inkling-2-Mini-UD-Q3_K_XL.gguf`, llama-server at `http://127.0.0.1:8080/v1`, 4 slots, ctx 32768, thinking model). `LME_ALIBABA_*` and `LME_GROK_*` were unset (checked: 0 such variables in the run environment). Judge was to be the same local model (not reached).
+
+Command: `run.mjs --seed pilot3-local-2026-11-21 --per-group 1 --oracle-pass --chain qwen --judge qwen --concurrency 4 --timeout-ms 600000`, started 20:46 UTC. Ids: `ec81a493`, `55241a1f`, `gpt4_b5700ca0`, `0ddfec37`, plus one more (see `run.json`). **I stopped the run by hand at 1 h 43 min, not at the 3 h cap** (reason below), and wrote `record.json` with `partial.mjs` (`complete:false`). llama-server was not restarted or touched; no call failed on context length.
+
+## Measured
+- Ping before the run: ok, 4.5 s (22 in / 64 out tokens).
+- Wall time: 1 h 43 min total; **0 of 5 questions finished** (no answer, judge or oracle call made). Ingest progress at stop: sessions 8/50, 9/51, 9/49, 8/50 (and one more haystack) ≈ 17 % of sessions.
+- Calls (all `compile`, `calls.jsonl`, 90 rows): 90 calls, **16 ok, 74 errors, 0 switches**, 51 retries. Every error is `error:network` after **300.6–301.5 s**. Tokens on ok calls: 25,824 in / 9,330 out.
+- Mean seconds per ok call: **137 s** (min 39, max 281). Mean over all calls including the failures is about 270 s.
+- Compile calls per session: not measurable. 16 ok calls over about 34 sessions ingested; compile-cache stats were empty in the partial record (`byTask: {}`). extract / merge / profile split unavailable.
+- Parse failures (malformed compile JSON): none seen in the log rows; the log records no parse outcome, so inferred not measured.
+- Answer and judge results: none.
+
+## Why I stopped early (inferred)
+The 74 failures all die at about 300 s even though `--timeout-ms 600000` was set (the harness' own `AbortSignal.timeout` is 600 s). I infer Node's default undici fetch timeout (headers timeout 300 s) closes the socket first, so any compile call that takes longer than 5 min on this thinking model is cut off, retried, and the server's work is wasted. At this rate (16 ok calls in 103 min, ≈ 8 sessions per haystack) one haystack would need about 10 h, so the 3 h cap would end with no finished question. Continuing could not change the result.
+
+## Ingest throughput vs Alibaba (Part 0b)
+| | Alibaba qwen4-max | local Inkling (4 slots) |
+|---|---|---|
+| ok compile calls per minute (measured) | ≈ 35 | ≈ 0.16 |
+| mean seconds per ok call | 8.7 | 137 |
+| sessions ingested per minute, whole run | ≈ 18 (232 in ~13 min) | ≈ 0.33 (34 in 103 min) |
+About 100× slower. The local route is not a usable chain for the pilot without changes.
+
+## What would help (not done; product code and server settings are outside Test scope)
+1. Raise the fetch timeout above 300 s in the harness (undici dispatcher with larger `headersTimeout`/`bodyTimeout`, or `AbortSignal` plus a custom agent), or stream the response.
+2. Disable or cap thinking for compile calls (e.g. a reasoning-budget or `chat_template_kwargs` setting on llama-server); calls average 137 s for about 580 output tokens, so most time is likely reasoning or prompt processing with 4 parallel streams. Not measured separately.
+3. Lower concurrency does not fix the 300 s limit by itself; it would shorten each call, though.
