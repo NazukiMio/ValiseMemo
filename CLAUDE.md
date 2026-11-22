@@ -20,7 +20,7 @@ Long-term memory layer for personal-assistant / companion agents. The design liv
 
 ## Git
 
-- Do not commit or push unless the user asks in this session, or STATUS.md records a user-authorized branch-commit plan (currently: branch `mvp-1`, one commit per accepted task, committed by the orchestrator, never pushed).
+- Do not commit or push unless the user asks in this session, or STATUS.md records a user-authorized branch-commit plan (currently: branch `main`, since 2026-11-22; one commit per accepted task, committed by the orchestrator, never pushed).
 - Never stage `eval/datasets/`.
 
 ## Sessions
