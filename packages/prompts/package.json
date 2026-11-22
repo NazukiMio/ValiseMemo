@@ -1,0 +1,8 @@
+{
+  "name": "@valisememo/prompts",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Compile prompt templates and examples, read by @valisememo/core.",
+  "exports": { "./*": "./*" },
+  "files": ["*.md", "*.examples.json"]
+}

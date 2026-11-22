@@ -1,5 +1,5 @@
 // M2-min-1: minimal compile. The fixture conversation is invented; replies are hand-written and replayed
-// offline from eval/replay/compile-fixtures/<task>/<hash>.json. Nothing here talks to a real model.
+// offline from test/fixtures/compile/<task>/<hash>.json. Nothing here talks to a real model.
 //
 // To author a reply after a prompt change: VALISE_RECORD_SYNTHETIC=1 VALISE_DUMP_DIR=/some/dir npm test, then read the dumped
 // <hash>.request.json files and write <hash>.json ({ "reply": … }) next to the others.
@@ -18,7 +18,7 @@ import { freshStore } from './helpers.ts';
 const H = 3600;
 const T0 = Date.UTC(2026, 2, 2, 10) / 1000; // Mon 2 Mar 2026, 10:00 UTC
 const config = { timezone: 'UTC' };
-const FIXTURES_DIR = fileURLToPath(new URL('../../../eval/replay/compile-fixtures/', import.meta.url));
+const FIXTURES_DIR = fileURLToPath(new URL('./fixtures/compile/', import.meta.url));
 const replay = (): ReplayClient => new ReplayClient(FIXTURES_DIR, process.env.VALISE_DUMP_DIR);
 
 function diskHits(path: string, marker: string): number {

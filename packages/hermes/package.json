@@ -1,0 +1,17 @@
+{
+  "name": "@valisememo/hermes",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Hermes plugin for ValiseMemo. Link this directory as <profile>/plugins/valisememo (see `valise hermes init`).",
+  "exports": { "./*": "./*" },
+  "files": ["*.py", "*.ts", "!*.test.ts", "*.yaml"],
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test --experimental-sqlite --no-warnings '*.test.ts'",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@valisememo/core": "0.0.0"
+  }
+}

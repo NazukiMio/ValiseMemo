@@ -7,7 +7,7 @@ import {
   appendRecord, compile, endSession, saveSnapshot, startSession, turn, ModelHttpError, ModelReplyError,
   type Db, type ModelClient, type ModelRequest,
 } from '../src/index.ts';
-import { PiModelClient, HostModelError, parseJsonReply, type PiAssistantMessage, type PiModelContext } from '../../../adapters/pi/model.ts';
+import { PiModelClient, HostModelError, parseJsonReply, type PiAssistantMessage, type PiModelContext } from '@valisememo/pi/model.ts';
 import { freshStore } from './helpers.ts';
 
 const req = (tier: 'cheap' | 'main' = 'cheap'): ModelRequest => ({ task: 'extract', tier, system: 'SYS', user: 'USER' });

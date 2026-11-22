@@ -1,9 +1,9 @@
-// Loads the English templates in packages/prompts/ and renders a ModelRequest.
+// Loads the English templates from the @valisememo/prompts package and renders a ModelRequest.
 
 import { readFileSync } from 'node:fs';
 import type { CompileTask, ModelRequest } from './model.ts';
 
-const PROMPTS_DIR = new URL('../../../prompts/', import.meta.url);
+const PROMPTS_DIR = new URL('./', import.meta.resolve('@valisememo/prompts/extract.md'));
 const cache = new Map<string, string>();
 
 function read(name: string): string {

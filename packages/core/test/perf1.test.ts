@@ -4,8 +4,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendRecord, compile, endSession, idleCompile, runCli, turn, type Db, type ModelClient, type ModelRequest } from '../src/index.ts';
-import { PiModelClient, reasoningFromEnv, type PiAssistantMessage, type PiModelContext } from '../../../adapters/pi/model.ts';
-import { IdleTimer, type Timers } from '../../../adapters/pi/idle.ts';
+import { PiModelClient, reasoningFromEnv, type PiAssistantMessage, type PiModelContext } from '@valisememo/pi/model.ts';
+import { IdleTimer, type Timers } from '@valisememo/pi/idle.ts';
 import { freshStore } from './helpers.ts';
 
 const req = (tier: 'cheap' | 'main', task: ModelRequest['task'] = 'extract'): ModelRequest => ({ task, tier, system: 'S', user: 'U' });

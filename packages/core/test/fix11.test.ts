@@ -7,15 +7,12 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   appendRecord, compile, createItem, latestSnapshot, neutralizeKinship, runCli, startSession, turn, endSession,
   type Db, type ModelClient, type ModelRequest,
 } from '../src/index.ts';
 import { freshStore } from './helpers.ts';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 const user = (db: Db, s: string, content: string) => appendRecord(db, { session_id: s, role: 'user', source: 'user', content });
 
 type Cand = { gist: string; importance?: number; category?: string; kind?: string; source?: string };
@@ -146,7 +143,7 @@ describe('M-fix-11 item 2: kinship terms the user never said', () => {
 });
 
 describe('M-fix-11 item 3: extract prompt rules', () => {
-  const prompt = readFileSync(join(HERE, '../../prompts/extract.md'), 'utf8');
+  const prompt = readFileSync(new URL(import.meta.resolve('@valisememo/prompts/extract.md')), 'utf8');
   test('faithfulness: nothing the cited user records do not say; kinship, age, gender, numbers, dates as stated', () => {
     assert.match(prompt, /only what the cited records say/i);
     assert.match(prompt, /kinship/i);

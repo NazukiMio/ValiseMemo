@@ -12,7 +12,7 @@ import {
 import {
   PiModelClient, HostModelError, DEFAULT_COMPILE_TIMEOUT_MS, DEFAULT_SHUTDOWN_COMPILE_MS,
   type PiAssistantMessage, type PiModelContext,
-} from '../../../adapters/pi/model.ts';
+} from '@valisememo/pi/model.ts';
 import { freshStore } from './helpers.ts';
 
 const req = (tier: 'cheap' | 'main' = 'cheap'): ModelRequest => ({ task: 'extract', tier, system: 'SYS', user: 'USER' });

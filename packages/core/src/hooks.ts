@@ -1,5 +1,5 @@
 // Host-agnostic turn hooks (03 §3.4): session_start, pre_turn, post_turn.
-// Adapters (adapters/pi, later others) call these; they never write SQL themselves.
+// Adapters (packages/pi, packages/hermes) call these; they never write SQL themselves.
 // Retrieval and rendering are M1-2's (retrieve/); host text, directives and rollover are capture/ (M1-3).
 // Profile snapshots and handoff cards come from compile (M2).
 
