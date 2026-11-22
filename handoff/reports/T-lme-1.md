@@ -107,3 +107,51 @@ About 100× slower. The local route is not a usable chain for the pilot without 
 1. Raise the fetch timeout above 300 s in the harness (undici dispatcher with larger `headersTimeout`/`bodyTimeout`, or `AbortSignal` plus a custom agent), or stream the response.
 2. Disable or cap thinking for compile calls (e.g. a reasoning-budget or `chat_template_kwargs` setting on llama-server); calls average 137 s for about 580 output tokens, so most time is likely reasoning or prompt processing with 4 parallel streams. Not measured separately.
 3. Lower concurrency does not fix the 300 s limit by itself; it would shorten each call, though.
+
+---
+
+# Part 0d — pilot on the Colab Inkling-2-Mini endpoint (commit 5a1729b)
+
+Endpoint: Inkling-2-Mini Q8_0 on a Colab G4 via SSH forward `localhost:8000`, `qwen` route, model id `inkling-2-mini`; env sourced from `~/.config/valisememo/colab.env` (no value printed; no `LME_ALIBABA_*`/`LME_GROK_*` set). Judge was the same local model, so verdicts are not comparable with other runs.
+
+## Step 1 — `colab/check.mjs` (measured)
+- Thinking-low field that works: `chat_template_kwargs.reasoning_effort=0.0` (also `"none"` in the same place). Top-level `reasoning_effort="none"` has no effect.
+- Default thinking: 400 tok, all reasoning, content empty (`finish=length`). Thinking low: 219 tok, 139 chars content, stop. Single stream about 67–70 tok/s; call 3.2–5.9 s.
+- Burst of 16: default 16/16 ok, 18.0 s wall, 6332 completion tok, 351 tok/s aggregate; thinking low 16/16 ok, 17.0 s, 4128 tok, 243 tok/s, p50 11.5 s.
+
+## Step 2 — compile-suite gate (measured, automatic lexical scoring only)
+`eval/local-model/compile/run.mjs` has no extra-body option, so for the thinking-low run I put a small request-rewriting proxy in my scratchpad (adds the field to each request, forwards to the Colab endpoint); no repo file changed.
+| Run | Clauses | Groups | Critical | Wall | Output tokens (extract) |
+|---|---|---|---|---|---|
+| default thinking | 46/46 | 15/15 | 6 pass, `historical-replacement` fail | 215 s | 9,220 |
+| thinking low | 46/46 | 15/15 | 6 pass, `historical-replacement` left as `review` | 125 s | 4,837 |
+Qwen3.8-27B reference: 45/46, 6/7 critical (reviewed). Caveat: the reference was a semantic review; mine is the automatic match with no semantic review, and `historical-replacement` needs one. Not a "much lower" score, so I went on. Thinking low is about 1.7× faster with half the output tokens.
+
+## Step 3 — pilot, seed `pilot4-colab-2026-11-22`
+Command: `run.mjs --seed pilot4-colab-2026-11-22 --per-group 1 --oracle-pass --chain qwen --judge qwen --extra-body 'qwen={"chat_template_kwargs":{"reasoning_effort":0.0}}' --concurrency 12 --retries 3`. Run complete (`record.json complete:true`, 1 attempt). It ran 2 h 02 min, slightly past my own 2 h cap to finish the oracle pass (the orchestrator set no cap for this run).
+
+### Wall time (measured)
+Total 2 h 02 min (01:49–03:51 UTC); all 5 questions ran concurrently. Main pass finished at 1 h 31 (`gpt4_1a1dc16d`), 1 h 38 (`edced276_abs`), 1 h 40 (`0ea62687`), 1 h 53 (`f9e8c073`), 1 h 57 (`726462e0`); the oracle pass took about 5 more minutes. Per-question wall is not separable because of concurrency; ingest ran at about 0.5 session/min per haystack (237 sessions, 46–53 per question, 0 rollovers).
+
+### Calls and tokens (measured, `record.models`)
+| Task | Calls | Errors | Input / output tokens | Total call time |
+|---|---|---|---|---|
+| compile | 958 | 44 (all timeouts) | 1,230,095 / 341,624 | 31.8 M ms summed across parallel calls |
+| answer | 10 | 0 | 8,555 / 1,994 | 98 s summed |
+| judge | 10 | 0 | 1,782 / 1,702 | 105 s summed |
+Total 978 calls (main + oracle), 32 retries, 0 × 429, 0 switches. Cost `null` (local; no billing figure from the runtime). Reasoning tokens recorded 0 (the endpoint did not report them with thinking low). Mean compile call ≈ 33 s (31.8 M ms / 958; mixed with timeouts of 120 s default).
+
+### Errors and timeouts (measured)
+44 compile calls hit `error:timeout` (4.6 % of compile calls; probably the 120 s default per-call timeout, not set higher in my command); 32 of them were retried successfully, the rest were covered by later attempts. No connection errors; the forward did not drop.
+
+### Compile calls per session vs 2.3 (measured, cold)
+237 sessions: extract 0.996, profile 0.43, **merge 2.43** per session = **3.86 requests per session**, against the stub's 2.3 (extract 1.0, profile 1.0, merge 0.27). Profile is lower than the stub and merge is about 9× higher: this model produces many merge calls. Ok calls 914 / 237 = 3.86.
+
+### Cache hits (measured)
+extract 8/245, profile 17/106, merge 5/605.
+
+### Verdicts, for information only (local judge)
+Main pass 5/5 correct (one per group: temporal `gpt4_1a1dc16d`, abstention `edced276_abs`, multi_session `0ea62687`, knowledge_update `f9e8c073`, information_extraction `726462e0`). Oracle pass 5/5 correct. No attribution rows (no errors). With n = 1 per group and the same weak local judge this says only that the plumbing reaches the answer; it is not a score.
+
+### Not done / left
+Ledger: `run.mjs` created `eval/public/longmemeval/ledger.json` and updated `eval/results/index.json` when it completed; the 5 ids are marked `scored`. I did **not** run `--promote` (the dispatch message did not ask for it); say if you want it. Not touched: Colab runtime (still up and billing at the time of writing), Part 1, commits. Files modified by other sessions (`colab/README.md`, `serve_inkling.py`, `ctl.sh`) are not mine.
