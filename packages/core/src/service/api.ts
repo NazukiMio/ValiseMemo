@@ -1,0 +1,540 @@
+// The v2 host API (docs/09 §9.3): five calls, a thin layer over today's code. It follows the Hermes worker's
+// experience pipeline (packages/hermes/worker.ts `turn`, `#context`, `#autoRemember`, `#access`) so recall, the
+// batch compile path (compile/experience.ts) and the frozen profile share one set of semantics. Rollover, handles,
+// host rules and profile freezing stay inside; hosts pass only the contract's fields.
+
+import { createHash } from 'node:crypto';
+import { type Db, getFlag, newId, nowTs, tx } from '../store/db.ts';
+import { closeSession, getRecord, openSession, type EndReason, type RecordRow } from '../store/records.ts';
+import { audit } from '../store/audit.ts';
+import { forgetGeneration } from '../store/forget.ts';
+import { getItem, type ItemRow } from '../store/items.ts';
+import { logInjection } from '../store/injections.ts';
+import { experienceVisibleRecordText } from '../store/experience.ts';
+import { checkRollover, rollover } from '../capture/rollover.ts';
+import { detectNewSessionRequest } from '../capture/directives.ts';
+import { detectExperienceRemember } from '../capture/experience.ts';
+import { preTurn, postTurn, renderProfile, type ToolEvent } from '../hooks.ts';
+import { frozenProfile, profilePicks, type FrozenProfile } from '../compile/profile.ts';
+import { experienceForbiddenIds } from '../store/experience.ts';
+import { HandleMap, neutralizeTags, oneLine, renderMemoryBlock, STATIC_INSTRUCTIONS } from '../retrieve/render.ts';
+import { recall, type RecallObservation } from '../retrieve/recall.ts';
+import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
+import { scoreParts } from '../retrieve/score.ts';
+import { estimateTokens } from '../retrieve/tokens.ts';
+import { countAssistantUse } from '../retrieve/use.ts';
+import { allEntries, type RecallEntry } from '../retrieve/types.ts';
+import {
+  experienceCorrectionDirectives, rememberExperience, type ExperienceAccess,
+} from '../control/experience.ts';
+import { executeForget, previewForget } from '../control/forget.ts';
+import { physicalForgetConfirmed } from '../capture/experience.ts';
+import { agentOptions, BUDGETS, type ServiceConfig } from './config.ts';
+import { sessionHandle } from './handle.ts';
+import { ensurePrivacyDefault, privacyRetrieveConfig, privacyState } from './privacy.ts';
+
+export interface SessionOpenInput { agent: string; host_session_id: string; now?: number }
+export interface SessionOpenResult { session_id: string; context: string }
+export interface TurnUserInput { session_id: string; text: string; now?: number }
+export interface TurnToolInput { session_id: string; tool_name: string; tool_input: unknown; now?: number }
+export interface TurnContextResult { context: string; injection_id: string | null }
+export interface TurnAssistantInput { session_id: string; text: string; tool_events?: ToolEvent[]; now?: number }
+export interface SessionCloseInput { session_id: string; reason: string; now?: number }
+
+/** What the service tells its scheduler (the daemon). */
+export interface ServiceEvents {
+  /** A logical session ended (rollover, host close, a new host session): compile soon, forced. */
+  batchRecommended?(): void;
+  /** An assistant turn was recorded: (re)arm the idle compile. */
+  assistantTurn?(): void;
+}
+
+export class UnknownSession extends Error {
+  override name = 'UnknownSession';
+}
+
+interface V2Session {
+  session_id: string;
+  handle: string;
+  agent: string;
+  host_session_id: string;
+  profile: string;
+  snapshot_id: string | null;
+  profile_items: string;
+  handles: string;
+  generation: number;
+}
+
+/** Gate a logged item passed, and its score parts (for `valise inspect injections`). */
+export interface InjectedItemTrace {
+  item_id: string;
+  score: number;
+  visibility?: 'private';
+  via?: string;
+  trigger: 'user_message' | 'tool';
+  gate: string;
+  channels?: string[];
+  parts?: { importance: number; evidence: number; use: number; recency: number; relevance: number };
+}
+
+export { sessionHandle };
+
+const TOOL_KINDS = new Set(['directive', 'boundary', 'preference']);
+const CONTENT_TAGS = /<(?:handoff|directives|recalled|memory-private|corrections|memory-action)>/;
+
+function excerpt(text: string, length: number): string {
+  return [...oneLine(text).replace(/<(\/?)(corrections|temporary-override)\b/gi, '&lt;$1$2')].slice(0, length).join('');
+}
+
+/** Flattened string fields of a tool input, for a lexical query. */
+function toolQuery(name: string, input: unknown): string {
+  const parts: string[] = [name];
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 3 || parts.join(' ').length > 500) return;
+    if (typeof v === 'string') parts.push(v);
+    else if (Array.isArray(v)) v.forEach((x) => walk(x, depth + 1));
+    else if (v && typeof v === 'object') Object.values(v).forEach((x) => walk(x, depth + 1));
+  };
+  walk(input, 0);
+  return [...parts.join(' ')].slice(0, 500).join('');
+}
+
+/** Drops trailing item lines until the block fits the token and character caps; '' if nothing fits. */
+export function fitBlock(text: string, maxTokens: number, maxChars: number): string {
+  const lines = text.split('\n');
+  const fits = () => { const t = lines.join('\n'); return t.length <= maxChars && estimateTokens(t) <= maxTokens; };
+  while (!fits()) {
+    let i = lines.length - 1;
+    while (i >= 0 && !/^\s*- /.test(lines[i]!)) i--;
+    if (i < 0) return '';
+    lines.splice(i, 1);
+  }
+  // A section left with no lines is dropped with its tags.
+  return lines.join('\n').replace(/<([a-z-]+)>\n<\/\1>\n?/g, '');
+}
+
+export class MemoryService {
+  readonly db: Db;
+  cfg: ServiceConfig;
+  events: ServiceEvents;
+
+  constructor(db: Db, cfg: ServiceConfig = {}, events: ServiceEvents = {}) {
+    this.db = db;
+    this.cfg = cfg;
+    this.events = events;
+    ensurePrivacyDefault(db);
+  }
+
+  // ---- config ----
+
+  retrieveConfig(agent: string): Partial<RetrieveConfig> {
+    const opts = agentOptions(this.cfg, agent);
+    return {
+      model_location: opts.model_location,
+      ...(this.cfg.timezone && { timezone: this.cfg.timezone }),
+      ...privacyRetrieveConfig(privacyState(this.db).level),
+      retrieval_budget_tokens: BUDGETS.turn_tokens - BUDGETS.standing_tokens - 100,
+      standing_budget_tokens: BUDGETS.standing_tokens,
+    };
+  }
+
+  // ---- sessions ----
+
+  #byHandle(handle: string): V2Session | undefined {
+    return this.db.prepare(`SELECT v.* FROM v2_sessions v JOIN sessions s USING (session_id)
+      WHERE v.handle = ? AND s.end_ts IS NULL ORDER BY v.rowid DESC LIMIT 1`).get(handle) as V2Session | undefined;
+  }
+
+  #current(handle: string): V2Session {
+    const s = this.#byHandle(handle);
+    if (!s) throw new UnknownSession('no open session for this session_id; call session.open');
+    return s;
+  }
+
+  #insert(sessionId: string, agent: string, hostSessionId: string, now: number): void {
+    this.db.prepare(`INSERT INTO v2_sessions (session_id, handle, agent, host_session_id, last_active_ts)
+      VALUES (?, ?, ?, ?, ?)`).run(sessionId, sessionHandle(agent, hostSessionId), agent, hostSessionId, now);
+  }
+
+  #touch(sessionId: string, now: number): void {
+    this.db.prepare('UPDATE v2_sessions SET last_active_ts = ? WHERE session_id = ?').run(now, sessionId);
+  }
+
+  /** Profile within the §9.4 budget: a valid snapshot if it fits, else a deterministic render of eligible items. */
+  #profile(): FrozenProfile {
+    const excluded = experienceForbiddenIds(this.db, true);
+    const includes = (item: ItemRow) => item.partition !== 'self' && item.kind !== 'persona' && item.scope === 'global' && !excluded.has(item.item_id);
+    const snap = frozenProfile(this.db, BUDGETS.profile_tokens, includes);
+    if (estimateTokens(snap.profile) <= BUDGETS.profile_tokens) return snap;
+    const lines: string[] = [];
+    const ids: string[] = [];
+    for (const i of profilePicks(this.db, nowTs(), includes)) {
+      const line = `- ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`;
+      if (estimateTokens([...lines, line].join('\n')) > BUDGETS.profile_tokens) break;
+      lines.push(line);
+      ids.push(i.item_id);
+    }
+    return { profile: lines.join('\n'), snapshot_id: null, profileItemIds: ids };
+  }
+
+  /** The session's frozen profile; recomputed only after a forget or a visibility restriction (Hermes #frozen). */
+  #frozen(sessionId: string): V2Session {
+    const read = () => this.db.prepare('SELECT * FROM v2_sessions WHERE session_id = ?').get(sessionId) as unknown as V2Session;
+    const prev = read();
+    if (prev.generation === forgetGeneration(this.db)) return prev;
+    const p = this.#profile();
+    this.db.prepare(`UPDATE v2_sessions SET profile = ?, snapshot_id = ?, profile_items = ?, generation = ? WHERE session_id = ?`)
+      .run(p.profile.trim() ? renderProfile(neutralizeTags(p.profile)) : '', p.snapshot_id, JSON.stringify(p.profileItemIds), forgetGeneration(this.db), sessionId);
+    return read();
+  }
+
+  sessionOpen(input: SessionOpenInput): SessionOpenResult {
+    const agent = String(input.agent ?? '').trim();
+    const host = String(input.host_session_id ?? '').trim();
+    if (!agent || !host) throw new Error('session.open needs agent and host_session_id');
+    const now = input.now ?? nowTs();
+    let ended = false;
+    const s = tx(this.db, () => {
+      const handle = sessionHandle(agent, host);
+      let cur = this.#byHandle(handle);
+      if (!cur) {
+        const id = openSession(this.db, host, now);
+        this.#insert(id, agent, host, now);
+        cur = this.#byHandle(handle)!;
+        ended = !!this.db.prepare(`SELECT 1 FROM sessions s JOIN v2_sessions v USING (session_id)
+          WHERE v.agent = ? AND s.end_ts IS NOT NULL AND s.compiled = 0 LIMIT 1`).get(agent);
+      }
+      this.#touch(cur.session_id, now);
+      return this.#frozen(cur.session_id);
+    });
+    if (ended) this.events.batchRecommended?.();
+    const context = [STATIC_INSTRUCTIONS, s.profile].filter(Boolean).join('\n\n');
+    return { session_id: s.handle, context };
+  }
+
+  sessionClose(input: SessionCloseInput): Record<string, never> {
+    const now = input.now ?? nowTs();
+    const closed = tx(this.db, () => {
+      const s = this.#byHandle(String(input.session_id));
+      if (!s) return false;
+      const reason: EndReason = input.reason === 'clear' ? 'user_new' : 'host_new';
+      closeSession(this.db, s.session_id, reason, undefined, true, now);
+      return true;
+    });
+    if (closed) this.events.batchRecommended?.();
+    return {};
+  }
+
+  // ---- turns ----
+
+  #lastUserRecord(sessionId: string): string | undefined {
+    return (this.db.prepare(`SELECT t.record_id FROM v2_turns t JOIN records r USING (record_id)
+      WHERE t.session_id = ? ORDER BY r.rowid DESC LIMIT 1`).get(sessionId) as { record_id: string } | undefined)?.record_id;
+  }
+
+  #access(s: V2Session, recordId: string): ExperienceAccess {
+    const prev = this.db.prepare(`SELECT t.record_id FROM v2_turns t JOIN records r USING (record_id)
+      WHERE t.session_id = ? AND r.rowid < (SELECT rowid FROM records WHERE record_id = ?)
+      ORDER BY r.rowid DESC LIMIT 1`).get(s.session_id, recordId) as { record_id: string } | undefined;
+    const archive = this.db.prepare('SELECT DISTINCT session_id FROM v2_sessions').all() as { session_id: string }[];
+    const profileItems = JSON.parse(s.profile_items) as string[];
+    return {
+      authorized: true, session_id: s.session_id, record_id: recordId,
+      handles: HandleMap.from(JSON.parse(s.handles) as string[]),
+      profileItemIds: profileItems,
+      previousProfileItemIds: prev ? profileItems : [],
+      ...(prev && { previousUserRecordId: prev.record_id }),
+      archiveSessionIds: archive.map((r) => r.session_id),
+      config: this.retrieveConfig(s.agent),
+    };
+  }
+
+  #autoRemember(s: V2Session, record: RecordRow): string | null {
+    const candidate = detectExperienceRemember(experienceVisibleRecordText(this.db, record));
+    if (!candidate) return null;
+    let status: string;
+    try {
+      status = tx(this.db, () => rememberExperience(this.db, this.#access(this.#frozen(s.session_id), record.record_id), candidate).status);
+    } catch {
+      status = 'unavailable';
+    }
+    this.db.prepare('UPDATE v2_turns SET remember_status = ? WHERE record_id = ?').run(status, record.record_id);
+    return status;
+  }
+
+  #finish(agent: string, block: string, now: number, injectionId: string | null): TurnContextResult {
+    const opts = agentOptions(this.cfg, agent);
+    if (!CONTENT_TAGS.test(block)) {
+      const empty = opts.empty_time_line ? renderMemoryBlock({ now, config: resolveConfig(this.retrieveConfig(agent)), handles: new HandleMap() }).text : '';
+      return { context: empty, injection_id: injectionId };
+    }
+    const fitted = fitBlock(block, BUDGETS.turn_tokens, BUDGETS.max_chars);
+    if (fitted !== block && injectionId) {
+      this.db.prepare('UPDATE injections SET rendered = ?, token_estimate = ? WHERE injection_id = ?').run(fitted, estimateTokens(fitted), injectionId);
+    }
+    return { context: CONTENT_TAGS.test(fitted) ? fitted : '', injection_id: injectionId };
+  }
+
+  /** Score parts and gate for each logged item, from what recall observed before use counts changed. */
+  #trace(injectionId: string, trigger: InjectedItemTrace['trigger'], seen: Map<string, { item: ItemRow; tick: number; channels: Set<string>; gate?: string }>, cfg: RetrieveConfig): void {
+    const row = this.db.prepare('SELECT item_ids FROM injections WHERE injection_id = ?').get(injectionId) as { item_ids: string } | undefined;
+    if (!row) return;
+    const items = (JSON.parse(row.item_ids) as InjectedItemTrace[]).map((x): InjectedItemTrace => {
+      const s = seen.get(x.item_id);
+      if (!s) return { ...x, trigger, gate: x.via ? 'sibling' : 'standing' };
+      const p = scoreParts(s.item, 0, s.tick, cfg);
+      const rest = cfg.w_imp * p.importance + cfg.w_ev * p.evidence + cfg.w_use * p.use + cfg.w_rec * p.recency;
+      const relevance = cfg.w_rel > 0 ? Math.max(0, Math.min(1, (x.score - rest) / cfg.w_rel)) : 0;
+      const round = (n: number) => Math.round(n * 1000) / 1000;
+      return {
+        ...x, trigger,
+        gate: x.visibility === 'private' ? 'private:owner-topic' : 'open:relevance',
+        channels: [...s.channels],
+        parts: { importance: round(p.importance), evidence: round(p.evidence), use: round(p.use), recency: round(p.recency), relevance: round(relevance) },
+      };
+    });
+    this.db.prepare('UPDATE injections SET item_ids = ? WHERE injection_id = ?').run(JSON.stringify(items), injectionId);
+  }
+
+  #observer(seen: Map<string, { item: ItemRow; tick: number; channels: Set<string>; gate?: string }>, tick: () => number) {
+    return (o: RecallObservation) => {
+      let s = seen.get(o.item_id);
+      if (!s) {
+        const item = getItem(this.db, o.item_id);
+        if (!item) return;
+        s = { item, tick: tick(), channels: new Set() };
+        seen.set(o.item_id, s);
+      }
+      if (o.stage === 'candidate') s.channels.add(o.channel);
+      else s.gate = o.decision;
+    };
+  }
+
+  turnUser(input: TurnUserInput): TurnContextResult {
+    const now = input.now ?? nowTs();
+    const text = String(input.text ?? '');
+    let batch = false;
+    const out = tx(this.db, () => {
+      let s = this.#current(String(input.session_id));
+      const config = this.retrieveConfig(s.agent);
+      const reason = checkRollover(this.db, s.session_id, { now, config, requestedNew: detectNewSessionRequest(text) });
+      if (reason) {
+        const next = rollover(this.db, s.session_id, reason, now);
+        this.#insert(next, s.agent, s.host_session_id, now);
+        batch = true;
+        s = this.db.prepare('SELECT * FROM v2_sessions WHERE session_id = ?').get(next) as unknown as V2Session;
+      }
+      this.#touch(s.session_id, now);
+      s = this.#frozen(s.session_id);
+      const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
+      const profileItemIds = JSON.parse(s.profile_items) as string[];
+      const previousUserRecordId = this.#lastUserRecord(s.session_id);
+      const seen = new Map<string, { item: ItemRow; tick: number; channels: Set<string>; gate?: string }>();
+      const tickNow = () => (this.db.prepare('SELECT tick FROM clock WHERE id = 1').get() as { tick: number }).tick;
+      const result = preTurn(this.db, {
+        session_id: s.session_id, text, now, snapshot_id: s.snapshot_id, profileItemIds, handles, config,
+        skipRolloverCheck: true,
+        recallOptions: {
+          hybrid: {},
+          observe: this.#observer(seen, tickNow),
+          experience: { authorized: true, modelLocation: config.model_location ?? 'cloud', ...(previousUserRecordId && { previousUserRecordId }) },
+        },
+      });
+      this.db.prepare('UPDATE v2_sessions SET handles = ? WHERE session_id = ?').run(JSON.stringify(handles.export()), s.session_id);
+      this.db.prepare('UPDATE records SET source_agent = ? WHERE record_id = ?').run(s.agent, result.record.record_id);
+      this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id) VALUES (?, ?, ?)').run(result.record.record_id, s.session_id, result.injection_id);
+      this.#trace(result.injection_id, 'user_message', seen, resolveConfig(config));
+      return { s, record: result.record, injection_id: result.injection_id };
+    });
+    if (batch) this.events.batchRecommended?.();
+    const remember = this.#autoRemember(out.s, out.record);
+    return tx(this.db, () => this.#context(out.s.session_id, out.record, out.injection_id, remember, now));
+  }
+
+  /** Hermes `#context` without the handoff card: the injection, corrections and the remember receipt. */
+  #context(sessionId: string, record: RecordRow, injectionId: string, remember: string | null, now: number): TurnContextResult {
+    const s = this.#frozen(sessionId);
+    const injection = this.db.prepare('SELECT rendered FROM injections WHERE injection_id = ?').get(injectionId) as { rendered: string } | undefined;
+    const corrections = experienceCorrectionDirectives(this.db, this.#access(s, record.record_id));
+    const notes = corrections.length ? '<corrections>\n' + corrections.map((d) => (
+      `- ${excerpt(d.text, 300)}${d.condition ? ` | if: ${excerpt(d.condition, 160)}` : ''}`
+    )).join('\n') + '\n</corrections>\n' : '';
+    const receipt = remember === 'remembered' ? '<memory-action>Explicit remember was saved.</memory-action>\n' :
+      remember ? '<memory-action>Explicit remember is unconfirmed. Use memory_remember if the request is unambiguous.</memory-action>\n' : '';
+    const raw = injection?.rendered ?? '';
+    const block = raw ? raw.replace('</memory>', `${notes}${receipt}</memory>`) : '';
+    return this.#finish(s.agent, block, now, injection ? injectionId : null);
+  }
+
+  turnTool(input: TurnToolInput): TurnContextResult {
+    const now = input.now ?? nowTs();
+    return tx(this.db, () => {
+      const cur = this.#byHandle(String(input.session_id));
+      if (!cur) return { context: '', injection_id: null };
+      const s = this.#frozen(cur.session_id);
+      const recordId = this.#lastUserRecord(s.session_id);
+      if (!recordId) return { context: '', injection_id: null };
+      const config = this.retrieveConfig(s.agent);
+      const cfg = resolveConfig(config);
+      const profileItemIds = JSON.parse(s.profile_items) as string[];
+      const shown = new Set((this.db.prepare(`SELECT json_extract(j.value, '$.item_id') AS id
+        FROM injections i, json_each(i.item_ids) j WHERE i.session_id = ?`).all(s.session_id) as { id: string }[]).map((r) => r.id));
+      const seen = new Map<string, { item: ItemRow; tick: number; channels: Set<string>; gate?: string }>();
+      const tick = (this.db.prepare('SELECT tick FROM clock WHERE id = 1').get() as { tick: number }).tick;
+      const recalled = recall(this.db, {
+        query: toolQuery(String(input.tool_name ?? ''), input.tool_input), trigger: 'other', now, config,
+        exclude: profileItemIds, hybrid: {}, observe: this.#observer(seen, () => tick),
+        experience: { authorized: true, modelLocation: cfg.model_location, sessionId: s.session_id, previousUserRecordId: recordId },
+      });
+      const keep = (e: RecallEntry) => TOOL_KINDS.has(e.item.kind) && e.item.visibility === 'open' && !shown.has(e.item.item_id);
+      recalled.entries = recalled.entries.filter(keep).map((e) => ({ ...e, children: e.children.filter(keep) }));
+      if (!recalled.entries.length) return { context: '', injection_id: null };
+      const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
+      const block = renderMemoryBlock({ now, config: cfg, handles, recalled, includeReason: true });
+      const scores = new Map(allEntries(recalled).map((e) => [e.item.item_id, e.score]));
+      const injectionId = logInjection(this.db, {
+        session_id: s.session_id, record_id: recordId, rendered: block.text,
+        items: block.itemIds.map((item_id) => ({ item_id, score: scores.get(item_id) ?? 0 })), token_estimate: block.tokens,
+      });
+      this.db.prepare('UPDATE v2_sessions SET handles = ? WHERE session_id = ?').run(JSON.stringify(handles.export()), s.session_id);
+      this.#trace(injectionId, 'tool', seen, cfg);
+      return this.#finish(s.agent, block.text, now, injectionId);
+    });
+  }
+
+  turnAssistant(input: TurnAssistantInput): Record<string, never> {
+    const now = input.now ?? nowTs();
+    const wrote = tx(this.db, () => {
+      const s = this.#byHandle(String(input.session_id));
+      if (!s) return false;
+      const rows = postTurn(this.db, { session_id: s.session_id, assistantText: String(input.text ?? ''), ...(input.tool_events && { toolEvents: input.tool_events }), now });
+      for (const r of rows) this.db.prepare('UPDATE records SET source_agent = ? WHERE record_id = ?').run(s.agent, r.record_id);
+      this.#touch(s.session_id, now);
+      return true;
+    });
+    if (wrote) this.events.assistantTurn?.();
+    return {};
+  }
+
+  // ---- MCP side (docs/09 §9.3 tools) ----
+
+  /** host pid → host session, registered by every hook call so a per-session MCP server can find its session. */
+  bind(agent: string, hostPid: number, hostSessionId: string, now = nowTs()): void {
+    if (!Number.isSafeInteger(hostPid) || hostPid <= 1) return;
+    this.db.prepare(`INSERT INTO v2_bindings (agent, host_pid, host_session_id, updated_ts) VALUES (?, ?, ?, ?)
+      ON CONFLICT(agent, host_pid) DO UPDATE SET host_session_id = excluded.host_session_id, updated_ts = excluded.updated_ts`)
+      .run(agent, hostPid, hostSessionId, now);
+  }
+
+  /** The MCP caller's session: by its host pid, else the most recently active open session of the agent. */
+  resolve(agent: string, hostPid: number | undefined): { session: V2Session; binding: 'pid' | 'fallback' } | null {
+    const bound = hostPid ? this.db.prepare('SELECT host_session_id FROM v2_bindings WHERE agent = ? AND host_pid = ?').get(agent, hostPid) as { host_session_id: string } | undefined : undefined;
+    const viaPid = bound && this.#byHandle(sessionHandle(agent, bound.host_session_id));
+    if (viaPid) return { session: this.#frozen(viaPid.session_id), binding: 'pid' };
+    const recent = this.db.prepare(`SELECT v.* FROM v2_sessions v JOIN sessions s USING (session_id)
+      WHERE v.agent = ? AND s.end_ts IS NULL ORDER BY v.last_active_ts DESC, v.rowid DESC LIMIT 1`).get(agent) as V2Session | undefined;
+    return recent ? { session: this.#frozen(recent.session_id), binding: 'fallback' } : null;
+  }
+
+  #mcpAudit(action: string, s: V2Session | null, binding: string, extra: Record<string, unknown> = {}): void {
+    audit(this.db, 'assistant', action, s?.session_id ?? 'mcp', undefined, { binding, ...extra });
+  }
+
+  search(agent: string, hostPid: number | undefined, query: string, now = nowTs()) {
+    return tx(this.db, () => {
+      const r = this.resolve(agent, hostPid);
+      if (!r) return { status: 'no_session' as const, binding: 'none' as const, results: [] };
+      const { session: s, binding } = r;
+      const config = this.retrieveConfig(s.agent);
+      const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
+      const q = [...String(query ?? '').trim()].slice(0, 300).join('');
+      const recalled = q ? recall(this.db, { query: q, trigger: 'other', now, config, hybrid: {} }) : { entries: [] as RecallEntry[] };
+      // Private and sealed items never answer an agent's own query in P1 (`standard` injects them only on the user's topic).
+      const hits = allEntries(recalled).filter((e) => e.item.visibility === 'open');
+      const ids = hits.map((e) => e.item.item_id);
+      countAssistantUse(this.db, ids, 'search');
+      const results = hits.map((e) => ({ handle: handles.assign(e.item.item_id), kind: e.item.kind, text: oneLine(e.item.gist), ...(e.item.condition && { condition: oneLine(e.item.condition) }) }));
+      this.db.prepare('UPDATE v2_sessions SET handles = ? WHERE session_id = ?').run(JSON.stringify(handles.export()), s.session_id);
+      this.#mcpAudit('mcp_search', s, binding, { item_ids: ids });
+      return { status: 'ok' as const, binding, results };
+    });
+  }
+
+  remember(agent: string, hostPid: number | undefined, text: string) {
+    return tx(this.db, () => {
+      const r = this.resolve(agent, hostPid);
+      if (!r) return { status: 'no_session', binding: 'none' };
+      const { session: s, binding } = r;
+      const recordId = this.#lastUserRecord(s.session_id);
+      const record = recordId && getRecord(this.db, recordId);
+      const command = record && detectExperienceRemember(experienceVisibleRecordText(this.db, record));
+      const result = record && command
+        ? rememberExperience(this.db, this.#access(s, record.record_id), { evidence: command.evidence, memory: String(text ?? '').trim() })
+        : { status: 'clarify' as const };
+      this.#mcpAudit('mcp_remember', s, binding, { status: result.status, ...('item_id' in result && { item_id: result.item_id }) });
+      return { status: result.status, binding, ...('item_id' in result && { item_id: result.item_id }) };
+    });
+  }
+
+  /**
+   * Two steps, like the CLI: a preview returns a confirmation id; the deletion runs only when it is called again
+   * with that id after a newer user turn that confirms, and the impact is unchanged.
+   */
+  forget(agent: string, hostPid: number | undefined, itemRef: string, confirmationId?: string) {
+    return tx(this.db, () => {
+      const r = this.resolve(agent, hostPid);
+      if (!r) return { status: 'no_session', binding: 'none' };
+      const { session: s, binding } = r;
+      const recordId = this.#lastUserRecord(s.session_id);
+      const record = recordId ? getRecord(this.db, recordId) : undefined;
+      if (!record) return { status: 'denied', binding };
+      const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
+      const ref = String(itemRef ?? '').trim();
+      const itemId = handles.resolve(ref) ?? ref;
+      const item = getItem(this.db, itemId);
+      if (!item || item.visibility === 'sealed') {
+        this.#mcpAudit('mcp_forget', s, binding, { status: 'not_found' });
+        return { status: 'not_found', binding };
+      }
+      const target = { type: 'item' as const, itemId };
+      const preview = previewForget(this.db, target);
+      const fingerprint = createHash('sha256').update(JSON.stringify({ item: [itemId, item.version], result: preview.result,
+        deleted: preview.deleted.map((d) => d.item_id).sort(), queued: [...preview.queuedForRewrite, ...preview.queuedForUser].map((d) => d.item_id).sort() })).digest('hex');
+      if (!confirmationId) {
+        const id = newId('forget');
+        this.db.prepare('DELETE FROM experience_forget_confirmations WHERE session_id = ?').run(s.session_id);
+        this.db.prepare(`INSERT INTO experience_forget_confirmations (confirmation_id, session_id, item_ids, impact_hash, request_tick)
+          VALUES (?, ?, ?, ?, ?)`).run(id, s.session_id, JSON.stringify([itemId]), fingerprint, record.tick);
+        this.#mcpAudit('mcp_forget', s, binding, { status: 'confirm_required', item_id: itemId });
+        const show = (b: { item_id: string; gist: string }) => {
+          const it = getItem(this.db, b.item_id);
+          return { handle: handles.assign(b.item_id), text: it?.visibility === 'open' ? oneLine(b.gist) : '[private memory]' };
+        };
+        this.db.prepare('UPDATE v2_sessions SET handles = ? WHERE session_id = ?').run(JSON.stringify(handles.export()), s.session_id);
+        return {
+          status: 'confirm_required', binding, confirmation_id: id,
+          preview: { deletes: preview.deleted.map(show), queued_for_rewrite: preview.queuedForRewrite.length + preview.queuedForUser.length, records: preview.result.records },
+          next: 'Show the user what will be deleted. Deletion runs only after the user replies "确认删除" or "I confirm deletion"; then call memory_forget again with confirmation_id.',
+        };
+      }
+      const row = this.db.prepare(`SELECT item_ids, impact_hash, request_tick FROM experience_forget_confirmations
+        WHERE confirmation_id = ? AND session_id = ?`).get(confirmationId, s.session_id) as { item_ids: string; impact_hash: string; request_tick: number } | undefined;
+      const confirmed = !!row && record.tick > row.request_tick && physicalForgetConfirmed(record.content, record.content) &&
+        JSON.parse(row.item_ids)[0] === itemId && row.impact_hash === fingerprint;
+      if (!confirmed) {
+        this.#mcpAudit('mcp_forget', s, binding, { status: 'clarify', item_id: itemId });
+        return { status: 'clarify', binding, next: 'The user has not confirmed in a newer message, or the memory changed. Preview again.' };
+      }
+      this.db.prepare('DELETE FROM experience_forget_confirmations WHERE confirmation_id = ?').run(confirmationId);
+      const result = executeForget(this.db, target);
+      this.#mcpAudit('mcp_forget', s, binding, { status: 'forgotten', item_id: itemId });
+      return { status: 'forgotten', binding, items_deleted: result.itemsDeleted };
+    });
+  }
+
+  /** Read-only summary for `valise status`. */
+  summary() {
+    const open = (this.db.prepare(`SELECT count(*) n FROM v2_sessions v JOIN sessions s USING (session_id) WHERE s.end_ts IS NULL`).get() as { n: number }).n;
+    return { open_sessions: open, privacy: privacyState(this.db), compile_state: getFlag(this.db, 'service_compile_state') ?? null };
+  }
+}

@@ -7,7 +7,7 @@ You can inspect what it knows and what it injected, and forget any of it.
 ## Requirements
 
 - Node.js 24 or later, with npm.
-- A host agent: [Hermes](#use-with-hermes) or [Pi](#use-with-pi).
+- A host agent: [Claude Code](#use-with-claude-code), [Hermes](#use-with-hermes) or [Pi](#use-with-pi).
 - For Hermes: an existing Hermes install (its own Python environment), and a model endpoint for compiling memory.
 
 ## Install
@@ -23,10 +23,11 @@ The packages are not published to a registry. Hosts load them from this checkout
 
 | Package | What it is |
 | --- | --- |
-| `packages/core` | Memory runtime and the `valise` command |
+| `packages/core` | Memory runtime, the `valise` command and the `valised` service daemon |
 | `packages/prompts` | Compile prompt templates |
 | `packages/hermes` | Hermes plugin |
 | `packages/pi` | Pi extension |
+| `packages/claude-code` | Claude Code plugin (hooks and an MCP server) |
 
 ## Use with Hermes
 
@@ -59,6 +60,57 @@ Start Hermes with `HERMES_HOME` set to this profile, as Hermes' own documentatio
 ```sh
 ln -sfn "$PWD/packages/hermes" "$VALISE_PROFILE/plugins/valisememo"
 ```
+
+## Use with Claude Code
+
+The plugin talks to `valised`, a small local service that owns one store file. You never start it yourself: the first hook starts it, and it exits after ten idle minutes.
+
+**1. Choose a store and put the `valise` command on your PATH.** Add these lines to your shell profile, so Claude Code, the service and the `valise` command all use the same store:
+
+```sh
+export VALISE_STORE="$HOME/.valisememo/memory.db"
+export VALISE_COMPILE_API_KEY=...        # the key for your compile model; any variable name works
+```
+
+Then, from this checkout:
+
+```sh
+npm link -w packages/core                # installs `valise` and `valised` on your PATH
+```
+
+**2. Set the compile model and your privacy level.** Run this in a terminal and answer the questions:
+
+```sh
+valise setup
+```
+
+- Compile model: `base_url` (HTTPS, or HTTP on loopback), `model`, and the *name* of the variable that holds the key (`VALISE_COMPILE_API_KEY` above). The key itself never goes into a file. Compile stays off until all three are set; memory is then kept as raw text only. The service reads the key from the environment Claude Code was started in.
+- Privacy level, shown with each level's trade-off:
+
+  | Level | Private memories are injected | Sensitive raw text to a cloud compile model |
+  | --- | --- | --- |
+  | `open` | when the topic is related | yes — *not available yet* |
+  | `standard` (default) | only when you bring the topic up yourself | yes |
+  | `strict` | only when the agent searches and you confirm | no — *not available yet* |
+
+  You can change it later with `valise privacy set <level>`; every change is logged. `forget` works the same at every level.
+
+**3. Start Claude Code with the plugin:**
+
+```sh
+claude --plugin-dir "$PWD/packages/claude-code"
+```
+
+The plugin adds memory at session start and before each prompt, adds standing constraints before a tool runs (it never blocks or changes a tool call), records the assistant's replies, and compiles in the background when a session ends. It also gives the assistant three tools: `memory_search`, `memory_remember` (only when you ask it to remember something) and `memory_forget` (it shows a preview and waits for you to reply "确认删除" or "I confirm deletion").
+
+**4. Check it:**
+
+```sh
+valise status                            # service, store, compile model, privacy level, degraded mode
+valise inspect injections                # what was injected each turn, and why
+```
+
+If the service is down or fails, Claude Code carries on without memory; nothing blocks your turn. Hook timings (no content) are in `hook-timing.ndjson` next to the store.
 
 ## Use with Pi
 

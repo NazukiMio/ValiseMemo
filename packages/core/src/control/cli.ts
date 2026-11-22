@@ -12,6 +12,7 @@ import { PRIVACY_CATEGORIES } from '../retrieve/config.ts';
 import { localParts } from '../retrieve/time.ts';
 import { validateTimezone } from '../retrieve/config.ts';
 import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
+import { privacySet, privacyShowService, serviceSetup, serviceStatus } from './service-cli.ts';
 
 // Minimal control plane CLI (06 §6.5): inspect, forget, export. Plain text, English labels, user content
 // printed as stored. Exit codes: 0 ok, 1 error (or aborted), 2 nothing matched.
@@ -25,10 +26,18 @@ export interface CliIo {
   err(text: string): void;
   /** Asks a yes/no question; resolves false on anything but yes (including closed stdin). */
   confirm(prompt: string): Promise<boolean>;
+  /** Asks for one line of text (setup). */
+  ask?(prompt: string): Promise<string>;
   env: Record<string, string | undefined>;
 }
 
-export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (store path: --db or VALISE_DB)
+export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (store path: --db, VALISE_DB or VALISE_STORE)
+
+  setup                                              interactive: compile model and privacy level (run in a terminal)
+  status                                             daemon, store, compile config, privacy level, degraded mode
+  privacy show                                       the store's privacy level and the three levels' trade-offs
+  privacy set open|standard|strict                   change the level (logged); levels not enforceable yet are refused
+  mcp                                                stdio MCP server (memory_search, memory_remember, memory_forget)
 
   inspect items [--partition P] [--kind K] [--status S] [--text T] [--limit N]
   inspect item <item_id>
@@ -40,7 +49,7 @@ export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (
   tier <item_id> open|private|sealed [--dry-run]     change where a memory may show up (06 §6.2)
   approve <item_id> [--tier open|private|sealed]     confirm a pending candidate (strict mode)
   approve --all-pending [--yes]                      confirm every pending candidate, after a list
-  privacy show                                       effective privacy settings and where each comes from
+  privacy show (no store)                            effective legacy privacy settings and where each comes from
   inspect compile-calls [--limit N]   one line per compile model call (task, tier, ms, outcome, tokens)
   forget item <item_id> [--yes]
   forget record <record_id>... [--yes]
@@ -71,6 +80,20 @@ const defaultIo: CliIo = {
       rl.once('close', () => done(false));
       process.stdout.write(prompt);
     }),
+  ask: (() => {
+    let rl: ReturnType<typeof createInterface> | null = null;
+    const queue: string[] = [];
+    const waiting: ((l: string) => void)[] = [];
+    return (prompt: string) => {
+      if (!rl) {
+        rl = createInterface({ input: process.stdin });
+        rl.on('line', (l) => (waiting.length ? waiting.shift()!(l) : queue.push(l)));
+        rl.on('close', () => { while (waiting.length) waiting.shift()!(''); });
+      }
+      process.stdout.write(prompt);
+      return new Promise<string>((resolve) => (queue.length ? resolve(queue.shift()!) : waiting.push(resolve)));
+    };
+  })(),
   env: process.env,
 };
 
@@ -105,12 +128,23 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
       io.out(USAGE);
       return values.help ? EXIT_OK : EXIT_ERROR;
     }
-    if (!['inspect', 'forget', 'export', 'tier', 'approve', 'privacy'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
-    // Settings need no store (M-priv-2).
-    if (cmd === 'privacy') return privacyShow(io, sub);
-    const path = values.db ?? io.env.VALISE_DB;
+    if (!['inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'setup'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
+    const storeArg = values.db ?? io.env.VALISE_DB ?? io.env.VALISE_STORE;
+    const sio = { out: io.out, err: io.err, env: io.env, ask: io.ask ?? (async () => '') };
+    if (cmd === 'setup') return await serviceSetup(storeArg, sio);
+    if (cmd === 'privacy' && sub === 'set') {
+      if (!storeArg) throw new UsageError('privacy set needs a store: pass --db <path> or set VALISE_DB');
+      return privacySet(storeArg, rest[0], sio);
+    }
+    // Settings need no store (M-priv-2); with a store, the service level comes first.
+    if (cmd === 'privacy') {
+      if (sub === 'show' && storeArg && existsSync(storeArg)) privacyShowService(storeArg, sio);
+      return privacyShow(io, sub);
+    }
+    const path = storeArg;
     if (!path) throw new UsageError('no store given: pass --db <path> or set VALISE_DB');
     if (!existsSync(path)) throw new UsageError(`store not found: ${path}`);
+    if (cmd === 'status') return await serviceStatus(path, sio);
     db = openStore(path);
 
     if (cmd === 'inspect') return inspect(db, io, sub, rest, values);
@@ -213,7 +247,7 @@ async function approve(db: Db, io: CliIo, id: string | undefined, rest: string[]
 }
 
 function privacyShow(io: CliIo, sub: string | undefined): number {
-  if (sub !== 'show') throw new UsageError('privacy needs "show" (settings live in the config file; there is no set command)');
+  if (sub !== 'show') throw new UsageError('privacy needs "show" or "set <level>"');
   const e = loadEffectiveConfig(io.env);
   for (const w of e.warnings) io.err(`warning: ${w}\n`);
   io.out(`config file: ${e.path}${e.fileExists ? '' : ' (not present; defaults apply)'}\n`);
@@ -280,6 +314,7 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
           `${i.injection_id}  ${fmtTs(i.ts)}  tick ${i.tick ?? '-'}  session ${i.session_id}  record ${i.record_id}  ` +
             `${i.items.length} item(s)  ${i.token_estimate} tokens${i.handoff_from ? `  handoff from ${i.handoff_from}` : ''}\n`,
         );
+        for (const line of traceLines(i.items)) io.out(`  ${line}\n`);
       }
       return EXIT_OK;
     }
@@ -290,7 +325,9 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
       io.out(`Injection ${i.injection_id}  ${fmtTs(i.ts)}  tick ${i.tick ?? '-'}  session ${i.session_id}  record ${i.record_id}\n`);
       io.out(`  tokens: ${i.token_estimate}   snapshot: ${i.snapshot_id ?? '-'}   handoff from: ${i.handoff_from ?? '-'}\n`);
       io.out(`  recalled items (${i.items.length}):\n`);
-      for (const x of i.items) io.out(`    ${x.item_id}  score ${x.score}${x.via ? `  ${x.via}` : ''}\n`);
+      const traced = traceLines(i.items);
+      if (traced.length) for (const line of traced) io.out(`    ${line}\n`);
+      else for (const x of i.items) io.out(`    ${x.item_id}  score ${x.score}${x.via ? `  ${x.via}` : ''}\n`);
       if (i.staging_ids.length) io.out(`  staging directives: ${i.staging_ids.join(', ')}\n`);
       io.out('Rendered:\n');
       io.out(`${i.rendered}\n`);
@@ -468,6 +505,17 @@ function briefLine(b: ItemBrief): string {
 }
 
 // ---- helpers ----
+
+/** Why each item was injected (service injections log trigger, gate, channels and score parts; older rows do not). */
+function traceLines(items: { item_id: string; score: number; via?: string; visibility?: string }[]): string[] {
+  return (items as (typeof items[number] & { trigger?: string; gate?: string; channels?: string[]; parts?: Record<string, number> })[])
+    .filter((x) => x.trigger)
+    .map((x) => {
+      const parts = x.parts ? '  parts ' + Object.entries(x.parts).map(([k, v]) => `${k}=${v}`).join(' ') : '';
+      return `${x.item_id}  trigger ${x.trigger}  gate ${x.gate}  score ${Math.round(x.score * 1000) / 1000}` +
+        `${x.channels?.length ? `  via ${x.channels.join('+')}` : ''}${x.via ? `  ${x.via}` : ''}${parts}`;
+    });
+}
 
 function nothing(io: CliIo, msg: string): number {
   io.out(`${msg}\n`);

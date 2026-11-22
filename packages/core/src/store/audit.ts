@@ -11,7 +11,22 @@ export interface AuditRow {
   after: string | null;
 }
 
+/**
+ * Extra fields written into every audit row's `after`, for a test hook that must be visible in the log
+ * (the service daemon sets `test_clock_offset_seconds` when VALISE_TEST_CLOCK_OFFSET_SECONDS is non-zero).
+ */
+let annotation: Record<string, unknown> | null = null;
+
+export function setAuditAnnotation(extra: Record<string, unknown> | null): void {
+  annotation = extra && Object.keys(extra).length ? { ...extra } : null;
+}
+
 export function audit(db: Db, actor: Actor, action: string, target: string, before?: unknown, after?: unknown): void {
+  if (annotation) {
+    after = after !== null && typeof after === 'object' && !Array.isArray(after)
+      ? { ...(after as Record<string, unknown>), ...annotation }
+      : { ...(after === undefined ? {} : { value: after }), ...annotation };
+  }
   db.prepare('INSERT INTO audit_log (ts, actor, action, target, before, after) VALUES (?, ?, ?, ?, ?, ?)').run(
     nowTs(),
     actor,

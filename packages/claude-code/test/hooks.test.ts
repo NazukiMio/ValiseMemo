@@ -1,0 +1,160 @@
+// Recorded (synthetic) Claude Code hook JSON fed to the real hook script.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
+import {
+  appendRecord, callService, createItem, openSession, openStore, serviceBuildId, socketPathFor,
+} from '@valisememo/core';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const HOOK = join(ROOT, 'hooks', 'hook.mjs');
+const fixture = (name: string) => JSON.parse(readFileSync(join(ROOT, 'test', 'fixtures', `${name}.json`), 'utf8'));
+
+function temp(t: { after(fn: () => unknown): void }) {
+  const dir = mkdtempSync(join(tmpdir(), 'valise-cc-'));
+  const data = join(dir, 'plugin-data');
+  mkdirSync(data);
+  const store = join(data, 'memory.db');
+  t.after(async () => {
+    await callService(store, 'shutdown', {}, { spawn: false, checkBuild: false, timeoutMs: 300 }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 100));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, data, store };
+}
+
+function runHook(input: unknown, env: Record<string, string | undefined>): Promise<{ code: number | null; out: string; err: string; ms: number }> {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const child = spawn(process.execPath, ['--no-warnings', HOOK], { env: { PATH: process.env.PATH, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    child.on('close', (code) => resolve({ code, out, err, ms: Date.now() - t0 }));
+    child.stdin.end(typeof input === 'string' ? input : JSON.stringify(input));
+  });
+}
+
+function seed(store: string, gist: string, kind: 'fact' | 'boundary' | 'preference' = 'fact') {
+  const db = openStore(store);
+  const s = openSession(db, 'seed');
+  const r = appendRecord(db, { session_id: s, role: 'user', source: 'user', content: gist });
+  createItem(db, { partition: 'user', kind, gist, source_type: 'user_stated', status: 'confirmed', importance: 2, evidence: [r.record_id] });
+  db.close();
+}
+
+test('plugin manifest, hooks.json and .mcp.json have the documented shape', () => {
+  const plugin = JSON.parse(readFileSync(join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));
+  assert.match(plugin.name, /^[a-z0-9-]+$/);
+  const hooks = JSON.parse(readFileSync(join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks;
+  assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  for (const [, entries] of Object.entries(hooks) as [string, { hooks: { command: string; args: string[] }[] }[]][]) {
+    assert.equal(entries[0]!.hooks[0]!.command, 'node');
+    assert.deepEqual(entries[0]!.hooks[0]!.args, ['--no-warnings', '${CLAUDE_PLUGIN_ROOT}/hooks/hook.mjs']);
+  }
+  const mcp = JSON.parse(readFileSync(join(ROOT, '.mcp.json'), 'utf8'));
+  assert.deepEqual(mcp.mcpServers.valisememo.args, ['--no-warnings', '${CLAUDE_PLUGIN_ROOT}/hooks/mcp.mjs']);
+});
+
+test('a session through every event: auto-start, context only where allowed, never a permission decision', async (t) => {
+  const { data, store } = temp(t);
+  seed(store, '我膝盖不好，爬山时要带护膝');
+  const env = { CLAUDE_PLUGIN_DATA: data };
+
+  const start = await runHook(fixture('session-start'), env);
+  assert.equal(start.code, 0, start.err);
+  const so = JSON.parse(start.out);
+  assert.equal(so.hookSpecificOutput.hookEventName, 'SessionStart');
+  assert.match(so.hookSpecificOutput.additionalContext, /<memory-profile>[\s\S]*护膝/);
+  assert.ok(existsSync(socketPathFor(store)), 'the first hook started valised');
+
+  // Created after the profile froze: recall must bring it on the related prompt.
+  seed(store, '我周末一般和朋友去香山爬山', 'fact');
+  const prompt = await runHook(fixture('user-prompt'), env);
+  assert.equal(prompt.code, 0, prompt.err);
+  const po = JSON.parse(prompt.out);
+  assert.equal(po.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
+  assert.match(po.hookSpecificOutput.additionalContext, /^<memory now="[^"]+">[\s\S]*香山[\s\S]*<\/memory>$/);
+  assert.ok(po.hookSpecificOutput.additionalContext.length < 10_000);
+
+  seed(store, '不要用 rm -rf 删除 build 目录，用 npm run clean', 'boundary');
+  const tool = await runHook(fixture('pre-tool'), env);
+  assert.equal(tool.code, 0, tool.err);
+  const to = JSON.parse(tool.out);
+  assert.equal(to.hookSpecificOutput.hookEventName, 'PreToolUse');
+  assert.match(to.hookSpecificOutput.additionalContext, /npm run clean/);
+  assert.equal(to.hookSpecificOutput.permissionDecision, undefined);
+  assert.equal(to.hookSpecificOutput.updatedInput, undefined);
+  const again = await runHook(fixture('pre-tool'), env);
+  assert.equal(again.out, '', 'the same constraint is not repeated in this session');
+
+  for (const name of ['stop', 'pre-compact', 'session-end']) {
+    const r = await runHook(fixture(name), env);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, '', `${name} prints nothing`);
+  }
+  const db = openStore(store);
+  const assistant = db.prepare("SELECT content, source_agent FROM records WHERE role = 'assistant'").get() as { content: string; source_agent: string };
+  assert.deepEqual([assistant.content, assistant.source_agent], ['可以去香山，记得带护膝。', 'claude-code']);
+  assert.ok(db.prepare("SELECT 1 FROM sessions WHERE host_session_id = ? AND end_ts IS NOT NULL").get(fixture('session-end').session_id));
+  db.close();
+
+  const timing = readFileSync(join(data, 'hook-timing.ndjson'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(timing.length, 7);
+  assert.ok(timing.every((x) => x.ok === true && typeof x.ms === 'number'));
+  assert.doesNotMatch(JSON.stringify(timing), /香山|护膝|rm -rf/, 'timing holds no content');
+});
+
+test('hook-safe failure paths all exit 0 with no output', async (t) => {
+  const { dir, data, store } = temp(t);
+  // No store configured.
+  const none = await runHook(fixture('user-prompt'), {});
+  assert.deepEqual([none.code, none.out], [0, '']);
+  // Garbage on stdin.
+  const garbage = await runHook('{not json', { CLAUDE_PLUGIN_DATA: data });
+  assert.deepEqual([garbage.code, garbage.out], [0, '']);
+  // Core cannot be found.
+  const nocore = await runHook(fixture('user-prompt'), { CLAUDE_PLUGIN_DATA: data, VALISE_CORE_DIR: join(dir, 'missing-core') });
+  assert.deepEqual([nocore.code, nocore.out], [0, '']);
+
+  // A daemon that answers hello but fails every call.
+  const path = socketPathFor(store);
+  const server = createServer((sock) => {
+    createInterface({ input: sock }).on('line', (line) => {
+      const m = JSON.parse(line);
+      sock.write(JSON.stringify(m.method === 'hello' ? { id: m.id, result: { build: serviceBuildId() } } : { id: m.id, error: { name: 'SqliteError', message: 'disk I/O error' } }) + '\n');
+    });
+  });
+  await new Promise<void>((r) => server.listen(path, () => r()));
+  const failing = await runHook(fixture('user-prompt'), { CLAUDE_PLUGIN_DATA: data });
+  assert.deepEqual([failing.code, failing.out], [0, '']);
+  await new Promise<void>((r) => server.close(() => r()));
+
+  // A daemon that accepts and never answers: the hook gives up within its deadline.
+  const hang = createServer((sock) => sock.resume()); // reads, never answers
+  await new Promise<void>((r) => hang.listen(path, () => r()));
+  const slow = await runHook(fixture('user-prompt'), { CLAUDE_PLUGIN_DATA: data, VALISE_HOOK_CONNECT_MS: '300' });
+  assert.deepEqual([slow.code, slow.out], [0, '']);
+  assert.ok(slow.ms < 3000, `gave up after ${slow.ms} ms`);
+  await new Promise<void>((r) => hang.close(() => r()));
+
+  const timing = readFileSync(join(data, 'hook-timing.ndjson'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(timing.some((x) => x.ok === false && x.error));
+});
+
+test('a prompt before any SessionStart (daemon was down then) opens the session and still answers', async (t) => {
+  const { data, store } = temp(t);
+  const r = await runHook({ ...fixture('user-prompt'), session_id: 'no-start-seen' }, { CLAUDE_PLUGIN_DATA: data });
+  assert.equal(r.code, 0, r.err);
+  const db = openStore(store);
+  assert.ok(db.prepare("SELECT 1 FROM v2_sessions WHERE host_session_id = 'no-start-seen'").get());
+  assert.ok(db.prepare("SELECT 1 FROM records WHERE source = 'user' AND source_agent = 'claude-code'").get());
+  db.close();
+});

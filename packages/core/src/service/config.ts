@@ -1,0 +1,100 @@
+// Service config (docs/09 §9.2–9.3): one JSON file next to the store, `valise.json`. The host API takes only the
+// fields the contract lists; everything else (compile route, model location, budgets, timers) lives here.
+// Secrets are references only: `compile.api_key_env` names an environment variable, never a key.
+
+import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { ModelLocation } from '../retrieve/config.ts';
+
+export const SERVICE_CONFIG_FILE = 'valise.json';
+
+export interface CompileRouteConfig {
+  base_url?: string;
+  model?: string;
+  /** Name of the environment variable that holds the key. */
+  api_key_env?: string;
+  timeout_seconds?: number;
+  /** Delay before a scheduled (non-forced) batch starts, as in the Hermes route. */
+  delay_seconds?: number;
+  retry_attempts?: number;
+  retry_delay_seconds?: number;
+}
+
+export interface AgentOptions {
+  /** Where this agent's answering model runs. Private sections are stripped for a cloud model. */
+  model_location?: ModelLocation;
+  /** When nothing passes the gates, emit `<memory now="…"></memory>` (true) or nothing at all (false). */
+  empty_time_line?: boolean;
+}
+
+export interface ServiceConfig {
+  compile?: CompileRouteConfig;
+  /** Per-agent options, keyed by the `agent` given to session.open. */
+  agents?: Record<string, AgentOptions>;
+  /** Defaults for agents without an entry. */
+  default_agent?: AgentOptions;
+  timezone?: string;
+  /** Compile when this many user turns are pending (Hermes compileMinTurns). */
+  compile_min_turns?: number;
+  /** Idle compile: seconds after the last assistant turn. */
+  idle_compile_seconds?: number;
+  /** Daemon exits after this many seconds with no call and no compile running. */
+  idle_exit_seconds?: number;
+}
+
+export interface ResolvedAgentOptions {
+  model_location: ModelLocation;
+  empty_time_line: boolean;
+}
+
+export const SERVICE_DEFAULTS = {
+  compile_min_turns: 2,
+  idle_compile_seconds: 120,
+  idle_exit_seconds: 600,
+} as const;
+
+/** Budgets from docs/09 §9.2, §9.4. */
+export const BUDGETS = {
+  profile_tokens: 800,
+  /** Recall + standing items + notes per turn. */
+  turn_tokens: 1500,
+  /** Claude Code caps additionalContext at 10,000 characters; stay under it with a margin. */
+  max_chars: 9500,
+  /** Standing instructions get their own slice inside turn_tokens. */
+  standing_tokens: 300,
+} as const;
+
+export function serviceConfigPath(storePath: string): string {
+  return join(dirname(storePath), SERVICE_CONFIG_FILE);
+}
+
+export function loadServiceConfig(storePath: string): ServiceConfig {
+  const path = serviceConfigPath(storePath);
+  if (!existsSync(path)) return {};
+  const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${path}: expected a JSON object`);
+  return parsed as ServiceConfig;
+}
+
+/** Atomic owner-only write. */
+export function saveServiceConfig(storePath: string, cfg: ServiceConfig): string {
+  const path = serviceConfigPath(storePath);
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
+  return path;
+}
+
+export function agentOptions(cfg: ServiceConfig, agent: string): ResolvedAgentOptions {
+  const o = { ...cfg.default_agent, ...cfg.agents?.[agent] };
+  const loc = o.model_location ?? 'cloud';
+  if (loc !== 'local' && loc !== 'cloud') throw new Error(`model_location for ${agent}: must be local or cloud`);
+  return { model_location: loc, empty_time_line: o.empty_time_line ?? false };
+}
+
+/** Compile is on only when base_url, model and api_key_env are all set (P1 sheet §3). */
+export function compileConfigured(cfg: ServiceConfig): boolean {
+  const c = cfg.compile;
+  return !!(c?.base_url && c.model && c.api_key_env);
+}

@@ -1,0 +1,16 @@
+{
+  "name": "@valisememo/claude-code",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Claude Code plugin for ValiseMemo: hooks and a stdio MCP server, thin clients of the valised daemon.",
+  "files": [".claude-plugin", "hooks", ".mcp.json"],
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test --experimental-sqlite --no-warnings 'test/*.test.ts'",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@valisememo/core": "0.0.0"
+  }
+}

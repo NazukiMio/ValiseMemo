@@ -1,0 +1,1 @@
+{"session_id":"11111111-2222-4333-8444-555555555555","transcript_path":"/tmp/synthetic/transcript.jsonl","cwd":"/tmp/synthetic/project","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf build","description":"Remove build output"},"tool_use_id":"toolu_synthetic_01"}

@@ -232,4 +232,47 @@ CREATE TABLE experience_forget_confirmations (
     request_tick    INTEGER NOT NULL
 );
 `,
+  /*
+   * v8: service (v2 API, docs/09 §9.3). records.source_agent names the host agent; old rows stay NULL.
+   * v2_sessions maps (agent, host session) to the logical session and holds its frozen profile and handles;
+   * v2_turns holds per-user-turn state; v2_bindings maps a host process id to its host session (MCP binding).
+   */ `
+ALTER TABLE records ADD COLUMN source_agent TEXT;
+CREATE TABLE v2_sessions (
+    session_id      TEXT PRIMARY KEY REFERENCES sessions(session_id),
+    handle          TEXT NOT NULL,
+    agent           TEXT NOT NULL,
+    host_session_id TEXT NOT NULL,
+    profile         TEXT NOT NULL DEFAULT '',
+    snapshot_id     TEXT,
+    profile_items   TEXT NOT NULL DEFAULT '[]',
+    handles         TEXT NOT NULL DEFAULT '[]',
+    generation      INTEGER NOT NULL DEFAULT -1,
+    last_active_ts  INTEGER NOT NULL
+) STRICT;
+CREATE INDEX v2_sessions_handle ON v2_sessions(handle);
+CREATE TABLE v2_turns (
+    record_id       TEXT PRIMARY KEY REFERENCES records(record_id) ON DELETE CASCADE,
+    session_id      TEXT NOT NULL REFERENCES sessions(session_id),
+    injection_id    TEXT REFERENCES injections(injection_id) ON DELETE SET NULL,
+    remember_status TEXT
+) STRICT;
+CREATE TABLE v2_bindings (
+    agent           TEXT NOT NULL,
+    host_pid        INTEGER NOT NULL,
+    host_session_id TEXT NOT NULL,
+    updated_ts      INTEGER NOT NULL,
+    PRIMARY KEY (agent, host_pid)
+) STRICT;
+CREATE TRIGGER v2_forget_insert AFTER INSERT ON flags WHEN NEW.name = 'forget_generation'
+BEGIN UPDATE v2_sessions SET profile = '', snapshot_id = NULL, profile_items = '[]', generation = -1; END;
+CREATE TRIGGER v2_forget_update AFTER UPDATE OF value ON flags WHEN NEW.name = 'forget_generation'
+BEGIN UPDATE v2_sessions SET profile = '', snapshot_id = NULL, profile_items = '[]', generation = -1; END;
+CREATE TRIGGER v2_restrict_item AFTER UPDATE OF visibility, suppressed ON items
+WHEN NEW.visibility <> 'open' OR NEW.suppressed <> 0
+BEGIN
+  UPDATE v2_sessions SET profile = '', snapshot_id = NULL, profile_items = '[]', generation = -1
+    WHERE session_id IN (SELECT s.session_id FROM v2_sessions s, json_each(s.profile_items) ids WHERE ids.value = NEW.item_id);
+END;
+`,
 ];

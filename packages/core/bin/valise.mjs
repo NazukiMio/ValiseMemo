@@ -1,5 +1,6 @@
 #!/usr/bin/env -S node --no-warnings
-// `valise` command. Store commands (inspect / forget / export / tier / approve / privacy) run in core;
+// `valise` command. Store commands (inspect / forget / export / tier / approve / privacy / status / setup) and
+// `valise mcp` run in core;
 // `valise hermes ...` is handed to the @valisememo/hermes package when it is installed.
 const HERMES_USAGE = `Hermes:
   hermes init --profile-dir <dir>     create a new Hermes trial profile with the ValiseMemo plugin linked
@@ -17,6 +18,18 @@ if (argv[0] === 'hermes') {
     process.exit(1);
   }
   process.exitCode = await hermes.runHermesCli(argv.slice(1));
+} else if (argv[0] === 'mcp') {
+  // stdio MCP server for one host session: valise mcp [--store <path>] [--agent <name>]
+  const { parseArgs } = await import('node:util');
+  const { join, resolve } = await import('node:path');
+  const { values } = parseArgs({ args: argv.slice(1), options: { store: { type: 'string' }, agent: { type: 'string' } } });
+  const store = values.store ?? process.env.VALISE_STORE ?? (process.env.CLAUDE_PLUGIN_DATA && join(process.env.CLAUDE_PLUGIN_DATA, 'memory.db'));
+  if (!store) {
+    process.stderr.write('valise mcp: --store <path> (or VALISE_STORE) is required\n');
+    process.exit(1);
+  }
+  const { runMcpServer } = await import('../src/service/mcp.ts');
+  await runMcpServer({ store: resolve(store), agent: values.agent ?? 'claude-code' });
 } else if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
   const { USAGE } = await import('../src/control/cli.ts');
   process.stdout.write(`${USAGE}\n${HERMES_USAGE}`);
