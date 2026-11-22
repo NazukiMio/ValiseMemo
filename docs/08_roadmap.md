@@ -38,27 +38,25 @@ Pi 是首个实验宿主。当前体验宿主已定为 Hermes／Telegram。
 
 ## 8.2 当前仓库结构
 
+2026-11-22 起拆成两个仓库（决策见 8.4）。
+
 ```
-ValiseMemo/
-├── docs/                       # 本设计文档
+ValiseMemo/                     # 产品：用户直接安装的内容
 ├── packages/
-│   ├── core/                   # SQLite 存储、捕获、编译、召回、控制 CLI 与单测
-│   └── prompts/                # 运行时编译模板与固定示例
-├── adapters/
-│   └── pi/                     # Pi 扩展及运行时指导
-├── lab/pi/run.sh               # 旧启动命令的兼容转发
-└── eval/
-    ├── harnesses/pi/           # 实验用 Pi、启动提示与 E2E
-    ├── replay/compile-fixtures/ # 合成编译回放样本
-    ├── benchmark/              # 冻结的对照程序与判分
-    ├── scenarios/              # 合成场景单测
-    ├── results/                # 结构化实测证据
-    └── datasets/               # 私人数据（不入库，见 .gitignore）
+│   ├── core/                   # SQLite 存储、捕获、编译、召回、`valise` 命令；test/ 含单测、合成场景、编译回放样本
+│   ├── prompts/                # 运行时编译模板与固定示例
+│   ├── hermes/                 # Hermes 插件（`valise hermes init` 生成试用配置）
+│   └── pi/                     # Pi 扩展
+└── docs/                       # 本设计文档，只给人看，不进入记忆套件
+
+ValiseMemo-lab/                 # 兄弟私有仓库：测评与协作过程，按相对路径引用 ../ValiseMemo
+├── eval/                       # harnesses、benchmark、recall-stress、public、synth、local-model、smoke、results
+│   └── datasets/               # 私人数据（不入库，见 .gitignore）
+├── handoff/  reviews/          # 任务单、报告、审查
+└── STATUS.md  CLAUDE.md        # 进度与协作约定
 ```
 
-`eval/datasets/` 存放私人对话数据，不提交到仓库。
-
-英文项目入口在 [README.md](../README.md)，中文说明与[测试报告](testing/report.md)在 `docs/`。
+英文安装说明在 [README.md](../README.md)，中文说明与[测试报告](testing/report.md)在 `docs/`。测试报告里指向 `eval/` 的证据链接，现在位于 ValiseMemo-lab。
 
 ## 8.3 技术选择
 
