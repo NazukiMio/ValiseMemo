@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
@@ -47,6 +47,16 @@ test('valise status reports daemon, store, compile config (key by name only), un
   assert.match(r.out, /mode:\s+degraded/);
   assert.match(r.out, /compile off \(not configured\)/);
   assert.doesNotMatch(r.out, /sk-secret-value/);
+});
+
+test('valise status shows budgets that differ from the default, and nothing when none do', async (t) => {
+  const { store } = temp(t);
+  openStore(store).close();
+  assert.doesNotMatch((await cli(['--db', store, 'status'])).out, /budgets:/);
+  writeFileSync(join(dirname(store), 'valise.json'), JSON.stringify({ budgets: { turn_tokens: 4000 } }));
+  const r = await cli(['--db', store, 'status']);
+  assert.match(r.out, /budgets:\s+turn_tokens 4000 \(default 1500\)/);
+  assert.doesNotMatch(r.out, /profile_tokens/);
 });
 
 test('valise privacy: show lists the three levels with trade-offs; set refuses open and strict, accepts standard (audited)', async (t) => {

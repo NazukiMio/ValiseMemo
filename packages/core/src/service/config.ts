@@ -40,6 +40,15 @@ export interface ServiceConfig {
   idle_compile_seconds?: number;
   /** Daemon exits after this many seconds with no call and no compile running. */
   idle_exit_seconds?: number;
+  /** Injection budgets; each optional, defaults are `BUDGETS`. The P2 curve varies these per store. */
+  budgets?: Partial<Budgets>;
+}
+
+export interface Budgets {
+  profile_tokens: number;
+  turn_tokens: number;
+  standing_tokens: number;
+  max_chars: number;
 }
 
 export interface ResolvedAgentOptions {
@@ -64,6 +73,34 @@ export const BUDGETS = {
   standing_tokens: 300,
 } as const;
 
+/** Claude Code caps additionalContext at 10,000 characters; max_chars may not exceed this. */
+export const MAX_CHARS_LIMIT = 9500;
+const BUDGET_KEYS = ['profile_tokens', 'turn_tokens', 'standing_tokens', 'max_chars'] as const;
+
+/** Throws a clear message for an invalid `budgets` value. */
+export function validateBudgets(b: unknown, where = 'budgets'): void {
+  if (b === undefined) return;
+  if (!b || typeof b !== 'object' || Array.isArray(b)) throw new Error(`${where}: expected an object`);
+  for (const [k, v] of Object.entries(b)) {
+    if (!(BUDGET_KEYS as readonly string[]).includes(k)) throw new Error(`${where}.${k}: unknown key (allowed: ${BUDGET_KEYS.join(', ')})`);
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) throw new Error(`${where}.${k}: must be a non-negative integer, got ${JSON.stringify(v)}`);
+  }
+  const mc = (b as Partial<Budgets>).max_chars;
+  if (mc !== undefined && mc > MAX_CHARS_LIMIT) throw new Error(`${where}.max_chars: ${mc} exceeds the limit of ${MAX_CHARS_LIMIT}`);
+}
+
+/** Defaults overlaid with the configured budgets. */
+export function resolveBudgets(cfg: ServiceConfig): Budgets {
+  validateBudgets(cfg.budgets);
+  return { ...BUDGETS, ...cfg.budgets };
+}
+
+/** `valise status` lines for budgets that differ from the default. */
+export function budgetStatusLines(cfg: ServiceConfig): string[] {
+  const b = resolveBudgets(cfg);
+  return BUDGET_KEYS.filter((k) => b[k] !== BUDGETS[k]).map((k) => `${k} ${b[k]} (default ${BUDGETS[k]})`);
+}
+
 export function serviceConfigPath(storePath: string): string {
   return join(dirname(storePath), SERVICE_CONFIG_FILE);
 }
@@ -73,6 +110,7 @@ export function loadServiceConfig(storePath: string): ServiceConfig {
   if (!existsSync(path)) return {};
   const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${path}: expected a JSON object`);
+  validateBudgets((parsed as ServiceConfig).budgets, `${path}: budgets`);
   return parsed as ServiceConfig;
 }
 

@@ -7,7 +7,7 @@ import { type Db, getFlag, openStore } from '../store/db.ts';
 import { pendingExperienceUserTurns } from '../compile/experience.ts';
 import { COMPILE_STATE_FLAG, compileRoute } from '../service/batch-compile.ts';
 import { callService } from '../service/client.ts';
-import { compileConfigured, loadServiceConfig, saveServiceConfig, serviceConfigPath, type ServiceConfig } from '../service/config.ts';
+import { budgetStatusLines, compileConfigured, loadServiceConfig, saveServiceConfig, serviceConfigPath, type ServiceConfig } from '../service/config.ts';
 import { socketPathFor } from '../service/paths.ts';
 import {
   PRIVACY_TABLE, PrivacyLevelUnavailable, privacyState, setPrivacyLevel, ensurePrivacyDefault, type PrivacyLevelName,
@@ -54,6 +54,8 @@ export async function serviceStatus(store: string, io: ServiceIo): Promise<numbe
       io.out(`WARNING:  test clock offset active (${CLOCK_OFFSET_ENV}=${daemon.clock_offset_seconds}); timestamps are shifted. Never use this outside tests.\n`);
     }
     compileStatus(db, store, cfg, io);
+    const budgetLines = budgetStatusLines(cfg);
+    if (budgetLines.length) io.out(`budgets:  ${budgetLines.join(', ')}\n`);
     const p = privacyState(db);
     io.out(`privacy:  ${p.level}${p.confirmed ? '' : ' (unconfirmed default — run `valise setup` or `valise privacy set standard`)'}\n`);
     const degraded: string[] = [];

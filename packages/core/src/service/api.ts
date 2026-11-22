@@ -29,7 +29,7 @@ import {
 } from '../control/experience.ts';
 import { executeForget, previewForget } from '../control/forget.ts';
 import { physicalForgetConfirmed } from '../capture/experience.ts';
-import { agentOptions, BUDGETS, type ServiceConfig } from './config.ts';
+import { agentOptions, BUDGETS, resolveBudgets, type Budgets, type ServiceConfig } from './config.ts';
 import { sessionHandle } from './handle.ts';
 import { ensurePrivacyDefault, privacyRetrieveConfig, privacyState } from './privacy.ts';
 
@@ -37,7 +37,12 @@ export interface SessionOpenInput { agent: string; host_session_id: string; now?
 export interface SessionOpenResult { session_id: string; context: string }
 export interface TurnUserInput { session_id: string; text: string; now?: number }
 export interface TurnToolInput { session_id: string; tool_name: string; tool_input: unknown; now?: number }
-export interface TurnContextResult { context: string; injection_id: string | null }
+export interface TurnContextResult {
+  context: string;
+  injection_id: string | null;
+  /** Set when max_chars, not the token budget, cut the block (also audited as `injection_cut`). */
+  cut?: 'max_chars';
+}
 export interface TurnAssistantInput { session_id: string; text: string; tool_events?: ToolEvent[]; now?: number }
 export interface SessionCloseInput { session_id: string; reason: string; now?: number }
 
@@ -101,22 +106,34 @@ function toolQuery(name: string, input: unknown): string {
 
 /** Drops trailing item lines until the block fits the token and character caps; '' if nothing fits. */
 export function fitBlock(text: string, maxTokens: number, maxChars: number): string {
+  return fitBlockInfo(text, maxTokens, maxChars).text;
+}
+
+/** As `fitBlock`, and says whether the character cap (not the token cap) forced a cut. */
+export function fitBlockInfo(text: string, maxTokens: number, maxChars: number): { text: string; cut: 'max_chars' | 'tokens' | null } {
   const lines = text.split('\n');
   const fits = () => { const t = lines.join('\n'); return t.length <= maxChars && estimateTokens(t) <= maxTokens; };
+  let cut: 'max_chars' | 'tokens' | null = null;
   while (!fits()) {
+    const t = lines.join('\n');
+    // The character cap is the binding one when the token cap alone would have let this text through.
+    if (!cut) cut = estimateTokens(t) <= maxTokens ? 'max_chars' : 'tokens';
     let i = lines.length - 1;
     while (i >= 0 && !/^\s*- /.test(lines[i]!)) i--;
-    if (i < 0) return '';
+    if (i < 0) return { text: '', cut };
     lines.splice(i, 1);
   }
   // A section left with no lines is dropped with its tags.
-  return lines.join('\n').replace(/<([a-z-]+)>\n<\/\1>\n?/g, '');
+  return { text: lines.join('\n').replace(/<([a-z-]+)>\n<\/\1>\n?/g, ''), cut };
 }
 
 export class MemoryService {
   readonly db: Db;
   cfg: ServiceConfig;
   events: ServiceEvents;
+
+  /** Budgets resolved from the current config (the daemon swaps `cfg` on reload). */
+  get budgets(): Budgets { return resolveBudgets(this.cfg); }
 
   constructor(db: Db, cfg: ServiceConfig = {}, events: ServiceEvents = {}) {
     this.db = db;
@@ -129,12 +146,20 @@ export class MemoryService {
 
   retrieveConfig(agent: string): Partial<RetrieveConfig> {
     const opts = agentOptions(this.cfg, agent);
+    const b = this.budgets;
+    // Below the default turn budget the standing slice and the wrapper overhead shrink in proportion, so a small
+    // budget still recalls something (at 1500 this is exactly 300 / 100, as before).
+    const scale = Math.min(1, b.turn_tokens / BUDGETS.turn_tokens);
+    const standing = Math.min(b.standing_tokens, Math.round(b.standing_tokens * scale), b.turn_tokens);
+    const overhead = Math.round(100 * scale);
     return {
       model_location: opts.model_location,
       ...(this.cfg.timezone && { timezone: this.cfg.timezone }),
       ...privacyRetrieveConfig(privacyState(this.db).level),
-      retrieval_budget_tokens: BUDGETS.turn_tokens - BUDGETS.standing_tokens - 100,
-      standing_budget_tokens: BUDGETS.standing_tokens,
+      retrieval_budget_tokens: Math.max(0, b.turn_tokens - standing - overhead),
+      standing_budget_tokens: standing,
+      // More budget needs more candidates to fill it (the default 50 fills about 1,200 tokens).
+      candidate_limit: Math.max(50, Math.ceil(50 * b.turn_tokens / BUDGETS.turn_tokens)),
     };
   }
 
@@ -164,13 +189,15 @@ export class MemoryService {
   #profile(): FrozenProfile {
     const excluded = experienceForbiddenIds(this.db, true);
     const includes = (item: ItemRow) => item.partition !== 'self' && item.kind !== 'persona' && item.scope === 'global' && !excluded.has(item.item_id);
-    const snap = frozenProfile(this.db, BUDGETS.profile_tokens, includes);
-    if (estimateTokens(snap.profile) <= BUDGETS.profile_tokens) return snap;
+    const budget = this.budgets.profile_tokens;
+    if (budget === 0) return { profile: '', snapshot_id: null, profileItemIds: [] };
+    const snap = frozenProfile(this.db, budget, includes);
+    if (estimateTokens(snap.profile) <= budget) return snap;
     const lines: string[] = [];
     const ids: string[] = [];
     for (const i of profilePicks(this.db, nowTs(), includes)) {
       const line = `- ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`;
-      if (estimateTokens([...lines, line].join('\n')) > BUDGETS.profile_tokens) break;
+      if (estimateTokens([...lines, line].join('\n')) > budget) break;
       lines.push(line);
       ids.push(i.item_id);
     }
@@ -208,7 +235,8 @@ export class MemoryService {
       return this.#frozen(cur.session_id);
     });
     if (ended) this.events.batchRecommended?.();
-    const context = [STATIC_INSTRUCTIONS, s.profile].filter(Boolean).join('\n\n');
+    // profile_tokens 0 means no memory at all: not even the guide is sent.
+    const context = this.budgets.profile_tokens === 0 ? '' : [STATIC_INSTRUCTIONS, s.profile].filter(Boolean).join('\n\n');
     return { session_id: s.handle, context };
   }
 
@@ -264,15 +292,18 @@ export class MemoryService {
 
   #finish(agent: string, block: string, now: number, injectionId: string | null): TurnContextResult {
     const opts = agentOptions(this.cfg, agent);
+    const budgets = this.budgets;
+    if (budgets.turn_tokens === 0) return { context: '', injection_id: injectionId };
     if (!CONTENT_TAGS.test(block)) {
       const empty = opts.empty_time_line ? renderMemoryBlock({ now, config: resolveConfig(this.retrieveConfig(agent)), handles: new HandleMap() }).text : '';
       return { context: empty, injection_id: injectionId };
     }
-    const fitted = fitBlock(block, BUDGETS.turn_tokens, BUDGETS.max_chars);
+    const { text: fitted, cut } = fitBlockInfo(block, budgets.turn_tokens, budgets.max_chars);
     if (fitted !== block && injectionId) {
       this.db.prepare('UPDATE injections SET rendered = ?, token_estimate = ? WHERE injection_id = ?').run(fitted, estimateTokens(fitted), injectionId);
+      if (cut === 'max_chars') audit(this.db, 'compiler', 'injection_cut', injectionId, null, { budget_tokens: budgets.turn_tokens, chars: block.length });
     }
-    return { context: CONTENT_TAGS.test(fitted) ? fitted : '', injection_id: injectionId };
+    return { context: CONTENT_TAGS.test(fitted) ? fitted : '', injection_id: injectionId, ...(cut === 'max_chars' && { cut }) };
   }
 
   /** Score parts and gate for each logged item, from what recall observed before use counts changed. */
