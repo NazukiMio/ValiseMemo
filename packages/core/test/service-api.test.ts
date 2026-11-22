@@ -280,9 +280,8 @@ test('memory_forget previews, then deletes only after a newer confirming user tu
   assert.doesNotMatch(next.context, /橘猫/);
 });
 
-// Known gap under `standard` (P1 report): a question about a colleague's medicine passes the owner-topic gate,
-// because OTHER in retrieve/experience-policy.ts does not match "同事在…" and OWNER matches the "我" in "我同事".
-test('standard privacy: a question about a colleague must not inject the user\'s private item', { todo: 'follow-up: experience-policy OTHER misses 同事在' }, () => {
+// Regression (P1 report): "我同事在…" used to pass the owner-topic gate because OWNER matched the 我 in 我同事.
+test('standard privacy: a question about a colleague must not inject the user\'s private item', () => {
   const { db } = freshStore();
   item(db, '我在吃舍曲林，医生让我每天早上吃一片', { visibility: 'private', aliases: ['舍曲林', '吃药'] });
   const { svc } = service(db);
