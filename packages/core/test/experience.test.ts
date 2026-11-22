@@ -6,7 +6,7 @@ import {
   getItem, getRecord, HandleMap, logInjection, lookupExperience, openSession, openStore, prepareExperienceBatch,
   recall, StaleExperienceBatch, updateItem, type Db, type ExperienceAccess, type ExperienceBatchReply, type ItemRow, type RecordRow,
 } from '../src/index.ts';
-import { freshStore } from './helpers.ts';
+import { freshStore, probeExperienceBatch } from './helpers.ts';
 
 const NOW = Math.floor(Date.now() / 1000) - 1000;
 
@@ -60,7 +60,11 @@ test('one batch keeps rationale, applicability, tentative provenance and a chron
   const work = prepareExperienceBatch(db, { now: NOW + 25 })!;
   const hallucinated = { id: 'wrong', kind: 'fact', op: 'supersede', gist: '每周三去北壁攀岩',
     status: 'confirmed', previous: { item_id: initialId, version: 1 }, evidence: [evidence(second)] };
-  assert.throws(() => applyExperienceBatch(db, work, { changes: [hallucinated] }), ExperienceReplyError);
+  // P2-compile-2: a supersede whose new value the evidence does not support is dropped, never added.
+  const dropped = probeExperienceBatch(db, work, { changes: [hallucinated] });
+  assert.deepEqual(dropped.result.created, []);
+  assert.deepEqual(dropped.rows, [{ change: 'wrong', index: 0, rule: 'change_dropped', clause: 'supersession: new_value' }]);
+  assert.ok(!dropped.gists.some((gist) => gist.includes('每周三')));
   const changes = [
     { id: 'second', kind: 'fact', op: 'supersede', gist: '每周四去北壁攀岩', reason: '周二要值班',
       status: 'confirmed', previous: { item_id: initialId, version: 1 }, evidence: [evidence(second)] },
@@ -68,7 +72,11 @@ test('one batch keeps rationale, applicability, tentative provenance and a chron
     { id: 'third', kind: 'fact', op: 'supersede', gist: '每周五去北壁攀岩', reason: '周四要上课',
       status: 'confirmed', previous: { change_id: 'second' }, evidence: [evidence(third)] },
   ];
-  assert.throws(() => applyExperienceBatch(db, work, { changes, profile: ['third', tentativeId] }), ExperienceReplyError);
+  // P2-compile-2: an ineligible profile id is dropped and the rest of the profile applies.
+  const partial = probeExperienceBatch(db, work, { changes, profile: ['third', tentativeId] });
+  assert.equal(partial.result.created.length, 2);
+  assert.ok(partial.result.snapshot_id);
+  assert.deepEqual(partial.rows, [{ change: tentativeId, index: 1, rule: 'profile_id_dropped', clause: 'profile: ineligible' }]);
   assert.equal(compiledThrough(db), initial.watermark);
   assert.equal(getItem(db, initialId)?.status, 'confirmed');
   assert.equal((db.prepare('SELECT count(*) AS n FROM items').get() as { n: number }).n, 2);
@@ -96,8 +104,13 @@ test('invalid sources and interleaved forgetting keep new records eligible for r
   const badSource = appendRecord(db, { session_id: session, role: 'user', source: 'host', content: '你一直用红茶标签。' });
   const work = prepareExperienceBatch(db)!;
   assert.deepEqual(work.records.map((r) => r.record_id), [first.record_id]);
-  assert.throws(() => applyExperienceBatch(db, work, { changes: [replyChange('forged', '一直用红茶标签', badSource)] }), ExperienceReplyError);
-  assert.throws(() => applyExperienceBatch(db, work, { changes: [replyChange('forged', '长期用绿茶标签', first, '长期用红茶标签')] }), ExperienceReplyError);
+  // P2-compile-2: a change citing an ineligible record or a quote its record lacks is dropped; nothing is written.
+  const outside = probeExperienceBatch(db, work, { changes: [replyChange('forged', '一直用红茶标签', badSource)] });
+  assert.deepEqual(outside.result.created, []);
+  assert.deepEqual(outside.rows, [{ change: 'forged', index: 0, rule: 'change_dropped', clause: 'evidence: unknown record' }]);
+  const misquoted = probeExperienceBatch(db, work, { changes: [replyChange('forged', '长期用绿茶标签', first, '长期用红茶标签')] });
+  assert.deepEqual(misquoted.result.created, []);
+  assert.deepEqual(misquoted.rows, [{ change: 'forged', index: 0, rule: 'change_dropped', clause: 'evidence: quote' }]);
   assert.equal(compiledThrough(db), 0);
   const otherConnection = openStore(path);
   executeForget(otherConnection, { type: 'records', recordIds: [first.record_id, badSource.record_id] });
@@ -187,9 +200,10 @@ test('temporary mixed-scope correction keeps the durable value and applies its s
   assert.doesNotMatch(handled.text, /这次前端构建用 npm/);
   assert.match(handled.text, /以后报告先给结论/);
   assert.match(getRecord(db, current.record_id)!.content, /这次前端构建用 npm/);
-  assert.throws(() => applyExperienceBatch(db, work, {
-    changes: [replyChange('repeat', '前端构建用 npm', current, '前端构建用 npm')],
-  }), ExperienceReplyError);
+  // P2-compile-2: a change citing only the handled (blanked) clause is dropped; the clause stays uncitable.
+  const repeat = probeExperienceBatch(db, work, { changes: [replyChange('repeat', '前端构建用 npm', current, '前端构建用 npm')] });
+  assert.deepEqual(repeat.result.created, []);
+  assert.deepEqual(repeat.rows, [{ change: 'repeat', index: 0, rule: 'change_dropped', clause: 'evidence: quote' }]);
   const batch = applyExperienceBatch(db, work, { changes: [
     replyChange('npm', 'npm', mixed, '用 npm'),
     { op: 'add', id: 'format', kind: 'directive', gist: '报告先给结论', status: 'confirmed', evidence: [evidence(current, '以后报告先给结论')] },

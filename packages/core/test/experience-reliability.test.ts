@@ -6,7 +6,7 @@ import {
   prepareExperienceBatch, recall, rememberExperience, supersede, updateItem,
   type Db, type ExperienceAccess, type ItemRow, type RecordRow,
 } from '../src/index.ts';
-import { freshStore } from './helpers.ts';
+import { freshStore, probeExperienceBatch } from './helpers.ts';
 
 const BASE = Math.floor(Date.now() / 1000) - 100;
 
@@ -175,8 +175,14 @@ test('logical forget hides both versions, their source spans and cached injectio
   const batch = prepareExperienceBatch(db)!;
   assert.doesNotMatch(batch.request.user, /松林大楼|橙湾大楼/u);
   assert.match(batch.request.user, /无糖茶/u);
-  assert.throws(() => applyExperienceBatch(db, batch, { changes: [{ id: 'resurrect', op: 'add', kind: 'fact', gist: '排练地址是松林大楼', status: 'confirmed',
-    evidence: [{ record_id: oldSource.record_id, quote: '排练地址是松林大楼' }] }] }));
+  // P2-compile-2: a change citing a forgotten record is dropped, and nothing resurrects it.
+  const resurrect = probeExperienceBatch(db, batch, { changes: [{ id: 'resurrect', op: 'add', kind: 'fact', gist: '排练地址是松林大楼', status: 'confirmed',
+    evidence: [{ record_id: oldSource.record_id, quote: '排练地址是松林大楼' }] }] });
+  assert.deepEqual(resurrect.result.created, []);
+  assert.equal(resurrect.rows.length, 1);
+  assert.equal(resurrect.rows[0]!.rule, 'change_dropped');
+  assert.match(resurrect.rows[0]!.clause, /^evidence: /);
+  assert.equal(resurrect.gists.length, (db.prepare('SELECT count(*) AS n FROM items').get() as { n: number }).n);
   const recalled = recall(db, { query: '排练地址在哪？', tick: query.tick, now: query.ts, trigger: 'user_message', hybrid: {}, experience });
   assert.ok(!recalled.entries.some(({ item }) => item.item_id === old.item_id || item.item_id === current.item_id));
 });
