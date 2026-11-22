@@ -7,6 +7,9 @@ Serves `thinkingmachines/Inkling-2-Mini` from a Colab G4 (96 GB) as an OpenAI-co
 2. Paste all of `serve_inkling.py` into one cell and run it. First run takes 20-40 min (vLLM nightly install and model load, or, if that fails, a llama.cpp CUDA build plus a 27.8 GB download).
 3. It ends by printing four `LME_QWEN_*` lines and the engine and version. Then it loops and prints a status line every 4 min; leave the tab open.
 
+## Tunnel choice: Tailscale (recommended) or Cloudflare
+At the start the cell asks for a Tailscale auth key (hidden input). Create one in the Tailscale admin console (Settings > Keys; ephemeral + reusable), install Tailscale on the Mac and log in to the same tailnet, paste the key in Colab. The endpoint is then `http://100.x.y.z:8000/v1` inside the WireGuard tunnel: no 100 s cap, no public URL. Leave the prompt empty to use the Cloudflare quick tunnel. The Tailscale route uses userspace networking (Colab has no TUN device); inbound forwarding to localhost is expected to work but is untested here. Never paste the key in chat.
+
 ## Write the env file on the Mac (mode 600)
 ```bash
 mkdir -p ~/.config/valisememo
@@ -34,3 +37,6 @@ Colab: Runtime > **Disconnect and delete runtime**. Stopping the cell only ends 
 
 ## Offline test
 `DRY_RUN=1 python3 serve_inkling.py` serves a local stub instead of the model (no GPU, no tunnel); `LME_PORT`, `LME_WORK`, `LME_STATUS_EVERY_S` override defaults. Optional knobs: `LME_DSPARK=1` (recipe's speculative decoding), `LME_MAX_LEN`, `LME_VLLM_TIMEBOX_S`.
+
+## Start/stop from the Mac with the `colab` CLI (for the Test session)
+`colab/ctl.sh up` creates a G4 session (`colab new --gpu G4`), runs the cell headless in the background, waits for the endpoint and writes `~/.config/valisememo/colab.env` (mode 600, key never printed). `ctl.sh status` shows state, CU balance and the last status line; `ctl.sh down` stops the VM (`colab stop`) and removes the local raw output. `TUNNEL=tailscale TS_AUTHKEY=... ctl.sh up` uses Tailscale (the key appears in the local process arguments briefly). `up` spends compute units: run it only when the user has said go. Always `down` when finished.

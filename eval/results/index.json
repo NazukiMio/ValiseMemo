@@ -96,6 +96,12 @@
       "kind": "paired_hermes_reliability",
       "evidence": "artifact_verified",
       "record": "hermes-memory-reliability/record.json"
+    },
+    {
+      "runId": "longmemeval-2026-11-22-pilot4-colab-2026-11-22",
+      "kind": "public_benchmark",
+      "evidence": "pending_review",
+      "record": "longmemeval-2026-11-22-pilot4-colab-2026-11-22/record.json"
     }
   ]
 }

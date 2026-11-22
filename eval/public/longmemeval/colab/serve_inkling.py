@@ -4,8 +4,11 @@
 # It prints a block of `LME_QWEN_*` lines. Copy them into ~/.config/valisememo/colab.env on the Mac (see README.md).
 #
 # NOTES
+# * Tunnel: paste a Tailscale auth key at the prompt to join your tailnet (no 100 s cap, private); leave it empty to use a
+#   Cloudflare quick tunnel instead. Make the key ephemeral + reusable in the Tailscale admin console; never share it.
 # * The quick-tunnel URL (trycloudflare.com) CHANGES on every restart of this cell or of the tunnel.
 #   After any restart, update LME_QWEN_BASE_URL in the env file. The API key changes too, on every run.
+# * Headless (colab CLI, see ctl.sh): set TS_AUTHKEY=... for Tailscale or LME_TUNNEL=cloudflared to skip the prompt.
 # * Re-running the cell is safe: it kills the old server and tunnel first.
 # * The cell never returns; it prints a status line every few minutes so the runtime stays active.
 #   Stop the cell (square button) to end the loop; the server keeps running in the background.
@@ -28,6 +31,10 @@ USE_DSPARK = bool(os.environ.get('LME_DSPARK'))      # recipe's speculative deco
 KEY = secrets.token_urlsafe(24)
 LOCAL = f'http://127.0.0.1:{PORT}'
 os.makedirs(WORK, exist_ok=True)
+TS_KEY = os.environ.get('TS_AUTHKEY', '')
+if not TS_KEY and not DRY_RUN and os.environ.get('LME_TUNNEL') != 'cloudflared':                      # optional: Tailscale instead of the Cloudflare quick tunnel
+    import getpass
+    TS_KEY = getpass.getpass('Tailscale auth key (tskey-...; leave empty to use the Cloudflare quick tunnel): ').strip()
 
 
 def say(msg):
@@ -270,6 +277,27 @@ def start_tunnel():
     raise RuntimeError('cloudflared gave no URL:\n' + tail_of(log))
 
 
+TS_SOCK = '/tmp/tailscaled.sock'
+
+
+def start_tailscale(authkey):
+    """Join the user's tailnet with a userspace-networking tailscaled (Colab has no /dev/net/tun). Returns (proc, url)."""
+    log = f'{WORK}/tailscale.log'
+    if not shutil.which('tailscaled'):
+        say('installing tailscale ...')
+        sh('curl -fsSL https://tailscale.com/install.sh | sh', log)
+    proc = spawn(['tailscaled', '--tun=userspace-networking', f'--socket={TS_SOCK}', '--state=mem:'], log)
+    time.sleep(3)
+    r = subprocess.run(['tailscale', f'--socket={TS_SOCK}', 'up', f'--auth-key={authkey}', '--hostname=colab-inkling'],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError('tailscale up failed: ' + r.stderr.replace(authkey, '<key>')[-300:])
+    ip = subprocess.run(['tailscale', f'--socket={TS_SOCK}', 'ip', '-4'], capture_output=True, text=True).stdout.strip()
+    if not ip:
+        raise RuntimeError('tailscale has no IPv4 address')
+    return proc, f'http://{ip}:{PORT}'
+
+
 def print_env(url, engine):
     print('\n' + '=' * 70)
     print(f'ENGINE: {engine}')
@@ -278,7 +306,10 @@ def print_env(url, engine):
     print(f'LME_QWEN_API_KEY={KEY}')
     print(f'LME_QWEN_MODEL={MODEL}')
     print(f'LME_QWEN_MODEL_MAIN={MODEL}')
-    print('Note: Cloudflare cuts a non-streaming request after ~100 s with a 524; keep per-call thinking short.')
+    if 'trycloudflare' in url:
+        print('Note: Cloudflare cuts a non-streaming request after ~100 s with a 524; keep per-call thinking short.')
+    else:
+        print('Tailscale: the Mac must be logged in to the same tailnet. No 100 s cap. Plain http inside the WireGuard tunnel.')
     print('=' * 70 + '\n', flush=True)
 
 
@@ -301,8 +332,8 @@ def keep_alive(server, tunnel, url, engine, iterations=None):
             say('the server died. Log tail:\n' + tail_of(f'{WORK}/vllm.log' if engine.startswith('vllm') else f'{WORK}/llama.log') + '\nRerun the cell.')
             return
         if not t_alive:
-            say('tunnel died, starting a new one (the URL changes!)')
-            tunnel, url = start_tunnel()
+            say('tunnel died, starting a new one (the URL may change!)')
+            tunnel, url = start_tailscale(TS_KEY) if TS_KEY else start_tunnel()
             print_env(url, engine)
 
 
@@ -335,7 +366,7 @@ def main():
         server, engine = run_llamacpp(src, path, eng)
         if server is None:
             raise SystemExit('both engines failed; see logs in ' + WORK)
-    tunnel, url = start_tunnel()
+    tunnel, url = start_tailscale(TS_KEY) if TS_KEY else start_tunnel()
     print_env(url, engine)
     say(f'running. Status line every {STATUS_EVERY_S} s. Logs in {WORK}.')
     keep_alive(server, tunnel, url, engine)
