@@ -18,6 +18,8 @@ Branch `codex/public-benchmark` from `f9a3145` (the Hermes stages, committed 202
 
 Staff (Claude, routing in `CLAUDE-ROUTING.md`): `dev-lme` `local_f93930e0-41e5-4c3d-9c90-0a12e42c9b8f` and `dev-synth` `local_1f810a8e-cb5e-43a3-981b-c614d22000c9` (Sonnet / high; the older Dev `local_7e9e6b84-acbc-42a9-ac62-eccce9b0e82d` is idle), Test `local_798b21ff-01b0-4632-9ad4-06cd3d28c660`, Audit `local_0c370979-8936-4546-8394-a836b5fccf1c`. Contexts reset before this stage. Work happens in `/private/tmp/valise-repo-layout`.
 
+**Parked (user 2026-11-22: record, do not act yet).** [E-merge-1](handoff/reports/E-merge-1.md): the LongMemEval harness runs the Pi-baseline compile (`compile.ts`, one extract per session plus one merge per candidate, 2.43 merges per session measured), not the Hermes experience batch compile (`compile/experience.ts`, one call per batch) that `docs/hermes-experience.md` names as current. Switching the harness to the Hermes path is the likely next step before Part 1. Also measured: extract wrote Chinese gists for English sessions (all 576 merge candidates in pilot4) despite "keep the user's language". Pilots used the old path; scored runs wait.
+
 ## Hermes memory reliability (local acceptance 2026-11-21)
 
 Entry and accepted implementation are in the isolated `codex/hermes-memory-experience` worktree over `50625dc`, including the earlier uncommitted experience work. No new commit was created. The installed Hermes trial used temporary profiles. Telegram activation remains with the user.
