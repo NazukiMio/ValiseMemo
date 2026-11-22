@@ -18,6 +18,21 @@ export interface CompileRouteConfig {
   delay_seconds?: number;
   retry_attempts?: number;
   retry_delay_seconds?: number;
+  /** Output cap sent as `max_tokens`. Absent: the request carries no cap (the route default applies). */
+  max_output_tokens?: number;
+  /** `none` omits the field. Absent: `high`, as in the Hermes plugin. */
+  reasoning_effort?: 'low' | 'medium' | 'high' | 'none';
+}
+
+export const REASONING_EFFORTS = ['low', 'medium', 'high', 'none'] as const;
+
+/** Throws a clear message for an invalid compile route knob. */
+export function validateCompileRoute(c: unknown, where = 'compile'): void {
+  if (c === undefined) return;
+  if (!c || typeof c !== 'object' || Array.isArray(c)) throw new Error(`${where}: expected an object`);
+  const { max_output_tokens: m, reasoning_effort: r } = c as CompileRouteConfig;
+  if (m !== undefined && (typeof m !== 'number' || !Number.isSafeInteger(m) || m < 1)) throw new Error(`${where}.max_output_tokens: must be a positive integer, got ${JSON.stringify(m)}`);
+  if (r !== undefined && !(REASONING_EFFORTS as readonly unknown[]).includes(r)) throw new Error(`${where}.reasoning_effort: must be one of ${REASONING_EFFORTS.join(', ')}, got ${JSON.stringify(r)}`);
 }
 
 export interface AgentOptions {
@@ -111,6 +126,7 @@ export function loadServiceConfig(storePath: string): ServiceConfig {
   const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${path}: expected a JSON object`);
   validateBudgets((parsed as ServiceConfig).budgets, `${path}: budgets`);
+  validateCompileRoute((parsed as ServiceConfig).compile, `${path}: compile`);
   return parsed as ServiceConfig;
 }
 

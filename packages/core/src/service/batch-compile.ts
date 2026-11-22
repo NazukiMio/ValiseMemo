@@ -9,7 +9,7 @@
 import { applyExperienceBatch, pendingExperienceUserTurns, prepareExperienceBatch, type PreparedExperienceBatch } from '../compile/experience.ts';
 import { type Db, setFlag } from '../store/db.ts';
 import type { ModelLocation, RetrieveConfig } from '../retrieve/config.ts';
-import type { CompileRouteConfig } from './config.ts';
+import { validateCompileRoute, type CompileRouteConfig } from './config.ts';
 
 export const COMPILE_STATE_FLAG = 'service_compile_state';
 
@@ -23,6 +23,10 @@ export interface CompileRoute {
   delay: number;
   attempts: number;
   retry_delay: number;
+  /** Sent as `max_tokens`; absent means no cap in the request. */
+  max_output_tokens?: number;
+  /** `null` omits the field. Default `high`, as in Hermes. */
+  reasoning_effort?: 'low' | 'medium' | 'high' | null;
 }
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
@@ -31,6 +35,7 @@ const num = (v: unknown, d: number) => (v === undefined || v === null ? d : Numb
 
 /** Same acceptance rules as Hermes `_compile_route`; null means compile stays off. Never returns a key to print. */
 export function compileRoute(cfg: CompileRouteConfig | undefined, env: Record<string, string | undefined>): CompileRoute | null {
+  validateCompileRoute(cfg);
   const route = cfg ?? {};
   let parsed: URL;
   try {
@@ -53,13 +58,33 @@ export function compileRoute(cfg: CompileRouteConfig | undefined, env: Record<st
     delay: Math.max(0, num(route.delay_seconds, 30)),
     attempts: clamp(Math.trunc(num(route.retry_attempts, 3)), 1, 6),
     retry_delay: clamp(num(route.retry_delay_seconds, 5), 0.05, 60),
+    ...(route.max_output_tokens !== undefined ? { max_output_tokens: route.max_output_tokens } : {}),
+    ...(route.reasoning_effort !== undefined ? { reasoning_effort: route.reasoning_effort === 'none' ? null : route.reasoning_effort } : {}),
   };
+}
+
+/** What a failed reply tells us, with no content, URL or key. */
+export interface ReplyDiagnostics {
+  finish_reason?: string;
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
 }
 
 export class IncompleteBatchResponse extends Error {
   override name = 'ValueError';
-  constructor() {
+  readonly diagnostics: ReplyDiagnostics;
+  constructor(diagnostics: ReplyDiagnostics = {}) {
     super('Incomplete batch response');
+    this.diagnostics = diagnostics;
+  }
+}
+
+/** The reply was cut by the output cap (`finish_reason: "length"`). The driver splits the batch instead of retrying it whole. */
+export class CompileLengthError extends Error {
+  override name = 'CompileLengthError';
+  readonly diagnostics: ReplyDiagnostics;
+  constructor(diagnostics: ReplyDiagnostics = {}) {
+    super('Compile reply was cut by the output cap');
+    this.diagnostics = diagnostics;
   }
 }
 
@@ -73,16 +98,32 @@ export class CompileHttpError extends Error {
 }
 
 /** The request body Hermes sends through the OpenAI SDK: no temperature, reasoning_effort high, JSON object output. */
-export function batchRequestBody(route: Pick<CompileRoute, 'model'>, request: { system: string; user: string }) {
+export function batchRequestBody(route: Pick<CompileRoute, 'model' | 'max_output_tokens' | 'reasoning_effort'>, request: { system: string; user: string }) {
+  const effort = route.reasoning_effort === undefined ? 'high' : route.reasoning_effort;
   return {
     model: route.model,
-    reasoning_effort: 'high',
+    ...(effort ? { reasoning_effort: effort } : {}),
+    ...(route.max_output_tokens !== undefined ? { max_tokens: route.max_output_tokens } : {}),
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: request.system },
       { role: 'user', content: request.user },
     ],
   };
+}
+
+function replyDiagnostics(finish: unknown, usage: unknown): ReplyDiagnostics {
+  const out: ReplyDiagnostics = {};
+  if (typeof finish === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(finish)) out.finish_reason = finish;
+  if (usage && typeof usage === 'object') {
+    const u: NonNullable<ReplyDiagnostics['usage']> = {};
+    for (const k of ['prompt_tokens', 'completion_tokens', 'total_tokens'] as const) {
+      const v = (usage as Record<string, unknown>)[k];
+      if (typeof v === 'number' && Number.isFinite(v)) u[k] = v;
+    }
+    if (Object.keys(u).length) out.usage = u;
+  }
+  return out;
 }
 
 /** One model call (Hermes `_compile_json`): no redirects, no SDK retries, finish_reason must be "stop". */
@@ -97,16 +138,34 @@ export async function compileJson(route: CompileRoute, request: { system: string
     signal: AbortSignal.timeout(route.timeout * 1000),
   });
   if (!res.ok) throw new CompileHttpError(res.status);
-  const body = (await res.json()) as { choices?: { finish_reason?: string; message?: { content?: string | null } }[] };
+  const body = (await res.json()) as { choices?: { finish_reason?: string; message?: { content?: string | null } }[]; usage?: Record<string, unknown> };
   const choice = body.choices?.[0];
-  if (!choice || choice.finish_reason !== 'stop' || !choice.message?.content) throw new IncompleteBatchResponse();
+  const diagnostics = replyDiagnostics(choice?.finish_reason, body.usage);
+  if (choice?.finish_reason === 'length') throw new CompileLengthError(diagnostics);
+  if (!choice || choice.finish_reason !== 'stop' || !choice.message?.content) throw new IncompleteBatchResponse(diagnostics);
   return JSON.parse(choice.message.content);
+}
+
+/**
+ * First half, then the rest. A split point never separates an assistant row from the user row it answers
+ * when there is room to move it (a batch holds user rows and the assistant rows after them).
+ */
+export function splitPlan(sources: readonly string[]): number[] {
+  const n = sources.length;
+  let a = Math.floor(n / 2);
+  if (sources[a] === 'assistant' && a + 1 < n) a++;
+  return [a, n - a];
 }
 
 export interface CompileStateRecord {
   state: 'idle' | 'running' | 'retrying' | 'failed' | 'disabled';
   attempts: number;
   error?: string;
+  /** Of the reply that failed, when the route sent them. Never content, URL or key. */
+  finish_reason?: string;
+  usage?: ReplyDiagnostics['usage'];
+  /** A cut batch is being split: records in the batch that was cut, and the planned smaller batch sizes. */
+  split?: { from: number; plan: number[] };
   ts?: number;
 }
 
@@ -135,6 +194,8 @@ export class BatchDriver {
   #force = false;
   #retryAttempt = 0;
   #stopped = false;
+  /** Record limits for the next batches after a cut reply (first half, then the rest, recursively). Empty: default paging. */
+  #plan: number[] = [];
 
   constructor(db: Db, opts: BatchDriverOptions) {
     this.#db = db;
@@ -172,7 +233,7 @@ export class BatchDriver {
     const config = this.#compileConfig();
     const ready = force || pendingExperienceUserTurns(this.#db, config) >= this.#o.minTurns;
     for (let page = 0; page < 16; page++) {
-      const batch = prepareExperienceBatch(this.#db, { config });
+      const batch = prepareExperienceBatch(this.#db, this.#plan.length ? { config, recordLimit: this.#plan[0]! } : { config });
       this.#pending = batch;
       if (!batch) return null;
       if (batch.rewrites.length || (ready && batch.records.length)) return batch.request;
@@ -239,6 +300,8 @@ export class BatchDriver {
       await null; // let `#running` be set before a synchronous path reaches `finally`
       let advance = false;
       let error: string | null = null;
+      let diag: ReplyDiagnostics = {};
+      let split: { from: number; plan: number[] } | null = null;
       try {
         const request = this.prepare(force);
         advance = !!request && 'advance' in request;
@@ -246,21 +309,35 @@ export class BatchDriver {
           this.#state({ state: 'running', attempts: attempt });
           const reply = await compileJson(route, request as { system: string; user: string }, this.#o.fetchImpl);
           this.apply(reply);
+          this.#plan.shift();
           advance = true;
         }
         if (!request) this.#state({ state: 'idle', attempts: 0 });
       } catch (exc) {
+        const records = this.#pending?.records ?? [];
         this.#pending = null;
         const name = exc instanceof Error ? exc.name : 'Error';
         error = /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : 'Error';
+        if (exc instanceof CompileLengthError || exc instanceof IncompleteBatchResponse) diag = exc.diagnostics;
+        if (exc instanceof CompileLengthError && records.length > 1) {
+          const rest = this.#plan.slice(1);
+          this.#plan = splitPlan(records.map((r) => r.source));
+          split = { from: records.length, plan: [...this.#plan] };
+          this.#plan.push(...rest);
+        }
       } finally {
-        const retry = !!error && attempt < route.attempts;
-        if (error) this.#state({ state: retry ? 'retrying' : 'failed', attempts: attempt, error });
+        const retry = !split && !!error && attempt < route.attempts;
+        if (split) this.#state({ state: 'retrying', attempts: this.#retryAttempt, error: error!, ...diag, split });
+        else if (error) this.#state({ state: retry ? 'retrying' : 'failed', attempts: attempt, error, ...diag });
         this.#running = null;
         const reschedule = this.#reschedule;
         this.#reschedule = false;
-        this.#retryAttempt = retry ? attempt : 0;
-        if (!this.#stopped && retry) {
+        // A split is not a failed attempt: the same attempt number is tried again with smaller batches, at once.
+        this.#retryAttempt = split ? this.#retryAttempt : retry ? attempt : 0;
+        if (!this.#stopped && split) {
+          this.#force ||= force;
+          this.#arm(0);
+        } else if (!this.#stopped && retry) {
           this.#force ||= force;
           this.#arm(Math.min(60, route.retry_delay * 2 ** (attempt - 1)));
         } else if (!this.#stopped && !error && (advance || reschedule)) {

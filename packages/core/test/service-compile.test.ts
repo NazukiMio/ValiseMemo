@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import {
-  appendRecord, batchRequestBody, BatchDriver, COMPILE_STATE_FLAG, compileJson, compileRoute, getFlag, IncompleteBatchResponse,
+  appendRecord, batchRequestBody, BatchDriver, COMPILE_STATE_FLAG, compileJson, compileRoute, CompileLengthError, getFlag, IncompleteBatchResponse,
   openSession, openStore, setFlag, type CompileRoute, type Db,
 } from '../src/index.ts';
 import { freshStore } from './helpers.ts';
@@ -64,7 +64,9 @@ test('request shape matches Hermes _compile_json: model, reasoning_effort high, 
 });
 
 test('rejects finish_reason != stop and empty content the same way (ValueError "Incomplete batch response")', async () => {
-  await assert.rejects(compileJson(route(), { system: 'S', user: 'U' }, stubFetch([ok({ changes: [] }, 'length')])), IncompleteBatchResponse);
+  await assert.rejects(compileJson(route(), { system: 'S', user: 'U' }, stubFetch([ok({ changes: [] }, 'content_filter')])), IncompleteBatchResponse);
+  // `length` is the one deliberate difference from Hermes: the TS driver names it (CompileLengthError) and splits the batch.
+  await assert.rejects(compileJson(route(), { system: 'S', user: 'U' }, stubFetch([ok({ changes: [] }, 'length')])), CompileLengthError);
   await assert.rejects(compileJson(route(), { system: 'S', user: 'U' }, stubFetch([ok('')])), (e: Error) => e.name === 'ValueError' && e.message === 'Incomplete batch response');
 });
 
