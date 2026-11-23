@@ -5,6 +5,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { type Db, getFlag, openStore } from '../store/db.ts';
 import { pendingExperienceUserTurns } from '../compile/experience.ts';
+import { CUE_STATE_FLAG } from '../compile/cues.ts';
 import { COMPILE_STATE_FLAG, compileRoute } from '../service/batch-compile.ts';
 import { callService } from '../service/client.ts';
 import { budgetStatusLines, compileConfigured, loadServiceConfig, saveServiceConfig, serviceConfigPath, type ServiceConfig } from '../service/config.ts';
@@ -55,6 +56,11 @@ export async function serviceStatus(store: string, io: ServiceIo): Promise<numbe
       io.out(`WARNING:  test clock offset active (${CLOCK_OFFSET_ENV}=${daemon.clock_offset_seconds}); timestamps are shifted. Never use this outside tests.\n`);
     }
     compileStatus(db, store, cfg, io);
+    if (cfg.compile?.cues) {
+      const cs = parseState(getFlag(db, CUE_STATE_FLAG));
+      const n = (db.prepare("SELECT count(*) n FROM item_cues WHERE status = 'ok'").get() as { n: number }).n;
+      io.out(`cues:     on  ${n} items with cues${cs ? `  last pass ${cs.state}${cs.error ? ` (${cs.error})` : ''}` : ''}\n`);
+    }
     const budgetLines = budgetStatusLines(cfg);
     if (budgetLines.length) io.out(`budgets:  ${budgetLines.join(', ')}\n`);
     const p = privacyState(db);

@@ -234,7 +234,7 @@ test('persistence: a restart re-embeds nothing; a model change drops the old vec
     const otherCfg = resolveEmbedding({ ...EMBED, model: 'org/another-model' });
     const c = new VectorChannel(db2, otherCfg, { embedder: stubEmbedder() });
     c.activate();
-    assert.deepEqual(vectorTables(db2), [`item_vec_${otherCfg.key}`], 'the old model table is gone');
+    assert.deepEqual(vectorTables(db2), [`cue_vec_${otherCfg.key}`, `item_vec_${otherCfg.key}`], 'the old model tables are gone');
     const models = db2.prepare('SELECT model_key, model_name, active FROM embed_models').all() as { model_key: string; model_name: string; active: number }[];
     assert.deepEqual(models.map((m) => ({ ...m })), [{ model_key: otherCfg.key, model_name: 'org/another-model', active: 1 }]);
     assert.deepEqual(c.coverage(), { embedded: 0, eligible: 100 });
@@ -254,7 +254,7 @@ test('stale vectors: forget deletes the vector at once; a changed or superseded 
   const svc = new MemoryService(db, { embedding: EMBED }, {}, { embedder });
   const ch = svc.vectors!;
   await ch.backfill();
-  const table = vectorTables(db)[0]!;
+  const table = vectorTables(db).find((t) => t.startsWith('item_vec_'))!;
   const ids = () => (db.prepare(`SELECT item_id FROM ${table}`).all() as { item_id: string }[]).map((r) => r.item_id).sort();
   assert.deepEqual(ids(), [forgotten.item_id, changed.item_id].sort());
 
@@ -298,7 +298,7 @@ test('backfill does not write a vector for a row forgotten while its batch was b
   release();
   const r = await run;
   assert.equal(r.embedded, 1);
-  const table = vectorTables(db)[0]!;
+  const table = vectorTables(db).find((t) => t.startsWith('item_vec_'))!;
   assert.deepEqual((db.prepare(`SELECT item_id FROM ${table}`).all() as { item_id: string }[]).map((x) => x.item_id), [b.item_id]);
 });
 

@@ -112,6 +112,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     route: compileRoute(c.compile, env),
     retrieveConfig: service.retrieveConfig(agent),
     minTurns: c.compile_min_turns ?? SERVICE_DEFAULTS.compile_min_turns,
+    cues: c.compile?.cues === true,
     ...(opts.fetchImpl && { fetchImpl: opts.fetchImpl }),
   });
   const service = new MemoryService(db, cfg, {
@@ -142,7 +143,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
           const t0 = Date.now();
           const r = await ch.backfill();
           lastBackfill = { ...r, at: Math.floor(Date.now() / 1000), ms: Date.now() - t0 };
-          if (r.error || r.remaining === 0 || r.embedded === 0 || closingVectors || service.vectors !== ch) break;
+          if (r.error || r.remaining === 0 || r.embedded + r.cue_embedded === 0 || closingVectors || service.vectors !== ch) break;
           await new Promise((res) => setTimeout(res, 20));
         }
       } catch {

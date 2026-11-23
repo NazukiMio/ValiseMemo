@@ -6,6 +6,7 @@ import { currentTick } from '../store/records.ts';
 import { resolveConfig, type RetrieveConfig } from './config.ts';
 import { currentRecallRows, REWRITE_FILTER, scopeFilterFor } from './eligible.ts';
 import { queryKey, rowKey, type RecallCandidate } from './hybrid.ts';
+import { liveCues } from '../store/cues.ts';
 import { hybridTopicFrame, resolveHybridRecall, type HybridRecallConfig } from './hybrid-policy.ts';
 import { evaluateRule } from './rules.ts';
 import { score } from './score.ts';
@@ -17,7 +18,7 @@ import { estimateTokens } from './tokens.ts';
 import type { RecallEntry, RecallResult, RecallTrigger } from './types.ts';
 
 export type RecallObservation =
-  | { stage: 'candidate'; channel: 'bigrams' | 'words' | 'semantic' | 'history'; item_id: string; similarity?: number }
+  | { stage: 'candidate'; channel: 'bigrams' | 'words' | 'semantic' | 'history' | 'cue'; item_id: string; similarity?: number; via?: 'item' | 'cue' }
   | { stage: 'gate'; item_id: string; decision: 'pass' | 'ineligible' | 'intent' | 'privacy' | 'suppressed' | 'relevance' };
 
 export interface RecallOptions {
@@ -86,6 +87,12 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const excluded = new Set(input.exclude ?? []);
   const scopes = [...new Set(input.scopes ?? [])];
   const rows = currentRecallRows(db, now, scopes, !!hybrid).filter((row) => !blocked.has(row.item_id));
+  // Write-time cues (P4-cue-1) for the row's current key: indexed with the aliases, never rendered.
+  const cuesOf = liveCues(db, rows, rowKey);
+  const keysOf = (item: ItemRow): string[] => {
+    const cues = cuesOf.get(item.item_id);
+    return cues ? [...new Set([...aliasesOf(item), ...cues])] : aliasesOf(item);
+  };
 
   const isUser = input.trigger === 'user_message';
   const pastTopic = isUser ? historyTopic(query) : null;
@@ -110,14 +117,14 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   // Eligible open rows include profile items excluded from recall. Their terms gate private aliases everywhere.
   let openTerms: Set<string>[] | null = null;
   const inOpenItem = (alias: Analysis): boolean => {
-    openTerms ??= rows.filter((r) => r.visibility === 'open').map((r) => new Set(analyze(indexText(r)).terms.map((t) => t.term)));
+    openTerms ??= rows.filter((r) => r.visibility === 'open').map((r) => new Set(analyze(indexText(r, keysOf(r))).terms.map((t) => t.term)));
     const want = alias.terms.map((t) => t.term);
     return want.length > 0 && openTerms.some((set) => want.every((t) => set.has(t)));
   };
   const pool = new Map<string, Pooled>();
   for (const item of rows) {
     if (excluded.has(item.item_id)) continue;
-    const aliases = aliasesOf(item).map((text) => ({ text, analysis: analyze(text) }))
+    const aliases = keysOf(item).map((text) => ({ text, analysis: analyze(text) }))
       .filter((a) => item.visibility !== 'private' || !inOpenItem(a.analysis));
     const text = indexText(item, aliases.map((a) => a.text));
     // Equivalence uses the item's own prose. Aliases still go through the ordinary collision check.
@@ -165,6 +172,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     }
   }
   const semantic = new Map<string, number>();
+  const semanticVia = new Map<string, 'item' | 'cue'>();
   const boundQueryKey = (input.extraCandidates?.length ?? 0) > 0 ? queryKey(input.query) : undefined;
   for (const c of input.extraCandidates ?? []) {
     const pooled = pool.get(c.item_id);
@@ -174,9 +182,10 @@ export function recall(db: Db, input: RecallInput): RecallResult {
       continue;
     }
     const resemblance = hybrid ? Math.min(1, Math.max(0, c.relevance)) : c.relevance;
+    if (resemblance >= (semantic.get(c.item_id) ?? -Infinity)) semanticVia.set(c.item_id, c.via ?? 'item');
     semantic.set(c.item_id, Math.max(semantic.get(c.item_id) ?? 0, resemblance));
     matched.set(c.item_id, Math.max(matched.get(c.item_id) ?? 0, resemblance));
-    observe?.({ stage: 'candidate', channel: 'semantic', item_id: c.item_id, similarity: resemblance });
+    observe?.({ stage: 'candidate', channel: 'semantic', item_id: c.item_id, similarity: resemblance, via: c.via ?? 'item' });
   }
 
   const queryWords = hybrid ? chineseWords(query) : [];
@@ -198,7 +207,11 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     if (!hybrid || !isUser || similarity === undefined) return false;
     const { item } = pool.get(id)!;
     if (item.suppressed || item.visibility === 'sealed' || pastTopic) return false;
-    return similarity >= (item.visibility === 'private' ? hybrid.privateSimilarity : hybrid.openSimilarity);
+    const cue = semanticVia.get(id) === 'cue';
+    const threshold = item.visibility === 'private'
+      ? (cue ? hybrid.cuePrivateSimilarity : hybrid.privateSimilarity)
+      : (cue ? hybrid.cueOpenSimilarity : hybrid.openSimilarity);
+    return similarity >= threshold;
   };
 
   const relevanceFor = (id: string): number => {
@@ -253,6 +266,17 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     };
   };
 
+  // Trace only: an item whose lexical topic test passes only because of its cue keys is marked `cue`.
+  const markCueLexical = (id: string): void => {
+    if (!observe || !cuesOf.has(id) || !lexicalTopic(id)) return;
+    const { item } = pool.get(id)!;
+    const own = aliasesOf(item).map((text) => analyze(text))
+      .filter((a) => item.visibility !== 'private' || !inOpenItem(a));
+    if (!topicMatch(queryAnalysis, analyze(indexText(item, aliasesOf(item))), cfg.use_relevance_threshold, own)) {
+      observe({ stage: 'candidate', channel: 'cue', item_id: id });
+    }
+  };
+
   const groups: { entry: RecallEntry; groupScore: number; relevance: number }[] = [];
   for (const rootId of roots) {
     const childIds = childrenOf.get(rootId) ?? [];
@@ -261,11 +285,12 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     if (decision === 'pass' && !relevant(rootId) && !children.some(relevant)) decision = 'relevance';
     observe?.({ stage: 'gate', item_id: rootId, decision });
     if (decision !== 'pass') continue;
+    markCueLexical(rootId);
     const entry = toEntry(rootId);
     for (const childId of childIds) {
       const childDecision = gate(childId);
       observe?.({ stage: 'gate', item_id: childId, decision: childDecision });
-      if (childDecision === 'pass') entry.children.push(toEntry(childId));
+      if (childDecision === 'pass') { entry.children.push(toEntry(childId)); markCueLexical(childId); }
     }
     entry.children.sort(hybrid ? byRelevance : byScore);
     groups.push({

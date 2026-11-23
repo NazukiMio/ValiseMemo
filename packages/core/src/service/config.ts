@@ -23,6 +23,8 @@ export interface CompileRouteConfig {
   max_output_tokens?: number;
   /** `none` omits the field. Absent: `high`, as in the Hermes plugin. */
   reasoning_effort?: 'low' | 'medium' | 'high' | 'none';
+  /** P4-cue-1: one "applies when" cue call after each successful batch, on this route. Default false. */
+  cues?: boolean;
 }
 
 export const REASONING_EFFORTS = ['low', 'medium', 'high', 'none'] as const;
@@ -34,6 +36,8 @@ export function validateCompileRoute(c: unknown, where = 'compile'): void {
   const { max_output_tokens: m, reasoning_effort: r } = c as CompileRouteConfig;
   if (m !== undefined && (typeof m !== 'number' || !Number.isSafeInteger(m) || m < 1)) throw new Error(`${where}.max_output_tokens: must be a positive integer, got ${JSON.stringify(m)}`);
   if (r !== undefined && !(REASONING_EFFORTS as readonly unknown[]).includes(r)) throw new Error(`${where}.reasoning_effort: must be one of ${REASONING_EFFORTS.join(', ')}, got ${JSON.stringify(r)}`);
+  const cues = (c as CompileRouteConfig).cues;
+  if (cues !== undefined && typeof cues !== 'boolean') throw new Error(`${where}.cues: must be true or false, got ${JSON.stringify(cues)}`);
 }
 
 export interface AgentOptions {

@@ -5,17 +5,24 @@ export interface HybridRecallConfig {
   openSimilarity?: number;
   /** Minimum cosine similarity for private semantic topicality on a personal user turn. */
   privateSimilarity?: number;
+  /** As openSimilarity for a candidate that matched through a cue vector (`via: 'cue'`). Default: openSimilarity. */
+  cueOpenSimilarity?: number;
+  /** As privateSimilarity for a cue-vector match. Default: privateSimilarity. */
+  cuePrivateSimilarity?: number;
 }
 
-export const HYBRID_RECALL_DEFAULTS: Readonly<Required<HybridRecallConfig>> = Object.freeze({
+export const HYBRID_RECALL_DEFAULTS: Readonly<{ openSimilarity: number; privateSimilarity: number }> = Object.freeze({
   openSimilarity: 0.53,
   privateSimilarity: 0.52,
 });
 
 export function resolveHybridRecall(config: HybridRecallConfig): Required<HybridRecallConfig> {
+  const openSimilarity = config.openSimilarity ?? HYBRID_RECALL_DEFAULTS.openSimilarity;
+  const privateSimilarity = config.privateSimilarity ?? HYBRID_RECALL_DEFAULTS.privateSimilarity;
   const result = {
-    openSimilarity: config.openSimilarity ?? HYBRID_RECALL_DEFAULTS.openSimilarity,
-    privateSimilarity: config.privateSimilarity ?? HYBRID_RECALL_DEFAULTS.privateSimilarity,
+    openSimilarity, privateSimilarity,
+    cueOpenSimilarity: config.cueOpenSimilarity ?? openSimilarity,
+    cuePrivateSimilarity: config.cuePrivateSimilarity ?? privateSimilarity,
   };
   for (const [key, value] of Object.entries(result)) {
     if (!Number.isFinite(value) || value < 0 || value > 1) throw new ConfigError(`hybrid.${key} must be in [0, 1]`);

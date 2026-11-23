@@ -347,7 +347,11 @@ export class MemoryService {
         s = { item, tick: tick(), channels: new Set() };
         seen.set(o.item_id, s);
       }
-      if (o.stage === 'candidate') s.channels.add(o.channel);
+      if (o.stage === 'candidate') {
+        // `semantic:cue` = matched through a cue vector; `cue` = the lexical topic test passed only via cue keys.
+        s.channels.add(o.channel);
+        if (o.channel === 'semantic' && o.via === 'cue') s.channels.add('semantic:cue');
+      }
       else s.gate = o.decision;
     };
   }
@@ -406,8 +410,9 @@ export class MemoryService {
       if (vec) {
         // Turn-level vector state for the recall trace (no content: state, timing, counts).
         const accepted = [...seen.values()].filter((x) => x.channels.has('semantic')).length;
+        const viaCue = vec.candidates.filter((c) => c.via === 'cue').length;
         audit(this.db, 'compiler', 'recall_vector', result.injection_id, undefined,
-          { state: vec.state, ms: vec.ms, candidates: vec.candidates.length, accepted, missing: vec.missing });
+          { state: vec.state, ms: vec.ms, candidates: vec.candidates.length, accepted, missing: vec.missing, ...(viaCue && { via_cue: viaCue }) });
       }
       return { s, record: result.record, injection_id: result.injection_id };
     });

@@ -276,4 +276,17 @@ BEGIN
     WHERE session_id IN (SELECT s.session_id FROM v2_sessions s, json_each(s.profile_items) ids WHERE ids.value = NEW.item_id);
 END;
 `,
+  // P4-cue-1: write-time "applies when" cues per item (derived data: never rendered, audited or exported).
+  // Bound to the item's row key (retrieve/hybrid.ts rowKey): an edited or superseded item's cues are never used.
+  `
+CREATE TABLE item_cues (
+    item_id      TEXT PRIMARY KEY,
+    row_key      TEXT NOT NULL,
+    status       TEXT NOT NULL CHECK (status IN ('ok','failed')),
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    cues         TEXT NOT NULL DEFAULT '[]',
+    prompt_hash  TEXT NOT NULL,
+    updated_ts   INTEGER NOT NULL
+) STRICT;
+`,
 ];

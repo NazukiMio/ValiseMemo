@@ -9,6 +9,7 @@
 import { applyExperienceBatch, pendingExperienceUserTurns, prepareExperienceBatch, type PreparedExperienceBatch } from '../compile/experience.ts';
 import { type Db, setFlag } from '../store/db.ts';
 import type { ModelLocation, RetrieveConfig } from '../retrieve/config.ts';
+import { recordCuePass, runCuePass, type CuePassResult } from '../compile/cues.ts';
 import { validateCompileRoute, type CompileRouteConfig } from './config.ts';
 
 export const COMPILE_STATE_FLAG = 'service_compile_state';
@@ -127,7 +128,8 @@ function replyDiagnostics(finish: unknown, usage: unknown): ReplyDiagnostics {
 }
 
 /** One model call (Hermes `_compile_json`): no redirects, no SDK retries, finish_reason must be "stop". */
-export async function compileJson(route: CompileRoute, request: { system: string; user: string }, fetchImpl: typeof fetch = fetch): Promise<unknown> {
+export async function compileJson(route: CompileRoute, request: { system: string; user: string }, fetchImpl: typeof fetch = fetch,
+  onReply?: (diagnostics: ReplyDiagnostics) => void): Promise<unknown> {
   // The OpenAI SDK joins base_url and the path with exactly one slash.
   const url = `${route.base_url.replace(/\/+$/, '')}/chat/completions`;
   const res = await fetchImpl(url, {
@@ -143,6 +145,7 @@ export async function compileJson(route: CompileRoute, request: { system: string
   const diagnostics = replyDiagnostics(choice?.finish_reason, body.usage);
   if (choice?.finish_reason === 'length') throw new CompileLengthError(diagnostics);
   if (!choice || choice.finish_reason !== 'stop' || !choice.message?.content) throw new IncompleteBatchResponse(diagnostics);
+  onReply?.(diagnostics);
   return JSON.parse(choice.message.content);
 }
 
@@ -177,6 +180,10 @@ export interface BatchDriverOptions {
   now?: () => number;
   /** Timer seam for tests. */
   setTimer?: (fn: () => void, ms: number) => { cancel(): void };
+  /** P4-cue-1: one cue call after each successful batch (`compile.cues`, default off). */
+  cues?: boolean;
+  /** Called after every cue pass that did work (tests, the lab runner). */
+  onCuePass?: (result: CuePassResult) => void;
 }
 
 /**
@@ -226,6 +233,23 @@ export class BatchDriver {
 
   #compileConfig(): Partial<RetrieveConfig> {
     return { ...this.#o.retrieveConfig, model_location: this.#o.route?.location ?? 'cloud' };
+  }
+
+  /**
+   * The cue pass. Never throws and never touches the compile state, retries or splits. Returns whether due items
+   * remain after a pass that did not fail (the caller then re-arms; an idle store catches up one pass per arm).
+   */
+  async #cuePass(route: CompileRoute): Promise<boolean> {
+    if (!this.#o.cues) return false;
+    const strict = this.#compileConfig().privacy_mode === 'strict';
+    const result = await runCuePass(this.#db, { location: route.location, strict }, async (request) => {
+      let usage: Record<string, number> | undefined;
+      const reply = await compileJson(route, request, this.#o.fetchImpl, (d) => { usage = d.usage as Record<string, number> | undefined; });
+      return { reply, ...(usage && { usage }) };
+    }, this.#o.now ? { now: () => Math.floor(this.#o.now!() / 1000) } : {});
+    recordCuePass(this.#db, result);
+    if (result.state !== 'idle') this.#o.onCuePass?.(result);
+    return result.state !== 'failed' && result.state !== 'idle' && result.remaining > 0;
   }
 
   /** Hermes worker.ts `prepare`. */
@@ -302,6 +326,7 @@ export class BatchDriver {
       let error: string | null = null;
       let diag: ReplyDiagnostics = {};
       let split: { from: number; plan: number[] } | null = null;
+      let cueMore = false;
       try {
         const request = this.prepare(force);
         advance = !!request && 'advance' in request;
@@ -311,8 +336,15 @@ export class BatchDriver {
           this.apply(reply);
           this.#plan.shift();
           advance = true;
+          // After the batch is committed: a failure here leaves the compile result as it is.
+          await this.#cuePass(route);
         }
-        if (!request) this.#state({ state: 'idle', attempts: 0 });
+        if (!request) {
+          this.#state({ state: 'idle', attempts: 0 });
+          // Nothing to compile: an idle pass lets a store that predates cues (or had failures) catch up, one pass
+          // per arm, re-armed after the route delay while due items remain.
+          cueMore = await this.#cuePass(route);
+        }
       } catch (exc) {
         const records = this.#pending?.records ?? [];
         this.#pending = null;
@@ -343,6 +375,8 @@ export class BatchDriver {
         } else if (!this.#stopped && !error && (advance || reschedule)) {
           this.#force ||= advance;
           this.#arm(reschedule ? route.delay : 0);
+        } else if (!this.#stopped && !error && cueMore) {
+          this.#arm(route.delay);
         }
       }
     })();

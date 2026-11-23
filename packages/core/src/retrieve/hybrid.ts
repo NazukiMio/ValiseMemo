@@ -23,6 +23,8 @@ export interface RecallCandidate {
   /** Binds a builder result to the exact stored row and redacted query used by the pre-turn hook. */
   rowKey?: string;
   queryKey?: string;
+  /** Which vector matched (P4-cue-1): the item's own text or one of its cues. Picks the threshold pair. */
+  via?: 'item' | 'cue';
 }
 
 export type Embedder = (inputs: readonly string[], signal: AbortSignal) => Promise<readonly (readonly number[])[]>;
@@ -44,6 +46,7 @@ export interface IndexedDocument {
   id: string;
   key: string;
   text: string;
+  visibility: ItemRow['visibility'];
 }
 
 interface CachedVectors {
@@ -72,6 +75,7 @@ export function vectorDocuments(db: Db, options: { now?: number; scopes?: readon
     .map((item) => ({
       id: item.item_id,
       key: rowKey(item),
+      visibility: item.visibility,
       // Aliases are deliberate lexical anchors and may collide with open topics. Only embed the item's own prose.
       text: redact([item.gist, item.condition, item.kind === 'rule' ? null : item.detail].filter(Boolean).join('\n')).text
         .slice(0, EMBEDDING_LIMIT),

@@ -38,6 +38,10 @@ export interface EmbeddingConfig {
   open_similarity?: number;
   /** Minimum cosine similarity for private semantic topicality (owner test still applies). */
   private_similarity?: number;
+  /** As open_similarity, for a match through an item's write-time cue vector (P4-cue-1). */
+  cue_open_similarity?: number;
+  /** As private_similarity, for a match through a cue vector. */
+  cue_private_similarity?: number;
   /** Fail-open budget for the query embedding on a user turn, in milliseconds. */
   timeout_ms?: number;
   /** Top-k vector candidates handed to recall. */
@@ -56,6 +60,8 @@ export interface ResolvedEmbedding {
   trust_remote_code: boolean;
   open_similarity: number;
   private_similarity: number;
+  cue_open_similarity: number;
+  cue_private_similarity: number;
   timeout_ms: number;
   limit: number;
   endpoint?: string;
@@ -70,7 +76,8 @@ type Preset = Omit<ResolvedEmbedding, 'key' | 'endpoint' | 'sidecar'>;
 
 /**
  * Lab operating point (P2-recall-1): open 0.375 at p0 and p800; private is the lab's open threshold minus 0.01
- * (0.365), as the lab runner applied it. Licence CC-BY-NC-4.0: non-commercial use only.
+ * (0.365), as the lab runner applied it. Cue vectors: the lab's lex+cue+vec p0 point 0.450, private 0.440 (minus 0.01).
+ * Licence CC-BY-NC-4.0: non-commercial use only.
  */
 export const JINA_V5_SMALL: Readonly<Preset> = Object.freeze({
   model: 'jinaai/jina-embeddings-v5-text-small',
@@ -80,6 +87,8 @@ export const JINA_V5_SMALL: Readonly<Preset> = Object.freeze({
   trust_remote_code: true,
   open_similarity: 0.375,
   private_similarity: 0.365,
+  cue_open_similarity: 0.45,
+  cue_private_similarity: 0.44,
   timeout_ms: 400,
   limit: 50,
 });
@@ -93,6 +102,8 @@ export const QWEN3_0_6B: Readonly<Preset> = Object.freeze({
   trust_remote_code: false,
   open_similarity: 0.53,
   private_similarity: 0.52,
+  cue_open_similarity: 0.53,
+  cue_private_similarity: 0.52,
   timeout_ms: 400,
   limit: 50,
 });
@@ -103,6 +114,7 @@ export const EMBEDDING_PRESETS: Readonly<Record<EmbeddingPresetName, Readonly<Pr
 });
 
 const KEYS = ['preset', 'model', 'dim', 'query', 'document', 'trust_remote_code', 'open_similarity', 'private_similarity',
+  'cue_open_similarity', 'cue_private_similarity',
   'timeout_ms', 'limit', 'endpoint', 'sidecar'] as const;
 
 export class EmbeddingConfigError extends Error {
@@ -202,6 +214,8 @@ export function resolveEmbedding(raw: unknown, where = 'embedding'): ResolvedEmb
     trust_remote_code: trust,
     open_similarity: unit(c.open_similarity ?? preset.open_similarity, `${where}.open_similarity`),
     private_similarity: unit(c.private_similarity ?? preset.private_similarity, `${where}.private_similarity`),
+    cue_open_similarity: unit(c.cue_open_similarity ?? preset.cue_open_similarity, `${where}.cue_open_similarity`),
+    cue_private_similarity: unit(c.cue_private_similarity ?? preset.cue_private_similarity, `${where}.cue_private_similarity`),
     timeout_ms: timeout,
     limit,
     ...(c.endpoint !== undefined && { endpoint: c.endpoint }),
