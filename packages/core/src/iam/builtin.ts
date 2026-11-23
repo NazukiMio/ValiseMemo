@@ -25,6 +25,8 @@ export const MAIN_LEGACY: PolicyGroup = {
   name: 'main-legacy',
   statements: [
     { sid: 'deny-sealed', effect: 'deny', actions: ['memory:Read', 'memory:Forget'], resource: { visibility: 'sealed' } },
+    // The care surface (IAM-1 B) is for private items only: open ones are in the resident profile. Inert in legacy.
+    { sid: 'care-not-open', effect: 'deny', actions: ['memory:Read'], resource: { visibility: 'open' }, context: { surface: 'care' } },
     { sid: 'open', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'open' }, context: { markedSource: false } },
     { sid: 'private-topic', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'private' }, context: { surface: 'turn', topical: true, ownerProof: 'none', frameBlocks: false } },
     { sid: 'private-owner-task', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'private' }, context: { surface: 'turn', topical: true, ownerProof: 'proved', strictCloud: false } },
@@ -35,11 +37,47 @@ export const MAIN_LEGACY: PolicyGroup = {
   ],
 };
 
+const replaceTurnPrivate = (name: string, extra: PolicyGroup['statements']): PolicyGroup => ({
+  name,
+  statements: [
+    ...MAIN_LEGACY.statements.filter((s) => s.sid !== 'private-topic' && s.sid !== 'private-owner-task'),
+    // §11.8 R1: in main's one-to-one session a private item passes on topicality alone (lexical, or semantic at
+    // the private threshold). No owner proof. Still blocked when the frame is about another person, general
+    // information or a writing sample, and under strict privacy with a non-local model (today's behaviour).
+    { sid: 'private-topic', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'private' }, context: { surface: 'turn', topical: true, frameBlocks: false, strictCloud: false } },
+    ...extra,
+  ],
+});
+
+/** R1 (`privacy.main_policy: topic`). */
+export const MAIN_TOPIC: PolicyGroup = replaceTurnPrivate('main-topic', []);
+
+/**
+ * R2 (`privacy.main_policy: care`, the default): R1 plus the private care area (§11.8), whose selection is the lab
+ * P5 rule: confirmed private user items whose category is health or trauma, or whose kind is boundary or
+ * directive. The non-IAM filters (confirmed, current, global, not suppressed, not queued, not forgotten) are in
+ * retrieve/care.ts; sealed is denied above.
+ */
+export const MAIN_CARE: PolicyGroup = replaceTurnPrivate('main-care', [
+  { sid: 'care-category', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'private', subject: 'user', category: ['health', 'trauma'] }, context: { surface: 'care', strictCloud: false } },
+  { sid: 'care-kind', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'private', subject: 'user', kind: ['boundary', 'directive'] }, context: { surface: 'care', strictCloud: false } },
+]);
+
+export type MainPolicy = 'care' | 'topic' | 'legacy';
+export const MAIN_POLICIES: readonly MainPolicy[] = ['care', 'topic', 'legacy'];
+
 export const OWNER: Principal = { id: 'owner', kind: 'owner', groups: [OWNER_GROUP] };
+/** `main` under the legacy group: the default for every caller that does not choose (Hermes, v1 hooks, MCP). */
 export const MAIN: Principal = { id: 'main', kind: 'admin', groups: [MAIN_LEGACY] };
+const MAIN_BY_POLICY: Readonly<Record<MainPolicy, Principal>> = {
+  legacy: MAIN,
+  topic: { id: 'main', kind: 'admin', groups: [MAIN_TOPIC] },
+  care: { id: 'main', kind: 'admin', groups: [MAIN_CARE] },
+};
+export const mainPrincipal = (policy: MainPolicy): Principal => MAIN_BY_POLICY[policy];
 
 /** §11.6 rule 5: actions no non-owner may ever grant. memory:Relabel counts unless the statement limits it to tighten. */
 export const HIGH_RISK_ACTIONS = ['memory:Unseal', 'memory:Export', 'memory:BulkForget', 'egress:Cloud', 'audit:Write'] as const;
 
-export const BUILTIN_GROUPS: readonly PolicyGroup[] = [OWNER_GROUP, MAIN_LEGACY];
+export const BUILTIN_GROUPS: readonly PolicyGroup[] = [OWNER_GROUP, MAIN_LEGACY, MAIN_TOPIC, MAIN_CARE];
 export const BUILTIN_PRINCIPALS: readonly Principal[] = [OWNER, MAIN];

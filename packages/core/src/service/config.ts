@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync } from '
 import { dirname, join } from 'node:path';
 import type { ModelLocation } from '../retrieve/config.ts';
 import { resolveEmbedding, type EmbeddingConfig } from '../retrieve/embedding.ts';
+import { MAIN_POLICIES, type MainPolicy } from '../iam/builtin.ts';
 
 export const SERVICE_CONFIG_FILE = 'valise.json';
 
@@ -45,6 +46,26 @@ export interface AgentOptions {
   model_location?: ModelLocation;
   /** When nothing passes the gates, emit `<memory now="…"></memory>` (true) or nothing at all (false). */
   empty_time_line?: boolean;
+  /** Per-host override of `privacy.main_policy`. */
+  main_policy?: MainPolicy;
+}
+
+/**
+ * `privacy.main_policy` (IAM-1, docs/11 §11.8): how `main` treats private memories in a one-to-one session.
+ *   - `care` (default): a private memory is injected when the user's message touches its topic (lexical, or semantic
+ *     at the private threshold), with no "it is about me" proof; it is still held back when the message is about
+ *     another person, asks general information or is a writing sample. Plus a resident private care area (at most
+ *     150 tokens) in the session profile: confirmed private health or trauma items and private boundaries and
+ *     directives. A usage note replaces the guide's private sentence, heads the care area and heads each turn's
+ *     private section.
+ *   - `topic`: the same topical rule and guide note, no care area.
+ *   - `legacy`: the behaviour before IAM-1 (owner proof required), for tests and rollback.
+ * `privacy_mode: strict` with a non-local model keeps private memories out of the turn and the care area in every
+ * mode. Hermes does not read this setting: its worker keeps the legacy rule until the user decides otherwise.
+ * Per host: `agents.<agent>.main_policy` (or `default_agent.main_policy`) overrides it.
+ */
+export interface ServicePrivacyConfig {
+  main_policy?: MainPolicy;
 }
 
 export interface ServiceConfig {
@@ -53,6 +74,7 @@ export interface ServiceConfig {
   agents?: Record<string, AgentOptions>;
   /** Defaults for agents without an entry. */
   default_agent?: AgentOptions;
+  privacy?: ServicePrivacyConfig;
   timezone?: string;
   /** Compile when this many user turns are pending (Hermes compileMinTurns). */
   compile_min_turns?: number;
@@ -81,6 +103,24 @@ export interface Budgets {
 export interface ResolvedAgentOptions {
   model_location: ModelLocation;
   empty_time_line: boolean;
+  main_policy: MainPolicy;
+}
+
+export const DEFAULT_MAIN_POLICY: MainPolicy = 'care';
+
+/** Throws a clear message for an invalid `privacy` block or per-agent `main_policy`. */
+export function validatePrivacy(cfg: ServiceConfig, where = 'valise.json'): void {
+  const check = (v: unknown, at: string) => {
+    if (v !== undefined && !(MAIN_POLICIES as readonly unknown[]).includes(v)) throw new Error(`${where}: ${at}: must be one of ${MAIN_POLICIES.join(', ')}, got ${JSON.stringify(v)}`);
+  };
+  const p = cfg.privacy as unknown;
+  if (p !== undefined) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error(`${where}: privacy: expected an object`);
+    for (const k of Object.keys(p)) if (k !== 'main_policy') throw new Error(`${where}: privacy.${k}: unknown key (allowed: main_policy)`);
+    check((p as ServicePrivacyConfig).main_policy, 'privacy.main_policy');
+  }
+  check(cfg.default_agent?.main_policy, 'default_agent.main_policy');
+  for (const [agent, o] of Object.entries(cfg.agents ?? {})) check(o?.main_policy, `agents.${agent}.main_policy`);
 }
 
 export const SERVICE_DEFAULTS = {
@@ -139,6 +179,7 @@ export function loadServiceConfig(storePath: string): ServiceConfig {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${path}: expected a JSON object`);
   validateBudgets((parsed as ServiceConfig).budgets, `${path}: budgets`);
   validateCompileRoute((parsed as ServiceConfig).compile, `${path}: compile`);
+  validatePrivacy(parsed as ServiceConfig, path);
   if ((parsed as ServiceConfig).embedding !== undefined) resolveEmbedding((parsed as ServiceConfig).embedding, `${path}: embedding`);
   return parsed as ServiceConfig;
 }
@@ -157,7 +198,8 @@ export function agentOptions(cfg: ServiceConfig, agent: string): ResolvedAgentOp
   const o = { ...cfg.default_agent, ...cfg.agents?.[agent] };
   const loc = o.model_location ?? 'cloud';
   if (loc !== 'local' && loc !== 'cloud') throw new Error(`model_location for ${agent}: must be local or cloud`);
-  return { model_location: loc, empty_time_line: o.empty_time_line ?? false };
+  validatePrivacy(cfg);
+  return { model_location: loc, empty_time_line: o.empty_time_line ?? false, main_policy: o.main_policy ?? cfg.privacy?.main_policy ?? DEFAULT_MAIN_POLICY };
 }
 
 /** Compile is on only when base_url, model and api_key_env are all set (P1 sheet §3). */

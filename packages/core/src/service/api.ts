@@ -19,7 +19,8 @@ import { frozenProfile, profilePicks, type FrozenProfile } from '../compile/prof
 import { experienceForbiddenIds } from '../store/experience.ts';
 import { HandleMap, neutralizeTags, oneLine, renderMemoryBlock, STATIC_INSTRUCTIONS } from '../retrieve/render.ts';
 import { canRead, evaluate } from '../iam/policy.ts';
-import { MAIN } from '../iam/builtin.ts';
+import { MAIN, mainPrincipal, type MainPolicy } from '../iam/builtin.ts';
+import { careText, dropNoteOnlySection, mainGuide, noteTurnBlock, selectCare, withCare } from '../retrieve/care.ts';
 import { recall, type RecallObservation } from '../retrieve/recall.ts';
 import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { scoreParts } from '../retrieve/score.ts';
@@ -217,14 +218,36 @@ export class MemoryService {
     return { profile: lines.join('\n'), snapshot_id: null, profileItemIds: ids };
   }
 
-  /** The session's frozen profile; recomputed only after a forget or a visibility restriction (Hermes #frozen). */
-  #frozen(sessionId: string): V2Session {
+  /** main's private-memory policy for this host (`privacy.main_policy`, IAM-1). */
+  #mainPolicy(agent: string): MainPolicy {
+    return agentOptions(this.cfg, agent).main_policy;
+  }
+
+  /** privacy_mode strict with a non-local model: the care area and topical private recall stay off. */
+  #strictCloud(agent: string): boolean {
+    const config = this.retrieveConfig(agent);
+    return resolveConfig(config).privacy_mode === 'strict' && (config.model_location ?? 'cloud') !== 'local';
+  }
+
+  /**
+   * The session's frozen profile; recomputed only after a forget or a visibility restriction (Hermes #frozen).
+   * Under the `care` policy the private care area (retrieve/care.ts) is frozen with it, and its items join
+   * `profile_items`, so turn recall never repeats them.
+   */
+  #frozen(sessionId: string, now = nowTs()): V2Session {
     const read = () => this.db.prepare('SELECT * FROM v2_sessions WHERE session_id = ?').get(sessionId) as unknown as V2Session;
     const prev = read();
     if (prev.generation === forgetGeneration(this.db)) return prev;
     const p = this.#profile();
+    let profile = p.profile.trim() ? renderProfile(neutralizeTags(p.profile)) : '';
+    let ids = p.profileItemIds;
+    if (this.#mainPolicy(prev.agent) === 'care' && !this.#strictCloud(prev.agent)) {
+      const care = selectCare(this.db, mainPrincipal('care'), now);
+      profile = withCare(profile, careText(care));
+      ids = [...ids, ...care.items.map((i) => i.item_id)];
+    }
     this.db.prepare(`UPDATE v2_sessions SET profile = ?, snapshot_id = ?, profile_items = ?, generation = ? WHERE session_id = ?`)
-      .run(p.profile.trim() ? renderProfile(neutralizeTags(p.profile)) : '', p.snapshot_id, JSON.stringify(p.profileItemIds), forgetGeneration(this.db), sessionId);
+      .run(profile, p.snapshot_id, JSON.stringify(ids), forgetGeneration(this.db), sessionId);
     return read();
   }
 
@@ -245,11 +268,11 @@ export class MemoryService {
           WHERE v.agent = ? AND s.end_ts IS NOT NULL AND s.compiled = 0 LIMIT 1`).get(agent);
       }
       this.#touch(cur.session_id, now);
-      return this.#frozen(cur.session_id);
+      return this.#frozen(cur.session_id, now);
     });
     if (ended) this.events.batchRecommended?.();
-    // profile_tokens 0 means no memory at all: not even the guide is sent.
-    const context = this.budgets.profile_tokens === 0 ? '' : [STATIC_INSTRUCTIONS, s.profile].filter(Boolean).join('\n\n');
+    // profile_tokens 0 means no resident profile and no guide; only a care area (when there is one) is sent then.
+    const context = this.budgets.profile_tokens === 0 ? s.profile : [mainGuide(this.#mainPolicy(s.agent)), s.profile].filter(Boolean).join('\n\n');
     return { session_id: s.handle, context };
   }
 
@@ -316,11 +339,12 @@ export class MemoryService {
       this.db.prepare('UPDATE injections SET rendered = ?, token_estimate = ? WHERE injection_id = ?').run(fitted, estimateTokens(fitted), injectionId);
       if (cut === 'max_chars') audit(this.db, 'compiler', 'injection_cut', injectionId, null, { budget_tokens: budgets.turn_tokens, chars: block.length });
     }
-    return { context: CONTENT_TAGS.test(fitted) ? fitted : '', injection_id: injectionId, ...(cut === 'max_chars' && { cut }) };
+    const kept = dropNoteOnlySection(fitted);
+    return { context: CONTENT_TAGS.test(kept) ? kept : '', injection_id: injectionId, ...(cut === 'max_chars' && { cut }) };
   }
 
   /** Score parts and gate for each logged item, from what recall observed before use counts changed. */
-  #trace(injectionId: string, trigger: InjectedItemTrace['trigger'], seen: Map<string, { item: ItemRow; tick: number; channels: Set<string>; gate?: string }>, cfg: RetrieveConfig): void {
+  #trace(injectionId: string, trigger: InjectedItemTrace['trigger'], seen: Map<string, { item: ItemRow; tick: number; channels: Set<string>; gate?: string }>, cfg: RetrieveConfig, privateGate = 'private:owner-topic'): void {
     const row = this.db.prepare('SELECT item_ids FROM injections WHERE injection_id = ?').get(injectionId) as { item_ids: string } | undefined;
     if (!row) return;
     const items = (JSON.parse(row.item_ids) as InjectedItemTrace[]).map((x): InjectedItemTrace => {
@@ -332,7 +356,7 @@ export class MemoryService {
       const round = (n: number) => Math.round(n * 1000) / 1000;
       return {
         ...x, trigger,
-        gate: x.visibility === 'private' ? 'private:owner-topic' : 'open:relevance',
+        gate: x.visibility === 'private' ? privateGate : 'open:relevance',
         channels: [...s.channels],
         parts: { importance: round(p.importance), evidence: round(p.evidence), use: round(p.use), recency: round(p.recency), relevance: round(relevance) },
       };
@@ -389,7 +413,8 @@ export class MemoryService {
         s = this.db.prepare('SELECT * FROM v2_sessions WHERE session_id = ?').get(next) as unknown as V2Session;
       }
       this.#touch(s.session_id, now);
-      s = this.#frozen(s.session_id);
+      s = this.#frozen(s.session_id, now);
+      const policy = this.#mainPolicy(s.agent);
       const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
       const profileItemIds = JSON.parse(s.profile_items) as string[];
       const previousUserRecordId = this.#lastUserRecord(s.session_id);
@@ -403,12 +428,16 @@ export class MemoryService {
           ...(vec?.candidates.length && { extraCandidates: vec.candidates }),
           observe: this.#observer(seen, tickNow),
           experience: { authorized: true, modelLocation: config.model_location ?? 'cloud', ...(previousUserRecordId && { previousUserRecordId }) },
+          // §11.8: under topic and care, main reads private memory on topicality; the owner channel stays for its
+          // other duties (forgotten and sensitive items, session directives, the private-injection mark).
+          principal: mainPrincipal(policy),
+          ...(policy !== 'legacy' && { ownerTaskRewrite: false }),
         },
       });
       this.db.prepare('UPDATE v2_sessions SET handles = ? WHERE session_id = ?').run(JSON.stringify(handles.export()), s.session_id);
       this.db.prepare('UPDATE records SET source_agent = ? WHERE record_id = ?').run(s.agent, result.record.record_id);
       this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id) VALUES (?, ?, ?)').run(result.record.record_id, s.session_id, result.injection_id);
-      this.#trace(result.injection_id, 'user_message', seen, resolveConfig(config));
+      this.#trace(result.injection_id, 'user_message', seen, resolveConfig(config), policy === 'legacy' ? 'private:owner-topic' : 'private:topic');
       if (vec) {
         // Turn-level vector state for the recall trace (no content: state, timing, counts).
         const accepted = [...seen.values()].filter((x) => x.channels.has('semantic')).length;
@@ -433,7 +462,9 @@ export class MemoryService {
     )).join('\n') + '\n</corrections>\n' : '';
     const receipt = remember === 'remembered' ? '<memory-action>Explicit remember was saved.</memory-action>\n' :
       remember ? '<memory-action>Explicit remember is unconfirmed. Use memory_remember if the request is unambiguous.</memory-action>\n' : '';
-    const raw = injection?.rendered ?? '';
+    const rendered = injection?.rendered ?? '';
+    // Under `care` the usage note heads the turn's private section (the lab R2 placement).
+    const raw = this.#mainPolicy(s.agent) === 'care' ? noteTurnBlock(rendered) : rendered;
     const block = raw ? raw.replace('</memory>', `${notes}${receipt}</memory>`) : '';
     return this.#finish(s.agent, block, now, injection ? injectionId : null);
   }

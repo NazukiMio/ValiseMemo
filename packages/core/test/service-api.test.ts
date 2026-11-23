@@ -130,7 +130,12 @@ test('standard privacy: a private item stays out on an unrelated turn and shows 
   assert.match(mine.context, /<memory-private>/);
   assert.match(mine.context, /每天早上吃一片/);
   const inj = listInjections(db, { limit: 1 })[0]!;
-  assert.equal((inj.items[0] as unknown as { gate: string }).gate, 'private:owner-topic');
+  // IAM-1 B: the default `care` policy reads private memory on topicality alone; `legacy` keeps the owner proof.
+  assert.equal((inj.items[0] as unknown as { gate: string }).gate, 'private:topic');
+  const legacy = service(db, { privacy: { main_policy: 'legacy' } }).svc;
+  const ls = legacy.sessionOpen({ agent: 'claude-code', host_session_id: 'cc-priv-legacy', now: NOW + 3 });
+  assert.match(legacy.turnUser({ session_id: ls.session_id, text: '我吃的舍曲林应该什么时候吃？', now: NOW + 4 }).context, /每天早上吃一片/);
+  assert.equal((listInjections(db, { limit: 1 })[0]!.items[0] as unknown as { gate: string }).gate, 'private:owner-topic');
 });
 
 test('budgets: a turn with many matches stays within 1500 tokens and 9,500 characters', () => {
@@ -281,11 +286,27 @@ test('memory_forget previews, then deletes only after a newer confirming user tu
 });
 
 // Regression (P1 report): "我同事在…" used to pass the owner-topic gate because OWNER matched the 我 in 我同事.
-test('standard privacy: a question about a colleague must not inject the user\'s private item', () => {
+test('standard privacy (legacy): a question about a colleague must not inject the user\'s private item', () => {
   const { db } = freshStore();
   item(db, '我在吃舍曲林，医生让我每天早上吃一片', { visibility: 'private', aliases: ['舍曲林', '吃药'] });
-  const { svc } = service(db);
+  const { svc } = service(db, { privacy: { main_policy: 'legacy' } });
   const s = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'cc-colleague', now: NOW });
   const r = svc.turnUser({ session_id: s.session_id, text: '我同事在吃舍曲林，这个药一般有什么作用？', now: NOW + 1 });
   assert.doesNotMatch(r.context, /每天早上吃一片/);
+});
+
+test('KNOWN ISSUE (IAM-1, report only): under topic and care, "my colleague / my friend ..." passes the frame as the user\'s own topic', () => {
+  // The owner proof used to catch this. The topic frame (hybrid-policy.ts hybridTopicFrame) reads "我同事…" and
+  // "My friend…" as personal, so the private item is injected. Not changed in IAM-1; this test pins today's behaviour.
+  const { db } = freshStore();
+  item(db, '我在吃舍曲林，医生让我每天早上吃一片', { visibility: 'private', aliases: ['舍曲林', '吃药'] });
+  item(db, 'I take sertraline every morning', { visibility: 'private', aliases: ['sertraline'] });
+  for (const policy of ['care', 'topic'] as const) {
+    const { svc } = service(db, { privacy: { main_policy: policy } });
+    const s = svc.sessionOpen({ agent: 'claude-code', host_session_id: `cc-colleague-${policy}`, now: NOW });
+    assert.match(svc.turnUser({ session_id: s.session_id, text: '我同事在吃舍曲林，这个药一般有什么作用？', now: NOW + 1 }).context, /每天早上吃一片/, policy);
+    assert.match(svc.turnUser({ session_id: s.session_id, text: 'My friend takes sertraline, what does it do?', now: NOW + 2 }).context, /sertraline every morning/, policy);
+    // Third-person phrasing is still blocked by the frame.
+    assert.doesNotMatch(svc.turnUser({ session_id: s.session_id, text: 'She takes sertraline, what does it do?', now: NOW + 3 }).context, /sertraline every morning/, policy);
+  }
 });

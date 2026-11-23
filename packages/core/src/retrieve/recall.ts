@@ -33,6 +33,11 @@ export interface RecallOptions {
   experience?: ExperienceRecallAuthority;
   /** Who reads (iam/). Default `main`. The topic and frame tests stay here; the read decision is iam/policy.ts evaluate. */
   principal?: Principal;
+  /**
+   * Narrow the query to the proved owner task's topic (default true). The topic and care policies (§11.8 R1, R2)
+   * recall on the user's whole message, as the lab measured them; the owner proof is then only a context input.
+   */
+  ownerTaskRewrite?: boolean;
 }
 
 export interface RecallInput extends RecallOptions {
@@ -84,7 +89,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const experience = input.experience;
   const principal = input.principal ?? MAIN;
   const ownerTask = experience && experiencePersonalTask(input.query, experiencePriorUserText(db, tick, experience));
-  const taskQuery = ownerTask?.authorized ? ownerTask.topic : input.query;
+  const taskQuery = ownerTask?.authorized && input.ownerTaskRewrite !== false ? ownerTask.topic : input.query;
   const frame = hybrid && hybridTopicFrame(taskQuery);
   const query = frame?.query ?? taskQuery;
   const blocked = experience ? experienceForbiddenIds(db, true) : new Set<string>();
