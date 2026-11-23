@@ -289,4 +289,27 @@ CREATE TABLE item_cues (
     updated_ts   INTEGER NOT NULL
 ) STRICT;
 `,
+  // IAM-1: the privacy category the compile already parses is stored (nullable: items written before IAM-1 keep
+  // null, no backfill), and owner-created roles and policy groups (iam/store.ts). Built-in principals are code.
+  `
+ALTER TABLE items ADD COLUMN category TEXT CHECK (category IS NULL OR category IN ('health','money','intimacy','trauma','others'));
+CREATE TABLE iam_policy_groups (
+    name        TEXT PRIMARY KEY,
+    body        TEXT NOT NULL,
+    created_by  TEXT NOT NULL,
+    created_ts  INTEGER NOT NULL
+) STRICT;
+CREATE TABLE iam_roles (
+    name        TEXT PRIMARY KEY,
+    created_by  TEXT NOT NULL,
+    created_ts  INTEGER NOT NULL
+) STRICT;
+CREATE TABLE iam_role_policies (
+    role        TEXT NOT NULL REFERENCES iam_roles(name) ON DELETE CASCADE,
+    policy      TEXT NOT NULL REFERENCES iam_policy_groups(name) ON DELETE CASCADE,
+    attached_by TEXT NOT NULL,
+    attached_ts INTEGER NOT NULL,
+    PRIMARY KEY (role, policy)
+) STRICT;
+`,
 ];

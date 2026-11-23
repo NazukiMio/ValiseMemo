@@ -656,6 +656,7 @@ async function applyCandidate(db: Db, client: ModelClient, c: Candidate, now: nu
     ...(visibility !== 'open' && { visibility }),
     ...(c.aliases.length && { aliases: c.aliases }),
     evidence: ev.map((r) => r.record_id),
+    ...(c.category && { category: c.category }),
   };
 
   // Retry after an aborted run (M-final F10): this candidate may already be in the store.

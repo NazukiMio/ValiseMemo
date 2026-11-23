@@ -16,6 +16,8 @@ import { historyAnchor, historyTopic, supportsHistoryValue } from './history.ts'
 import { renderEntryLines } from './render.ts';
 import { estimateTokens } from './tokens.ts';
 import type { RecallEntry, RecallResult, RecallTrigger } from './types.ts';
+import { canRead, evaluate, type Principal } from '../iam/policy.ts';
+import { MAIN } from '../iam/builtin.ts';
 
 export type RecallObservation =
   | { stage: 'candidate'; channel: 'bigrams' | 'words' | 'semantic' | 'history' | 'cue'; item_id: string; similarity?: number; via?: 'item' | 'cue' }
@@ -29,6 +31,8 @@ export interface RecallOptions {
   observe?: (observation: RecallObservation) => void;
   /** Host-verified Hermes policy. Legacy recall keeps its existing behavior. */
   experience?: ExperienceRecallAuthority;
+  /** Who reads (iam/). Default `main`. The topic and frame tests stay here; the read decision is iam/policy.ts evaluate. */
+  principal?: Principal;
 }
 
 export interface RecallInput extends RecallOptions {
@@ -78,6 +82,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const now = input.now ?? Math.floor(Date.now() / 1000);
   const tick = input.tick ?? currentTick(db);
   const experience = input.experience;
+  const principal = input.principal ?? MAIN;
   const ownerTask = experience && experiencePersonalTask(input.query, experiencePriorUserText(db, tick, experience));
   const taskQuery = ownerTask?.authorized ? ownerTask.topic : input.query;
   const frame = hybrid && hybridTopicFrame(taskQuery);
@@ -96,16 +101,18 @@ export function recall(db: Db, input: RecallInput): RecallResult {
 
   const isUser = input.trigger === 'user_message';
   const pastTopic = isUser ? historyTopic(query) : null;
-  const anchor = pastTopic ? historyAnchor(rows, pastTopic, cfg.use_relevance_threshold, now) : null;
+  const historyReadable = (item: ItemRow): boolean => canRead(principal, item, { surface: 'history' });
+  const anchor = pastTopic ? historyAnchor(rows, pastTopic, cfg.use_relevance_threshold, now, historyReadable) : null;
   // Follow one link. An ineligible or forgotten predecessor cannot select an older version.
-  const predecessor = anchor?.supersedes_id && !excluded.has(anchor.supersedes_id)
+  const predecessorRow = anchor?.supersedes_id && !excluded.has(anchor.supersedes_id)
     ? db.prepare(
       `SELECT * FROM items WHERE item_id = ? AND kind = 'fact' AND status = 'superseded'
-       AND visibility = 'open' AND suppressed = 0 AND parent_id IS NULL AND valid_to_ts <= ?
+       AND suppressed = 0 AND parent_id IS NULL AND valid_to_ts <= ?
        AND (valid_from_ts IS NULL OR valid_from_ts <= valid_to_ts)
        AND ${REWRITE_FILTER} AND ${scopeFilterFor(scopes)}`,
     ).get(anchor.supersedes_id, now, ...scopes) as ItemRow | undefined
     : undefined;
+  const predecessor = predecessorRow && historyReadable(predecessorRow) ? predecessorRow : undefined;
   const previous = predecessor && !blocked.has(predecessor.item_id) && pastTopic && supportsHistoryValue(pastTopic, predecessor) ? predecessor : undefined;
   if (predecessor) observe?.({ stage: 'candidate', channel: 'history', item_id: predecessor.item_id });
 
@@ -243,12 +250,20 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     const { item } = pool.get(id)!;
     if (frame && !query) return 'intent';
     const direct = isUser && lexicalTopic(id);
-    // Sealed is never injected. Existing direct evidence can still recover a suppressed item.
-    if (item.visibility === 'sealed') return 'privacy';
+    // The read decision is the policy's (iam/builtin.ts main-legacy encodes the rules that stood here). This
+    // function supplies the context: the topic test, the owner-task proof, the frame and the route.
+    const readable = evaluate(principal, 'memory:Read', item, {
+      surface: 'turn',
+      topical: item.visibility !== 'open' && (direct || semanticTopic(id)),
+      ownerProof: experience ? (ownerTask?.authorized ? 'proved' : 'unproved') : 'none',
+      frameBlocks: !!(frame && !frame.personal),
+      strictCloud: !!experience && cfg.privacy_mode === 'strict' && experience.modelLocation !== 'local',
+    }).allow;
+    // A denied sealed item reports privacy before suppression, as before. Direct evidence can still recover a
+    // suppressed item.
+    if (!readable && item.visibility === 'sealed') return 'privacy';
     if (item.suppressed && (!direct || (frame && !frame.personal))) return 'suppressed';
-    if (item.visibility === 'private' && experience && (!ownerTask?.authorized || (cfg.privacy_mode === 'strict' && experience.modelLocation !== 'local'))) return 'privacy';
-    if (item.visibility === 'private' &&
-        (!(direct || semanticTopic(id)) || (frame && !frame.personal && !experience))) return 'privacy';
+    if (!readable) return 'privacy';
     return 'pass';
   };
   const relevant = (id: string): boolean => !hybrid || relevanceFor(id) > 0;
@@ -356,7 +371,8 @@ export function recall(db: Db, input: RecallInput): RecallResult {
         const p = pool.get(item_id);
         if (!p || shown.has(item_id) || p.item.parent_id !== null || p.item.suppressed) continue;
         const vis = p.item.visibility;
-        if (vis === 'sealed' || (vis === 'private' && rootVis !== 'private')) continue;
+        // The policy decides what may ride along; a private sibling still needs a private root (structural).
+        if (!canRead(principal, p.item, { surface: 'sibling' }) || (vis === 'private' && rootVis !== 'private')) continue;
         if ((hybrid || experience) && vis === 'private' && gate(item_id) !== 'pass') continue;
         found.push(toEntry(item_id));
       }

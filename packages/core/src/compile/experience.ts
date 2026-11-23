@@ -533,6 +533,7 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
         status: needsConsent ? 'candidate' : change.status, source_type: confirmed ? 'user_stated' : 'assistant_inferred',
         visibility, aliases: change.aliases ?? (old && aliasesOf(old)),
         valid_from_ts: origin.ts, evidence: change.evidence.map((e) => e.record_id),
+        ...(change.category && { category: change.category }),
       };
       const written = old ? supersede(db, old.item_id, item, 'compiler', origin.ts) : createItem(db, item);
       if (old) superseded.push(old.item_id);

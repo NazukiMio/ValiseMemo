@@ -18,6 +18,8 @@ import { preTurn, postTurn, renderProfile, type ToolEvent } from '../hooks.ts';
 import { frozenProfile, profilePicks, type FrozenProfile } from '../compile/profile.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
 import { HandleMap, neutralizeTags, oneLine, renderMemoryBlock, STATIC_INSTRUCTIONS } from '../retrieve/render.ts';
+import { canRead, evaluate } from '../iam/policy.ts';
+import { MAIN } from '../iam/builtin.ts';
 import { recall, type RecallObservation } from '../retrieve/recall.ts';
 import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { scoreParts } from '../retrieve/score.ts';
@@ -456,7 +458,7 @@ export class MemoryService {
         exclude: profileItemIds, hybrid: {}, observe: this.#observer(seen, () => tick),
         experience: { authorized: true, modelLocation: cfg.model_location, sessionId: s.session_id, previousUserRecordId: recordId },
       });
-      const keep = (e: RecallEntry) => TOOL_KINDS.has(e.item.kind) && e.item.visibility === 'open' && !shown.has(e.item.item_id);
+      const keep = (e: RecallEntry) => TOOL_KINDS.has(e.item.kind) && canRead(MAIN, e.item, { surface: 'tool' }) && !shown.has(e.item.item_id);
       recalled.entries = recalled.entries.filter(keep).map((e) => ({ ...e, children: e.children.filter(keep) }));
       if (!recalled.entries.length) return { context: '', injection_id: null };
       const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
@@ -519,8 +521,9 @@ export class MemoryService {
       const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
       const q = [...String(query ?? '').trim()].slice(0, 300).join('');
       const recalled = q ? recall(this.db, { query: q, trigger: 'other', now, config, hybrid: {} }) : { entries: [] as RecallEntry[] };
-      // Private and sealed items never answer an agent's own query in P1 (`standard` injects them only on the user's topic).
-      const hits = allEntries(recalled).filter((e) => e.item.visibility === 'open');
+      // Private and sealed items never answer an agent's own query in P1 (`standard` injects them only on the user's
+      // topic): main's policy allows only open items on the mcp surface.
+      const hits = allEntries(recalled).filter((e) => canRead(MAIN, e.item, { surface: 'mcp' }));
       const ids = hits.map((e) => e.item.item_id);
       countAssistantUse(this.db, ids, 'search');
       const results = hits.map((e) => ({ handle: handles.assign(e.item.item_id), kind: e.item.kind, text: oneLine(e.item.gist), ...(e.item.condition && { condition: oneLine(e.item.condition) }) }));
@@ -562,7 +565,7 @@ export class MemoryService {
       const ref = String(itemRef ?? '').trim();
       const itemId = handles.resolve(ref) ?? ref;
       const item = getItem(this.db, itemId);
-      if (!item || item.visibility === 'sealed') {
+      if (!item || !evaluate(MAIN, 'memory:Forget', item, { surface: 'forget-preview' }).allow) {
         this.#mcpAudit('mcp_forget', s, binding, { status: 'not_found' });
         return { status: 'not_found', binding };
       }
@@ -578,7 +581,7 @@ export class MemoryService {
         this.#mcpAudit('mcp_forget', s, binding, { status: 'confirm_required', item_id: itemId });
         const show = (b: { item_id: string; gist: string }) => {
           const it = getItem(this.db, b.item_id);
-          return { handle: handles.assign(b.item_id), text: it?.visibility === 'open' ? oneLine(b.gist) : '[private memory]' };
+          return { handle: handles.assign(b.item_id), text: it && canRead(MAIN, it, { surface: 'forget-preview' }) ? oneLine(b.gist) : '[private memory]' };
         };
         this.db.prepare('UPDATE v2_sessions SET handles = ? WHERE session_id = ?').run(JSON.stringify(handles.export()), s.session_id);
         return {

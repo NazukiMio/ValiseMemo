@@ -13,6 +13,7 @@ import { localParts } from '../retrieve/time.ts';
 import { validateTimezone } from '../retrieve/config.ts';
 import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
 import { privacySet, privacyShowService, serviceSetup, serviceStatus } from './service-cli.ts';
+import { iamCli, IamUsageError } from './iam-cli.ts';
 
 // Minimal control plane CLI (06 §6.5): inspect, forget, export. Plain text, English labels, user content
 // printed as stored. Exit codes: 0 ok, 1 error (or aborted), 2 nothing matched.
@@ -55,6 +56,9 @@ export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (
   forget record <record_id>... [--yes]
   forget range [--from TIME] [--to TIME] [--yes]     (from inclusive, to exclusive)
   export [<dir>]                                     (no dir: JSON to stdout)
+  iam list                                           built-in principals, roles and policy groups (read-only)
+  iam simulate <principal> <action> <item_id> [--surface S] [--topical] [--owner-proof proved|unproved|none]
+               [--frame-blocks] [--strict-cloud] [--local] [--marked-source]   the decision and matching statements
 
 TIME is epoch seconds, YYYY-MM-DD (start of that day) or YYYY-MM-DDTHH:MM[:SS] (local time), both in
 --tz, else VALISE_TZ, else the system time zone; or an ISO date-time with Z or +HH:MM (that instant).
@@ -120,6 +124,13 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
         tier: { type: 'string' },
         'dry-run': { type: 'boolean' },
         'all-pending': { type: 'boolean' },
+        surface: { type: 'string' },
+        topical: { type: 'boolean' },
+        'owner-proof': { type: 'string' },
+        'frame-blocks': { type: 'boolean' },
+        'strict-cloud': { type: 'boolean' },
+        local: { type: 'boolean' },
+        'marked-source': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -128,7 +139,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
       io.out(USAGE);
       return values.help ? EXIT_OK : EXIT_ERROR;
     }
-    if (!['inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'setup'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
+    if (!['inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'setup', 'iam'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
     const storeArg = values.db ?? io.env.VALISE_DB ?? io.env.VALISE_STORE;
     const sio = { out: io.out, err: io.err, env: io.env, ask: io.ask ?? (async () => '') };
     if (cmd === 'setup') return await serviceSetup(storeArg, sio);
@@ -148,6 +159,14 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
     db = openStore(path);
 
     if (cmd === 'inspect') return inspect(db, io, sub, rest, values);
+    if (cmd === 'iam') {
+      try {
+        return iamCli(db, io, sub, rest, values);
+      } catch (e) {
+        if (e instanceof IamUsageError) throw new UsageError(e.message);
+        throw e;
+      }
+    }
     if (cmd === 'tier') return tier(db, io, sub, rest, values);
     if (cmd === 'approve') return await approve(db, io, sub, rest, values);
     if (cmd === 'forget') {

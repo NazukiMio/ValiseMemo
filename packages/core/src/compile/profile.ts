@@ -1,21 +1,28 @@
 // Which items belong in the resident profile, and the profile a new session freezes (05 §5.4 step 5, M-fix-12).
 // The eligibility test lives here only: the compile rewrite, the dirty check and the deterministic render all
-// use it. Only open items (06 §6.2): private and sealed never enter the profile.
+// use it. Which visibility may enter is the IAM decision for `main` on the `profile` surface (iam/builtin.ts:
+// open only, 06 §6.2); the SQL keeps the non-IAM filters.
 
 import { type Db, getFlag, nowTs } from '../store/db.ts';
 import { latestSnapshot } from '../store/injections.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
 import { getItem, type ItemRow } from '../store/items.ts';
+import { canRead } from '../iam/policy.ts';
+import { MAIN } from '../iam/builtin.ts';
 
 export const PROFILE_DIRTY = 'profile_dirty';
 export const DEFAULT_PROFILE_BUDGET = 2000;
 
 /** SQL condition on `items` for profile eligibility; one `?` parameter: now (unix seconds). */
-const ELIGIBLE = `status = 'confirmed' AND visibility = 'open' AND suppressed = 0 AND parent_id IS NULL
+const ELIGIBLE = `status = 'confirmed' AND suppressed = 0 AND parent_id IS NULL
   AND (valid_to_ts IS NULL OR valid_to_ts > ?) AND item_id NOT IN (SELECT item_id FROM rewrite_queue)`;
 
+/** May `main` read this item in its resident profile? */
+export const profileReadable = (item: ItemRow): boolean => canRead(MAIN, item, { surface: 'profile' });
+
 export function profileEligible(db: Db, itemId: string, now = nowTs()): boolean {
-  return !!db.prepare(`SELECT 1 FROM items WHERE item_id = ? AND ${ELIGIBLE}`).get(itemId, now);
+  const item = db.prepare(`SELECT * FROM items WHERE item_id = ? AND ${ELIGIBLE}`).get(itemId, now) as unknown as ItemRow | undefined;
+  return !!item && profileReadable(item);
 }
 
 /** Items the profile is built from, in priority order: locked self items and importance ≥ 3, then up to 8 others. */
@@ -26,7 +33,8 @@ export function profilePicks(db: Db, now = nowTs(), includes?: (item: ItemRow) =
        ORDER BY (partition = 'self' AND locked = 1) DESC, importance DESC, evidence_count DESC, created_tick ASC`,
     )
     .all(now) as unknown as ItemRow[];
-  const eligible = includes ? items.filter(includes) : items;
+  const readable = items.filter(profileReadable);
+  const eligible = includes ? readable.filter(includes) : readable;
   const core = (i: ItemRow) => i.importance >= 3 || (i.partition === 'self' && i.locked === 1);
   return [...eligible.filter(core), ...eligible.filter((i) => !core(i)).slice(0, 8)];
 }

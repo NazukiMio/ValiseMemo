@@ -4,6 +4,8 @@ import { getItem, evidenceOf, type ItemRow, type EvidenceRelation } from '../sto
 import { auditFor, type AuditRow } from '../store/audit.ts';
 import { getRecord, type RecordRow } from '../store/records.ts';
 import { latestSnapshot } from '../store/injections.ts';
+import { canRead } from '../iam/policy.ts';
+import { OWNER } from '../iam/builtin.ts';
 
 // Read-only views for the control plane (06 §6.5). Nothing here writes to the store.
 
@@ -61,7 +63,8 @@ export function listItems(db: Db, f: ItemFilter = {}): ItemSummary[] {
     sql += ' LIMIT ?';
     args.push(f.limit);
   }
-  return (db.prepare(sql).all(...args) as unknown as WithEvidence[]).map(summarize);
+  // The owner CLI reads through the policy too (owner: everything); the visibility filter above is the owner's own.
+  return (db.prepare(sql).all(...args) as unknown as WithEvidence[]).filter((r) => canRead(OWNER, r, { surface: 'inspect' })).map(summarize);
 }
 
 export interface ItemDetail {
@@ -73,7 +76,8 @@ export interface ItemDetail {
 }
 
 export function showItem(db: Db, itemId: string): ItemDetail | undefined {
-  if (!getItem(db, itemId)) return undefined;
+  const row = getItem(db, itemId);
+  if (!row || !canRead(OWNER, row, { surface: 'inspect' })) return undefined;
   const item = summarize(db.prepare(`${SUMMARY_SQL} WHERE i.item_id = ?`).get(itemId) as unknown as WithEvidence);
   return {
     item,

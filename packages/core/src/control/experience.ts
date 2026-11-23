@@ -19,6 +19,8 @@ import { addEvidence, aliasesOf, createItem, getItem, GIST_MAX_CHARS, isInjectab
 import { getRecord, type RecordRow } from '../store/records.ts';
 import { executeForget, previewForget, type ForgetPreview } from './forget.ts';
 import { applyLogicalForget, experienceLineage, lineageSources } from './experience-forget.ts';
+import { canRead } from '../iam/policy.ts';
+import { MAIN } from '../iam/builtin.ts';
 
 /** Trusted host context. Never use model/tool arguments to populate these fields. */
 export interface ExperienceAccess {
@@ -148,9 +150,17 @@ function pendingRewrite(db: Db, itemId: string): boolean {
 }
 
 function canAccessItem(db: Db, live: LiveAccess, item: ItemRow): boolean {
-  if (!live.scopes.has(item.scope) || item.suppressed || item.visibility === 'sealed' || pendingRewrite(db, item.item_id) || isExperienceForgotten(db, item.item_id)) return false;
-  const protectedItem = item.visibility === 'private' || experienceHasMarkedSource(db, item.item_id);
-  return !protectedItem || (live.config.model_location === 'local' && live.personal.authorized && matchesTopic(live.personal.topic, item, live.config));
+  if (!live.scopes.has(item.scope) || item.suppressed || pendingRewrite(db, item.item_id) || isExperienceForgotten(db, item.item_id)) return false;
+  // The read decision is main's policy on the lookup surface (iam/builtin.ts): open items unless their evidence is
+  // marked; a protected item only on a local route with a proved owner task on its topic.
+  const markedSource = experienceHasMarkedSource(db, item.item_id);
+  const local = live.config.model_location === 'local';
+  const proved = live.personal.authorized;
+  const protectedItem = item.visibility === 'private' || markedSource;
+  return canRead(MAIN, item, {
+    surface: 'lookup', markedSource, local, ownerProof: proved ? 'proved' : 'unproved',
+    topical: protectedItem && local && proved && matchesTopic(live.personal.topic, item, live.config),
+  });
 }
 
 function canCorrectItem(db: Db, live: LiveAccess, item: ItemRow): boolean {

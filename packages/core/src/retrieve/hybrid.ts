@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { redact } from '../capture/redact.ts';
 import { nowTs, type Db } from '../store/db.ts';
 import type { ItemRow } from '../store/items.ts';
+import { canRead } from '../iam/policy.ts';
+import { MAIN } from '../iam/builtin.ts';
 import { currentRecallRows } from './eligible.ts';
 import { hybridTopicFrame } from './hybrid-policy.ts';
 import { embedLoopback, loopbackEndpoint, QWEN3_0_6B, validatedVectors as validated } from './embedding.ts';
@@ -71,7 +73,7 @@ export function rowKey(item: ItemRow): string {
 export function vectorDocuments(db: Db, options: { now?: number; scopes?: readonly string[] }, excluded: ReadonlySet<string>): IndexedDocument[] {
   const forgotten = experienceForbiddenIds(db, false);
   return currentRecallRows(db, options.now ?? nowTs(), options.scopes ?? [], true)
-    .filter((item) => !forgotten.has(item.item_id) && !excluded.has(item.item_id) && item.visibility !== 'sealed' && !item.suppressed)
+    .filter((item) => !forgotten.has(item.item_id) && !excluded.has(item.item_id) && !item.suppressed && canRead(MAIN, item, { surface: 'vector-doc' }))
     .map((item) => ({
       id: item.item_id,
       key: rowKey(item),

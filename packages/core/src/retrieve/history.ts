@@ -1,4 +1,6 @@
 import type { ItemRow } from '../store/items.ts';
+import { canRead } from '../iam/policy.ts';
+import { MAIN } from '../iam/builtin.ts';
 import { analyze, coverage, topicMatch, type Analysis } from './tokenize.ts';
 
 const CHANGE_BEFORE = /(?:在)?(?:改[到成为]|调整到|变成)[^，,。!?？]{1,24}?(?:之前|以前)|(?:在)?(?:(?:最近一次|上一次|这次|上次)(?:的)?)?(?:改(?:期|动)?|变更|更改|调整|修改|更新)(?:之前|以前|前)|\bbefore (?:the (?:last |latest |most recent )?(?:change|update|switch)|(?:i|we) (?:changed|switched|moved)(?: it| to (?:the )?(?:current|new) [\p{L} ]+)?)/iu;
@@ -104,10 +106,11 @@ export function historyTopic(query: string): HistoryTopic | null {
 }
 
 /** Only a uniquely matching current public fact can identify a predecessor. */
-export function historyAnchor(rows: ItemRow[], topic: HistoryTopic, threshold: number, now: number): ItemRow | null {
+export function historyAnchor(rows: ItemRow[], topic: HistoryTopic, threshold: number, now: number,
+  readable: (item: ItemRow) => boolean = (item) => canRead(MAIN, item, { surface: 'history' })): ItemRow | null {
   let match: ItemRow | null = null;
   for (const item of rows) {
-    if (item.kind !== 'fact' || item.visibility !== 'open' || item.suppressed || item.parent_id !== null) continue;
+    if (item.kind !== 'fact' || item.suppressed || item.parent_id !== null || !readable(item)) continue;
     if (item.valid_from_ts !== null && item.valid_from_ts > now) continue;
     if (!supportsHistoryValue(topic, item)) continue;
     const text = analyze(item.gist.replace(TOPIC_FILLER, ' '));

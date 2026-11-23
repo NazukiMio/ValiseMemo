@@ -3,6 +3,7 @@ import { audit, type Actor } from './audit.ts';
 import { currentTick, getRecord } from './records.ts';
 import { redact } from '../capture/redact.ts';
 import { deleteItemVectors } from './vectors.ts';
+import type { PrivacyCategory } from '../retrieve/config.ts';
 
 export type Partition = 'user' | 'relation' | 'self' | 'procedural';
 export type Kind =
@@ -52,6 +53,8 @@ export interface ItemRow {
   created_tick: number;
   updated_ts: number;
   version: number;
+  /** Privacy category from the compile reply (IAM-1); null for items written before it or without one. */
+  category?: PrivacyCategory | null;
 }
 
 // ---- state machine (04 §4.5) ----
@@ -135,6 +138,8 @@ export interface CreateItemInput {
   locked?: boolean;
   /** Records this item is derived from; first one is the origin. */
   evidence?: string[];
+  /** Privacy category the compile parsed (IAM-1). Stored only when given. */
+  category?: PrivacyCategory;
 }
 
 export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compiler'): ItemRow {
@@ -192,10 +197,11 @@ export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compi
       created_tick: tick,
       updated_ts: nowTs(),
       version: 1,
+      ...(input.category && { category: input.category }),
     };
     const cols = Object.keys(row) as (keyof ItemRow)[];
     db.prepare(`INSERT INTO items (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(
-      ...cols.map((c) => row[c]),
+      ...cols.map((c) => row[c] ?? null),
     );
     (input.evidence ?? []).forEach((recordId, i) => {
       db.prepare('INSERT INTO item_evidence (item_id, record_id, relation) VALUES (?, ?, ?)').run(

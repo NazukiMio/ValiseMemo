@@ -21,6 +21,8 @@ import { countUserTopicUse } from './retrieve/use.ts';
 import { estimateTokens } from './retrieve/tokens.ts';
 import { allEntries, type RecallEntry, type RecallResult } from './retrieve/types.ts';
 import type { ItemRow } from './store/items.ts';
+import { canRead } from './iam/policy.ts';
+import { MAIN } from './iam/builtin.ts';
 import type { ModelClient } from './compile/model.ts';
 import { compile, compiledThrough, recordCompileError, uncompiledUserTurns, type CompileOptions, type CompileResult } from './compile/compile.ts';
 
@@ -253,13 +255,13 @@ function addStanding(
     db
       .prepare(
         `SELECT * FROM items WHERE kind IN ('directive', 'boundary') AND status = 'confirmed' AND importance >= 3
-           AND visibility = 'open' AND suppressed = 0 AND scope = 'global' AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
+           AND suppressed = 0 AND scope = 'global' AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
            ${hybrid ? 'AND (valid_from_ts IS NULL OR valid_from_ts <= ?)' : ''}
            AND item_id NOT IN (SELECT item_id FROM rewrite_queue)
          ORDER BY updated_ts DESC, created_tick DESC`,
       )
       .all(...(hybrid ? [now, now] : [now])) as unknown as ItemRow[]
-  ).filter((i) => !skip.has(i.item_id));
+  ).filter((i) => !skip.has(i.item_id) && canRead(MAIN, i, { surface: 'standing' }));
   const standing: RecallEntry[] = [];
   let tokens = 0;
   for (const item of pool) {
@@ -441,9 +443,9 @@ export async function turn(db: Db, input: TurnInput, opts: TurnOptions = {}): Pr
     const invalidated =
       (input.profileForgetGeneration !== undefined && input.profileForgetGeneration !== generation) ||
       (!!input.snapshot_id && !db.prepare('SELECT 1 FROM profile_snapshots WHERE snapshot_id = ?').get(input.snapshot_id)) ||
-      (frozenItemIds.length > 0 && !!db.prepare(
-        "SELECT 1 FROM items WHERE item_id IN (SELECT value FROM json_each(?)) AND visibility <> 'open' LIMIT 1",
-      ).get(JSON.stringify(frozenItemIds)));
+      (frozenItemIds.length > 0 && (db.prepare(
+        'SELECT * FROM items WHERE item_id IN (SELECT value FROM json_each(?))',
+      ).all(JSON.stringify(frozenItemIds)) as unknown as ItemRow[]).some((i) => !canRead(MAIN, i, { surface: 'profile' })));
     const profile = rolledOver || invalidated ? { ...frozenProfile(db), profileForgetGeneration: generation } : null;
 
     const res = preTurn(db, {
