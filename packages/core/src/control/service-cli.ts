@@ -34,6 +34,7 @@ export function privacyTableText(current?: PrivacyLevelName): string {
 interface DaemonStatus {
   pid: number; uptime_seconds: number; socket: string; calls: number; clock_offset_seconds: number;
   compile_enabled: boolean; compile_busy: boolean; build: string;
+  embedding?: { model: string; state: string; last: string | null; last_ms: number | null; coverage: { embedded: number; eligible: number } | null };
 }
 
 export async function serviceStatus(store: string, io: ServiceIo): Promise<number> {
@@ -64,7 +65,14 @@ export async function serviceStatus(store: string, io: ServiceIo): Promise<numbe
     if (!compileConfigured(cfg)) degraded.push('compile off (not configured): new facts are kept as raw text only');
     else if (!route) degraded.push('compile off: the route is rejected or the key variable is not set here');
     else if (state?.state === 'failed') degraded.push(`compile failing (${state.error ?? 'error'})`);
-    degraded.push('recall is lexical only (no embeddings configured)');
+    if (!cfg.embedding) degraded.push('recall is lexical only (no embeddings configured)');
+    else {
+      const e = daemon?.embedding;
+      const cov = e?.coverage ? `  vectors ${e.coverage.embedded}/${e.coverage.eligible}` : '';
+      const last = e?.last ? `  last turn ${e.last}${e.last_ms !== null ? ` (${e.last_ms} ms)` : ''}` : '';
+      io.out(`vectors:  ${e ? `${e.model}  ${e.state}${cov}${last}` : 'configured (the daemon starts it)'}\n`);
+      if (e && e.state !== 'ready') degraded.push(`vector recall ${e.state}: turns run lexical only until it is ready`);
+    }
     io.out(`mode:     ${degraded.length ? 'degraded' : 'normal'}\n`);
     for (const d of degraded) io.out(`          - ${d}\n`);
     io.out('laya:     not installed (optional layer, later phase)\n');

@@ -1,6 +1,5 @@
 import { experienceForbiddenIds } from '../store/experience.ts';
 import { createHash } from 'node:crypto';
-import { request } from 'node:http';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { redact } from '../capture/redact.ts';
@@ -8,10 +7,12 @@ import { nowTs, type Db } from '../store/db.ts';
 import type { ItemRow } from '../store/items.ts';
 import { currentRecallRows } from './eligible.ts';
 import { hybridTopicFrame } from './hybrid-policy.ts';
+import { embedLoopback, loopbackEndpoint, QWEN3_0_6B, validatedVectors as validated } from './embedding.ts';
 
-export const HYBRID_EMBEDDING_MODEL = 'Qwen3-Embedding-0.6B';
+// Hermes' hybrid recall is pinned to the Qwen3 preset (retrieve/embedding.ts). The v2 service uses retrieve/vector.ts.
+export const HYBRID_EMBEDDING_MODEL = QWEN3_0_6B.model;
 export const HYBRID_SQLITE_VEC_VERSION = 'v0.1.9';
-const DIMENSIONS = 1024;
+const DIMENSIONS = QWEN3_0_6B.dim;
 const BATCH_SIZE = 16;
 const TIMEOUT_MS = 12_000;
 const EMBEDDING_LIMIT = 4096;
@@ -39,7 +40,7 @@ export interface HybridCandidateOptions {
   limit?: number;
 }
 
-interface IndexedDocument {
+export interface IndexedDocument {
   id: string;
   key: string;
   text: string;
@@ -63,7 +64,8 @@ export function rowKey(item: ItemRow): string {
   ]));
 }
 
-function currentDocuments(db: Db, options: HybridCandidateOptions, excluded: Set<string>): IndexedDocument[] {
+/** Rows the vector channels may embed and return: current, not forgotten, not sealed, not suppressed. */
+export function vectorDocuments(db: Db, options: { now?: number; scopes?: readonly string[] }, excluded: ReadonlySet<string>): IndexedDocument[] {
   const forgotten = experienceForbiddenIds(db, false);
   return currentRecallRows(db, options.now ?? nowTs(), options.scopes ?? [], true)
     .filter((item) => !forgotten.has(item.item_id) && !excluded.has(item.item_id) && item.visibility !== 'sealed' && !item.suppressed)
@@ -76,70 +78,12 @@ function currentDocuments(db: Db, options: HybridCandidateOptions, excluded: Set
     }));
 }
 
-function loopbackEndpoint(endpoint: string | undefined): URL {
-  if (!endpoint) throw new Error('Hybrid recall requires a configured embedding endpoint');
-  const url = new URL(endpoint);
-  if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) ||
-      url.username || url.password || url.pathname !== '/v1/embeddings' || url.search || url.hash) {
-    throw new Error('Hybrid recall requires a numeric loopback HTTP /v1/embeddings endpoint');
-  }
-  return url;
-}
-
 function embedLocal(url: URL, inputs: readonly string[], signal: AbortSignal): ReturnType<Embedder> {
-  const body = JSON.stringify({ model: HYBRID_EMBEDDING_MODEL, input: inputs, encoding_format: 'float' });
-  return new Promise((resolve, reject) => {
-    // A direct socket bypasses environment proxies. A redirect is an error and gets no second request.
-    const req = request({
-      hostname: url.hostname === '[::1]' ? '::1' : '127.0.0.1',
-      port: url.port || 80,
-      path: url.pathname,
-      method: 'POST',
-      agent: false,
-      signal,
-      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
-    }, (res) => {
-      if (res.statusCode !== 200) {
-        res.destroy();
-        reject(new Error(`Local embedding request failed (HTTP ${res.statusCode ?? 0})`));
-        return;
-      }
-      let data = '';
-      res.setEncoding('utf8');
-      res.on('error', reject);
-      res.on('data', (chunk: string) => {
-        data += chunk;
-        if (data.length > 1_000_000) res.destroy(new Error('Local embedding response is too large'));
-      });
-      res.on('end', () => {
-        try {
-          const response = JSON.parse(data) as { model?: string; data?: { index: number; embedding: number[] }[] };
-          if (response.model !== HYBRID_EMBEDDING_MODEL || !Array.isArray(response.data)) {
-            throw new Error('Unexpected local embedding model or response');
-          }
-          const rows = [...response.data].sort((a, b) => a.index - b.index);
-          if (rows.some((row, index) => row.index !== index)) throw new Error('Invalid local embedding indices');
-          resolve(rows.map((row) => row.embedding));
-        } catch {
-          reject(new Error('Invalid local embedding response'));
-        }
-      });
-    });
-    req.on('error', reject);
-    req.end(body);
-  });
+  return embedLoopback(url, { model: HYBRID_EMBEDDING_MODEL, input: inputs }, signal);
 }
 
 function validatedVectors(embeddings: readonly (readonly number[])[], count: number): Float32Array[] {
-  if (!Array.isArray(embeddings) || embeddings.length !== count) throw new Error('Invalid embedding count');
-  return embeddings.map((embedding) => {
-    if (!Array.isArray(embedding) || embedding.length !== DIMENSIONS ||
-        embedding.some((value) => !Number.isFinite(value) || Math.abs(value) > 1.01) ||
-        !embedding.some((value) => value !== 0)) {
-      throw new Error('Invalid embedding vector');
-    }
-    return Float32Array.from(embedding);
-  });
+  return validated(embeddings, count, DIMENSIONS);
 }
 
 function openVectorIndex(path: string | undefined): DatabaseSync {
@@ -170,7 +114,7 @@ export async function buildHybridCandidates(db: Db, query: string, options: Hybr
   if (!frame.query.trim() || limit === 0) return [];
   const deployment = options.embedder ?? loopbackEndpoint(options.endpoint);
   const excluded = new Set(options.exclude);
-  const documents = currentDocuments(db, options, excluded);
+  const documents = vectorDocuments(db, options, excluded);
   const index = openVectorIndex(options.sqliteVecPath);
   try {
     if (documents.length === 0) {
@@ -183,11 +127,11 @@ export async function buildHybridCandidates(db: Db, query: string, options: Hybr
     const cached = caches.get(db);
     const vectors = cached?.deployment === deploy ? new Map(cached.vectors) : new Map<string, Float32Array>();
     const signal = AbortSignal.timeout(TIMEOUT_MS);
-    const instruction = 'Instruct: Retrieve stored memories relevant to the user’s personal request.\nQuery: ';
+    const instruction = QWEN3_0_6B.query.prefix;
     const inputs = [instruction + frame.query.slice(0, EMBEDDING_LIMIT)];
     const [needle] = validatedVectors(await embed(inputs, signal), 1);
     const missing = documents.filter((doc) => !vectors.has(doc.key));
-    const currentKeys = () => new Set(currentDocuments(db, options, excluded).map((doc) => doc.key));
+    const currentKeys = () => new Set(vectorDocuments(db, options, excluded).map((doc) => doc.key));
     for (let start = 0; start < missing.length; start += BATCH_SIZE) {
       // Rows forgotten or changed during an earlier request never enter a later batch.
       const keys = currentKeys();

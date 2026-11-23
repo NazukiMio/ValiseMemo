@@ -1,0 +1,6 @@
+# Optional local embedding sidecar (valise_embed.py). Not needed by core.
+torch>=2.6
+transformers>=4.56
+sentence-transformers>=5.1
+peft>=0.17
+numpy

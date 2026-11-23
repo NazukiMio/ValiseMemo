@@ -2,6 +2,7 @@ import { type Db, tx, newId, nowTs } from './db.ts';
 import { audit, type Actor } from './audit.ts';
 import { currentTick, getRecord } from './records.ts';
 import { redact } from '../capture/redact.ts';
+import { deleteItemVectors } from './vectors.ts';
 
 export type Partition = 'user' | 'relation' | 'self' | 'procedural';
 export type Kind =
@@ -332,6 +333,7 @@ export function discardCandidate(db: Db, itemId: string, actor: Actor = 'compile
       throw new IllegalTransition(`${itemId} has ${children} exception child item(s); discard or re-parent them first`);
     }
     db.prepare('DELETE FROM items WHERE item_id = ?').run(itemId);
+    deleteItemVectors(db, [itemId]);
     // Earlier audit rows of a discarded candidate may carry its text; keep only a metadata row.
     db.prepare('DELETE FROM audit_log WHERE target = ?').run(itemId);
     audit(db, actor, 'discard', itemId, { status: it.status, kind: it.kind });

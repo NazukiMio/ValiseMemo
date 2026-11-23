@@ -12,6 +12,12 @@ import { MemoryService } from './api.ts';
 import { BatchDriver, compileRoute } from './batch-compile.ts';
 import { loadServiceConfig, SERVICE_DEFAULTS, type ServiceConfig } from './config.ts';
 import { lockPathFor, serviceBuildId, socketPathFor } from './paths.ts';
+import { EmbedSidecar } from './embed-sidecar.ts';
+import { resolveEmbedding } from '../retrieve/embedding.ts';
+import { VectorChannel, type BackfillResult } from '../retrieve/vector.ts';
+
+/** Calls that may run while a turn.user waits on its embedding: they write nothing that could be reordered. */
+const QUEUE_BYPASS = new Set(['hello', 'status', 'mcp.search']);
 
 export const PROTOCOL = 1;
 export const CLOCK_OFFSET_ENV = 'VALISE_TEST_CLOCK_OFFSET_SECONDS';
@@ -117,6 +123,56 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     },
   });
   let driver = driverFor(cfg);
+
+  // ---- local vector channel (opt-in: `embedding` in valise.json) ----
+  let sidecar: EmbedSidecar | null = null;
+  let backfilling = false;
+  let backfillAgain = false;
+  let lastBackfill: (BackfillResult & { at: number; ms: number }) | null = null;
+  let closingVectors = false;
+  /** Drains missing item vectors in bounded runs (64 docs, batches of 16), off the turn path. */
+  const backfill = (): void => {
+    const ch = service.vectors;
+    if (!ch || ch.state !== 'ready' || closingVectors) return;
+    if (backfilling) { backfillAgain = true; return; }
+    backfilling = true;
+    void (async () => {
+      try {
+        for (;;) {
+          const t0 = Date.now();
+          const r = await ch.backfill();
+          lastBackfill = { ...r, at: Math.floor(Date.now() / 1000), ms: Date.now() - t0 };
+          if (r.error || r.remaining === 0 || r.embedded === 0 || closingVectors || service.vectors !== ch) break;
+          await new Promise((res) => setTimeout(res, 20));
+        }
+      } catch {
+        // Fail open: the next turn with missing vectors kicks it again.
+      } finally {
+        backfilling = false;
+        if (backfillAgain) { backfillAgain = false; backfill(); }
+      }
+    })();
+  };
+  const setupVectors = (c: ServiceConfig): void => {
+    if (sidecar) { const old = sidecar; sidecar = null; void old.stop(); }
+    if (!c.embedding) { service.configureVectors(null); return; }
+    const resolved = resolveEmbedding(c.embedding);
+    const channel = new VectorChannel(db, resolved);
+    service.configureVectors(channel);
+    channel.activate();
+    if (resolved.sidecar) {
+      sidecar = new EmbedSidecar(resolved, (endpoint, state) => {
+        if (service.vectors !== channel) return;
+        channel.setEndpoint(endpoint, state);
+        if (state === 'ready') backfill();
+      });
+      sidecar.start();
+    } else {
+      backfill();
+    }
+  };
+  setupVectors(cfg);
+
   const started = Date.now();
   let lastCall = Date.now();
   let calls = 0;
@@ -125,16 +181,20 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     pid: process.pid, protocol: PROTOCOL, build: serviceBuildId(), store: opts.store, socket: socketPath,
     uptime_seconds: Math.round((Date.now() - started) / 1000), calls, clock_offset_seconds: clockOffset,
     compile_enabled: driver.enabled, compile_busy: driver.busy, ...service.summary(),
+    ...(service.vectors && { vector_backfill: { running: backfilling, last: lastBackfill } }),
   });
 
   const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
     hello: () => ({ protocol: PROTOCOL, build: serviceBuildId(), pid: process.pid }),
     status,
     'session.open': (p) => service.sessionOpen(p as never),
-    'turn.user': (p) => {
+    'turn.user': async (p) => {
       driver.defer();
       if (idleCompileTimer) clearTimeout(idleCompileTimer);
-      return service.turnUser(p as never);
+      sidecar?.ensure();
+      const result = await service.turnUserAsync(p as never);
+      if (service.vectors?.last && service.vectors.lastMissing > 0) backfill();
+      return result;
     },
     'turn.tool': (p) => service.turnTool(p as never),
     'turn.assistant': (p) => service.turnAssistant(p as never),
@@ -146,15 +206,18 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     'mcp.remember': (p) => service.remember(String(p.agent), Number(p.pid) || undefined, String(p.text ?? '')),
     'mcp.forget': (p) => service.forget(String(p.agent), Number(p.pid) || undefined, String(p.item_id ?? ''), p.confirmation_id ? String(p.confirmation_id) : undefined),
     'config.reload': () => {
+      const prevEmbedding = JSON.stringify(cfg.embedding ?? null);
       cfg = loadServiceConfig(opts.store);
       service.cfg = cfg;
       driver.shutdown();
       driver = driverFor(cfg);
+      if (JSON.stringify(cfg.embedding ?? null) !== prevEmbedding) setupVectors(cfg);
       return { compile_enabled: driver.enabled };
     },
     shutdown: () => { setImmediate(() => void close()); return {}; },
   };
 
+  let queue: Promise<unknown> = Promise.resolve();
   const sockets = new Set<Socket>();
   const server: Server = createServer((sock) => {
     sockets.add(sock);
@@ -165,17 +228,29 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
       let id: unknown = null;
       lastCall = Date.now();
       calls++;
+      const reply = (out: { result: unknown } | { error: unknown }) => {
+        if (!sock.destroyed) sock.write(JSON.stringify({ id, ...out }) + '\n');
+      };
+      const fail = (e: unknown) => reply({ error: e instanceof Error ? { name: e.name, message: e.message.slice(0, 200) } : { name: 'Error', message: '' } });
+      let msg: { id?: unknown; method?: string; params?: Record<string, unknown> };
       try {
-        const msg = JSON.parse(line) as { id?: unknown; method?: string; params?: Record<string, unknown> };
+        msg = JSON.parse(line) as typeof msg;
         id = msg.id ?? null;
-        const h = msg.method ? handlers[msg.method] : undefined;
-        if (!h) throw Object.assign(new Error('unknown method'), { name: 'UnknownMethod' });
-        const result = h(msg.params ?? {});
-        if (!sock.destroyed) sock.write(JSON.stringify({ id, result: result ?? {} }) + '\n');
       } catch (e) {
-        const err = e instanceof Error ? { name: e.name, message: e.message.slice(0, 200) } : { name: 'Error', message: '' };
-        if (!sock.destroyed) sock.write(JSON.stringify({ id, error: err }) + '\n');
+        fail(e);
+        return;
       }
+      const h = msg.method ? handlers[msg.method] : undefined;
+      if (!h) {
+        fail(Object.assign(new Error('unknown method'), { name: 'UnknownMethod' }));
+        return;
+      }
+      // Writes run one at a time in arrival order, so a turn.user waiting on its embedding cannot be overtaken by
+      // a later turn.assistant / turn.tool / session.close / remember / forget. Same reply shape as before.
+      const run = () => h(msg.params ?? {});
+      const done = QUEUE_BYPASS.has(msg.method!) ? Promise.resolve().then(run) : (queue = queue.then(run, run));
+      if (!QUEUE_BYPASS.has(msg.method!)) queue = queue.catch(() => {});
+      done.then((result) => reply({ result: result ?? {} }), fail);
     });
   });
 
@@ -184,7 +259,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     closing ??= (async () => {
       clearInterval(idleTimer);
       if (idleCompileTimer) clearTimeout(idleCompileTimer);
+      closingVectors = true;
       driver.shutdown();
+      await sidecar?.stop();
       await new Promise<void>((r) => server.close(() => r()));
       for (const s of sockets) s.destroy();
       if (db.isOpen) db.close();

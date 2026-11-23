@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ModelLocation } from '../retrieve/config.ts';
+import { resolveEmbedding, type EmbeddingConfig } from '../retrieve/embedding.ts';
 
 export const SERVICE_CONFIG_FILE = 'valise.json';
 
@@ -57,6 +58,13 @@ export interface ServiceConfig {
   idle_exit_seconds?: number;
   /** Injection budgets; each optional, defaults are `BUDGETS`. The P2 curve varies these per store. */
   budgets?: Partial<Budgets>;
+  /**
+   * Local vector channel for turn.user (off when absent). See retrieve/embedding.ts for keys and presets and
+   * packages/core/sidecar/README.md for the sidecar. Default preset `jina-v5-small`: jinaai/jina-embeddings-v5-text-small,
+   * licence CC-BY-NC-4.0 (non-commercial use only); open_similarity 0.375 and private_similarity 0.365 (the lab's
+   * open threshold minus 0.01, as P2-recall-1 applied it); 400 ms fail-open timeout.
+   */
+  embedding?: EmbeddingConfig;
 }
 
 export interface Budgets {
@@ -127,6 +135,7 @@ export function loadServiceConfig(storePath: string): ServiceConfig {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${path}: expected a JSON object`);
   validateBudgets((parsed as ServiceConfig).budgets, `${path}: budgets`);
   validateCompileRoute((parsed as ServiceConfig).compile, `${path}: compile`);
+  if ((parsed as ServiceConfig).embedding !== undefined) resolveEmbedding((parsed as ServiceConfig).embedding, `${path}: embedding`);
   return parsed as ServiceConfig;
 }
 

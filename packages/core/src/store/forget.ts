@@ -1,6 +1,7 @@
 import { type Db, tx, nowTs, getFlag, setFlag, afterCommit, truncateWal, WAL_PENDING } from './db.ts';
 import { audit, type Actor } from './audit.ts';
 import { LockedItem, PENDING_REWRITE } from './items.ts';
+import { deleteItemVectors } from './vectors.ts';
 import { prepareForgetSweep, DEFAULT_SWEEP_DF_MAX, type SweepHit } from './sweep.ts';
 
 // Two paths (04 §4.6, 05 §5.10):
@@ -250,6 +251,8 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
     tomb.run(PENDING_REWRITE, nowTs(), id);
     scrub.run(id);
   }
+  // Vectors of deleted and tombstoned items were computed from the forgotten text: drop them in the same transaction.
+  deleteItemVectors(db, [...deleted, ...queue.keys()]);
   if (matchesText) scrubRetiredAuditText(db, matchesText);
   if (snapshots.length || tainted.size) setFlag(db, 'profile_dirty', '1');
 

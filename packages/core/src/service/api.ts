@@ -31,6 +31,8 @@ import { executeForget, previewForget } from '../control/forget.ts';
 import { physicalForgetConfirmed } from '../capture/experience.ts';
 import { agentOptions, BUDGETS, resolveBudgets, type Budgets, type ServiceConfig } from './config.ts';
 import { sessionHandle } from './handle.ts';
+import { resolveEmbedding } from '../retrieve/embedding.ts';
+import { VectorChannel, type VectorEmbedder, type VectorOutcome } from '../retrieve/vector.ts';
 import { ensurePrivacyDefault, privacyRetrieveConfig, privacyState } from './privacy.ts';
 
 export interface SessionOpenInput { agent: string; host_session_id: string; now?: number }
@@ -135,11 +137,20 @@ export class MemoryService {
   /** Budgets resolved from the current config (the daemon swaps `cfg` on reload). */
   get budgets(): Budgets { return resolveBudgets(this.cfg); }
 
-  constructor(db: Db, cfg: ServiceConfig = {}, events: ServiceEvents = {}) {
+  /** The local vector channel for turn.user; null when `embedding` is not configured. */
+  vectors: VectorChannel | null;
+
+  constructor(db: Db, cfg: ServiceConfig = {}, events: ServiceEvents = {}, opts: { embedder?: VectorEmbedder } = {}) {
     this.db = db;
     this.cfg = cfg;
     this.events = events;
     ensurePrivacyDefault(db);
+    this.vectors = cfg.embedding ? new VectorChannel(db, resolveEmbedding(cfg.embedding), opts) : null;
+  }
+
+  /** The daemon swaps the channel when `embedding` changes on config.reload. */
+  configureVectors(channel: VectorChannel | null): void {
+    this.vectors = channel;
   }
 
   // ---- config ----
@@ -341,7 +352,23 @@ export class MemoryService {
     };
   }
 
-  turnUser(input: TurnUserInput): TurnContextResult {
+  /**
+   * turn.user with the vector channel: the query embedding and the vector candidates are computed before the
+   * synchronous transaction, then passed to `turnUser`. Without a channel this is `turnUser`. Fails open: any
+   * channel failure is a lexical-only turn (state in `status` and in the `recall_vector` audit row).
+   */
+  async turnUserAsync(input: TurnUserInput): Promise<TurnContextResult> {
+    const channel = this.vectors;
+    if (!channel) return this.turnUser(input);
+    const s = this.#byHandle(String(input.session_id));
+    if (!s) return this.turnUser(input); // throws UnknownSession as before
+    // The current profile is a hint only: if the turn rolls over or re-freezes, recall's own exclusion wins.
+    const exclude = JSON.parse(s.profile_items) as string[];
+    const vec = await channel.candidates(String(input.text ?? ''), { now: input.now ?? nowTs(), exclude });
+    return this.turnUser(input, vec);
+  }
+
+  turnUser(input: TurnUserInput, vec?: VectorOutcome): TurnContextResult {
     const now = input.now ?? nowTs();
     const text = String(input.text ?? '');
     let batch = false;
@@ -366,7 +393,8 @@ export class MemoryService {
         session_id: s.session_id, text, now, snapshot_id: s.snapshot_id, profileItemIds, handles, config,
         skipRolloverCheck: true,
         recallOptions: {
-          hybrid: {},
+          hybrid: this.vectors ? this.vectors.hybrid : {},
+          ...(vec?.candidates.length && { extraCandidates: vec.candidates }),
           observe: this.#observer(seen, tickNow),
           experience: { authorized: true, modelLocation: config.model_location ?? 'cloud', ...(previousUserRecordId && { previousUserRecordId }) },
         },
@@ -375,6 +403,12 @@ export class MemoryService {
       this.db.prepare('UPDATE records SET source_agent = ? WHERE record_id = ?').run(s.agent, result.record.record_id);
       this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id) VALUES (?, ?, ?)').run(result.record.record_id, s.session_id, result.injection_id);
       this.#trace(result.injection_id, 'user_message', seen, resolveConfig(config));
+      if (vec) {
+        // Turn-level vector state for the recall trace (no content: state, timing, counts).
+        const accepted = [...seen.values()].filter((x) => x.channels.has('semantic')).length;
+        audit(this.db, 'compiler', 'recall_vector', result.injection_id, undefined,
+          { state: vec.state, ms: vec.ms, candidates: vec.candidates.length, accepted, missing: vec.missing });
+      }
       return { s, record: result.record, injection_id: result.injection_id };
     });
     if (batch) this.events.batchRecommended?.();
@@ -566,6 +600,9 @@ export class MemoryService {
   /** Read-only summary for `valise status`. */
   summary() {
     const open = (this.db.prepare(`SELECT count(*) n FROM v2_sessions v JOIN sessions s USING (session_id) WHERE s.end_ts IS NULL`).get() as { n: number }).n;
-    return { open_sessions: open, privacy: privacyState(this.db), compile_state: getFlag(this.db, 'service_compile_state') ?? null };
+    return {
+      open_sessions: open, privacy: privacyState(this.db), compile_state: getFlag(this.db, 'service_compile_state') ?? null,
+      ...(this.vectors && { embedding: this.vectors.status() }),
+    };
   }
 }

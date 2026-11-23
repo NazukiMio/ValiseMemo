@@ -121,7 +121,8 @@ CREATE TABLE skills_index (
     updated_ts    INTEGER NOT NULL
 );
 
--- Vector tables (item_vec_<model_key>) need sqlite-vec and are created when a model is activated.
+-- Vector tables (item_vec_<model_key>: item_id, row_key, Float32 vec BLOB) are plain tables created when a model is
+-- activated (store/vectors.ts); only one model is active and switching drops the old model's table.
 CREATE TABLE embed_models (
     model_key  TEXT PRIMARY KEY,
     model_name TEXT NOT NULL,

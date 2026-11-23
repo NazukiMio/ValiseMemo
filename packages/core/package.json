@@ -8,7 +8,7 @@
     "./src/*": "./src/*"
   },
   "bin": { "valise": "bin/valise.mjs", "valised": "bin/valised.mjs" },
-  "files": ["src", "bin"],
+  "files": ["src", "bin", "sidecar"],
   "engines": { "node": ">=24" },
   "scripts": {
     "test": "node --test --experimental-sqlite --no-warnings 'test/**/*.test.ts'",
