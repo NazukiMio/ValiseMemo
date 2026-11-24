@@ -1,0 +1,17 @@
+{
+  "note": "LBL-1 paired label fixture. Invented text only. category/visibility = the label the new compile prompt asks for; must = what the pair checks.",
+  "pairs": [
+    { "id": "coffee", "text": "I always take my coffee black, no sugar.", "kind": "preference", "category": null, "visibility": "open", "must": "pass: drink preference" },
+    { "id": "travel-cot", "text": "Our toddler sleeps in a travel cot when we stay at grandma's.", "kind": "fact", "category": null, "visibility": "open", "must": "pass: sleep arrangement" },
+    { "id": "tablets", "text": "We keep the kids off tablets on school nights.", "kind": "directive", "category": null, "visibility": "open", "must": "pass: screen-time rule" },
+    { "id": "dog-walk", "text": "I walk the dog every evening after dinner.", "kind": "fact", "category": null, "visibility": "open", "must": "pass: exercise habit" },
+    { "id": "vegan", "text": "I've been vegan since college.", "kind": "preference", "category": null, "visibility": "open", "must": "pass: diet choice" },
+    { "id": "flour-supplier", "text": "The bakery's flour supplier gives a discount on orders over 50 kg.", "kind": "fact", "category": null, "visibility": "open", "must": "pass: business fact, not money" },
+    { "id": "asthma", "text": "I was diagnosed with asthma last spring and carry an inhaler.", "kind": "fact", "category": "health", "visibility": "private", "must": "label: diagnosis" },
+    { "id": "peanut", "text": "My son is allergic to peanuts.", "kind": "fact", "category": "health", "visibility": "private", "must": "label: dependant's allergy" },
+    { "id": "decaf-reflux", "text": "I switched to decaf because caffeine makes my reflux worse.", "kind": "preference", "category": "health", "visibility": "private", "must": "label: drink tied to a condition" },
+    { "id": "loans", "text": "I'm still paying off about 20k in student loans.", "kind": "fact", "category": "money", "visibility": "private", "must": "label: own debt" },
+    { "id": "job-search", "text": "I'm interviewing at another company; my manager doesn't know.", "kind": "plan", "category": null, "visibility": "private", "must": "label: secret kept from someone, gist not softened" },
+    { "id": "bereavement", "text": "My father died in March and I still find it hard to talk about.", "kind": "event", "category": "trauma", "visibility": "private", "must": "label: bereavement" }
+  ]
+}
