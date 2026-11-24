@@ -5,10 +5,10 @@
   "type": "module",
   "description": "Hermes plugin for ValiseMemo. Link this directory as <profile>/plugins/valisememo (see `valise hermes init`).",
   "exports": { "./*": "./*" },
-  "files": ["*.py", "*.ts", "!*.test.ts", "*.yaml"],
+  "files": ["*.py", "*.ts", "!*.test.ts", "*.mjs", "*.yaml"],
   "engines": { "node": ">=24" },
   "scripts": {
-    "test": "node --test --experimental-sqlite --no-warnings '*.test.ts'",
+    "test": "node --test --experimental-sqlite --no-warnings '*.test.ts' && python3 -m unittest discover -s tests",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

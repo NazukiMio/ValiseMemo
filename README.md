@@ -31,31 +31,71 @@ The packages are not published to a registry. Hosts load them from this checkout
 
 ## Use with Hermes
 
-Create a new, separate Hermes profile with the ValiseMemo plugin. The directory must be new or empty. The command writes only into that directory and stops if it already has content, so it never changes your existing Hermes profile.
+The Hermes plugin is a thin client of the memory service (`valised`), the same service Claude Code uses. It answers one Telegram DM (your exact chat and sender ids) and the Hermes CLI of the same profile, and both share one memory store. Group chats, other senders, cron jobs, subagents and integrations get no memory and leave no record.
+
+**1. Create a separate trial profile.** The directory must be new or empty. The command writes only into that directory and stops if it already has content, so it never changes your existing Hermes profile.
 
 ```sh
 VALISE_PROFILE=/absolute/path/to/new-test-profile
 npx valise hermes init --profile-dir "$VALISE_PROFILE"
 ```
 
-This writes `config.yaml` from the [profile template](packages/hermes/profile-overlay.yaml) and links `plugins/valisememo` to `packages/hermes`.
+This writes:
 
-Then edit `$VALISE_PROFILE/config.yaml`:
+- `config.yaml` from the [profile template](packages/hermes/profile-overlay.yaml);
+- `valisememo/valise.json`, which holds the service settings;
+- a link from `plugins/valisememo` to `packages/hermes`.
 
-- `valisememo.compile`: set `model`, `base_url` (HTTPS, or HTTP on loopback) and `api_key_env`. The model should support high reasoning effort. Compile stays off until all three are set.
-- Put the API key in the environment variable that `api_key_env` names (the template uses `VALISE_COMPILE_API_KEY`), either in the environment or in `$VALISE_PROFILE/.env`. The key never goes into `config.yaml`.
-- `valisememo.telegram`: your numeric Telegram chat and sender ids, then set `valisememo.mode` to `active`.
-- `valisememo.embeddings_url` and `valisememo.sqlite_vec_path` turn on hybrid recall. Without them recall stays lexical, and Hermes shows a warning.
+**2. Edit `$VALISE_PROFILE/config.yaml`.** It holds only the host binding under `valisememo:`:
 
-Check the profile with Hermes' own Python:
+- `mode`: `shadow` records turns only. `active` also adds memory and the memory tools.
+- `telegram.chat_id` and `telegram.user_id`: your numeric ids.
+- `cli`: whether the profile's Hermes CLI uses the same memory (default `true`).
+- `store`: optional. See the note on sharing below.
+- `node`: optional.
+- `calendar_read_tool`: optional.
+
+**3. Set the compile model and privacy level** in the profile's store, as for Claude Code:
 
 ```sh
-HERMES_HOME="$VALISE_PROFILE" /absolute/path/to/hermes-agent/venv/bin/python packages/hermes/trial.py status "$VALISE_PROFILE"
+npx valise --db "$VALISE_PROFILE/valisememo/memory.db" setup
 ```
 
-Start Hermes with `HERMES_HOME` set to this profile, as Hermes' own documentation describes. Ask it to remember one harmless preference, then check that it uses it in the first turn of a new session. To roll back, start Hermes with your original profile again.
+The other service settings also live in `valisememo/valise.json`, not in `config.yaml`:
 
-**Moved plugin path.** The plugin used to live in `adapters/hermes`. A trial profile made before the move still links there and will not load the plugin. Relink it:
+- budgets;
+- `embedding`, for hybrid recall;
+- `timezone`;
+- `compile.use`;
+- `agents.hermes.model_location` (`cloud` by default; set `local` only when Hermes' own model runs on this machine).
+
+Put the compile key in the environment variable that `api_key_env` names, either in the environment or in Hermes' `.env`. The plugin passes only that one variable to the service.
+
+In shadow mode nothing reaches the compile model, even with a route set: the service holds the batch compile, the cue pass and the use pass while a shadow host has uncompiled turns, and `valise status` says `compile held`. When you switch to `active`, those collected turns are compiled from then on.
+
+**4. Check it:**
+
+```sh
+npx valise --db "$VALISE_PROFILE/valisememo/memory.db" status
+/absolute/path/to/hermes-agent/venv/bin/python -B packages/hermes/verify_installed.py /absolute/path/to/hermes-agent
+```
+
+- `status` shows the store, the compile route, the privacy level, and a `host: hermes` line with the bound entry points, the mode, sessions and turns.
+- `verify_installed.py` runs the installed Hermes against a loopback stub model with a temporary profile. It makes no real model calls.
+
+Start Hermes with `HERMES_HOME` set to this profile, as Hermes' own documentation describes, for example `HERMES_HOME="$VALISE_PROFILE" hermes gateway run` or `HERMES_HOME="$VALISE_PROFILE" hermes`. Tell it one harmless preference in Telegram, then ask about it in a new CLI session.
+
+**Changing the Telegram ids.** The store keeps the first list of entry points it saw. After you change the ids, a turn from the new ids is refused, Hermes logs one warning, and the store stays unchanged. Rebind on purpose:
+
+```sh
+npx valise hermes bind --profile-dir "$VALISE_PROFILE" --entry telegram:CHAT_ID:USER_ID --entry cli
+```
+
+**Sharing one store with Claude Code** is possible but not the default. Set `valisememo.store` to the absolute path of the Claude Code store. Both hosts then use the same memories, the same `valise.json` and one service.
+
+**Roll back.** Start Hermes with your original profile again. The trial profile, its store (`valisememo/memory.db`) and `valisememo/schedule.md` stay in the trial directory until you delete it.
+
+**Upgrading a trial profile from before HERMES-V2.** The old plugin kept its own database (`valisememo.sqlite`) and settings in `config.yaml`. The new plugin does not read them. Create a new trial profile, or move the settings into `valisememo/valise.json` and start with an empty store. Old trial profiles that link to `adapters/hermes` also need relinking:
 
 ```sh
 ln -sfn "$PWD/packages/hermes" "$VALISE_PROFILE/plugins/valisememo"
@@ -131,7 +171,7 @@ npx valise --db "$VALISE_DB" inspect injections --limit 5
 npx valise --db "$VALISE_DB" forget item ITEM_ID
 ```
 
-`forget` shows what it will remove and asks before it acts. It reaches only the ValiseMemo store. Host transcripts and exports are managed through the host's own storage. For Hermes, the store is the `valisememo.database` file inside the profile. `npx valise --help` lists every command.
+`forget` shows what it will remove and asks before it acts. It reaches only the ValiseMemo store. Host transcripts and exports are managed through the host's own storage. For Hermes, the store is `valisememo/memory.db` inside the profile, unless `valisememo.store` names another path. `npx valise --help` lists every command.
 
 Your choice of compile provider and privacy settings decides where model requests go. Read the privacy design before you use personal data with a cloud provider.
 

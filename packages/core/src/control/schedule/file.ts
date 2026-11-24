@@ -3,7 +3,7 @@ import {
   closeSync, fsyncSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { occursOn, requireIsoDate, requireScheduleDay, requireScheduleTime, type ScheduleDay } from './schedule-dates.ts';
+import { occursOn, requireIsoDate, requireScheduleDay, requireScheduleTime, type ScheduleDay } from './dates.ts';
 
 const HEADERS = {
   Recurring: '| ID | Arrangement | Day | Time | From | Through | Receipt |',

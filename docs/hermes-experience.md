@@ -1,6 +1,6 @@
 # Hermes 记忆体验重构
 
-> 状态（2026-11-24）：本文描述 Hermes 插件**当前的实现**：插件自起 Node 子进程 `packages/hermes/worker.ts`，走 v1 的 `hooks.ts` 轮前处理和批量整理，不经过 v2 守护进程 `valised`。所以关照区、`main_policy`、使用判断、检索线索、v2 向量通道这些 v2 功能，Hermes 目前用不上。beta 计划的 HERMES-V2 会把插件改接守护进程并删除 `worker.ts`，届时本文会重写。
+> 状态（2026-11-24，HERMES-V2）：Hermes 插件已改接 v2 守护进程 `valised`，`worker.ts` 及插件自带的整理循环已删除。插件通过 Unix 套接字直连服务，与 Claude Code 共用同一套轮前处理、批量整理、关照区、`main_policy`、使用判断和向量通道。入口为一个 Telegram 私聊加同一配置的 Hermes CLI，两者共用一个记忆库。下文的产品决策和体验约定仍然有效，「试用配置」一节已按新结构重写。
 
 ## 产品决策
 
@@ -19,26 +19,70 @@ SQLite 保留经凭证打码的原始账本、条目和来源。凭证只允许�
 
 ## 试用配置
 
-已有 Hermes 和 Node.js 24 或以上版本时，在 ValiseMemo 仓库根目录运行以下命令。将两个路径换成本机 Hermes 源码目录和一个新的试用目录。`init` 写入模板和插件链接，遇到已有配置时会退出。
+**安装。** 需要已有 Hermes 和 Node.js 24 或以上版本。在 ValiseMemo 仓库根目录运行以下命令，并把路径换成一个新的试用目录。目录必须为空。`init` 只写这个目录，遇到已有内容即退出。
+
+```sh
+VALISE_PROFILE=/absolute/path/to/new-test-profile
+npx valise hermes init --profile-dir "$VALISE_PROFILE"
+npx valise --db "$VALISE_PROFILE/valisememo/memory.db" setup
+```
+
+`init` 写入以下三项：
+
+- `config.yaml`（来自[配置模板](../packages/hermes/profile-overlay.yaml)）；
+- 服务设置 `valisememo/valise.json`；
+- 插件链接。
+
+`setup` 设置整理路由和隐私级别，与 Claude Code 相同。配置分两处：
+
+- `config.yaml` 的 `valisememo:` 只放宿主绑定：
+  - `mode`：`shadow` 只收集，`active` 注入记忆并提供记忆工具；
+  - 私聊和发送者 ID `telegram.chat_id`、`telegram.user_id`；
+  - `cli`：本配置的 Hermes CLI 是否共用记忆，默认开启；
+  - 可选的 `store`、`node`、`calendar_read_tool`。
+- 其余设置都在 `valise.json`：
+  - 整理路由；
+  - `privacy.main_policy`；
+  - 预算；
+  - `embedding`（替代旧的 `embeddings_url` 与 `sqlite_vec_path`）；
+  - `timezone`；
+  - `compile.use`；
+  - `agents.hermes.model_location`（默认 `cloud`，只有 Hermes 自己的模型跑在本机时才设 `local`）。
+
+密钥只放进 `api_key_env` 指定的环境变量，插件只把这一个变量传给服务。
+
+shadow 期间即使设了整理路由，也不会有任何内容发给整理模型：只要处于 shadow 的宿主还有未整理的轮次，服务就暂停批量整理、检索线索和使用判断，`valise status` 显示 `compile held`。切到 `active` 后，shadow 期间收集的轮次从那时起照常整理。
+
+**共用一个库。** 让 Hermes 和 Claude Code 共用一个库是可行的，但不是默认：把 `valisememo.store` 设为 Claude Code 记忆库的绝对路径即可。
+
+**检查。** `status` 显示以下信息：
+
+- 记忆库、整理路由和隐私级别；
+- 一行 `host: hermes`，列出已绑定的入口、模式、会话数和用户轮数。
+
+`verify_installed.py` 用临时配置、本机桩模型和合成消息检查已安装的 Hermes，不发真实模型请求，可以在接入 Telegram 之前运行。
 
 ```sh
 HERMES_SOURCE=/absolute/path/to/hermes-agent
-VALISE_PROFILE=/absolute/path/to/new-test-profile
-"$HERMES_SOURCE/venv/bin/python" packages/hermes/trial.py init "$VALISE_PROFILE"
+npx valise --db "$VALISE_PROFILE/valisememo/memory.db" status
+"$HERMES_SOURCE/venv/bin/python" -B packages/hermes/verify_installed.py "$HERMES_SOURCE"
 ```
 
-在试用目录的 `config.yaml` 设置 Hermes 时区、本机嵌入端点、`sqlite-vec` 路径及一条支持高推理强度的整理路由。密钥以环境变量提供。需要添加常用工具时，合并现有 Telegram 工具列表并保留 `context_engine`。模板已关掉 Hermes 原生长期记忆和 `session_search`。 [配置模板](../packages/hermes/profile-overlay.yaml) · 本机中文嵌入的资产与启动命令（见私有实验仓库 `handoff/reports/H-experience-2.md#runtime-and-verification`）
+**启用。** 准备好测试机器人后：
+
+1. 填入自己的 Telegram ID，把 `mode` 切到 `active`。
+2. 启动时明确选中试用目录，例如 `HERMES_HOME="$VALISE_PROFILE" hermes gateway run`，CLI 则用 `HERMES_HOME="$VALISE_PROFILE" hermes`。
+3. 在 Telegram 说一句无害的长期偏好，再开一个新的 CLI 会话，第一问就核实能否用上。
+
+**换 ID。** 库会记住第一次看到的入口列表。换了 Telegram ID 后，新 ID 的轮次会被拒绝，Hermes 记一条警告，库不变。确认要换时运行：
 
 ```sh
-"$HERMES_SOURCE/venv/bin/python" packages/hermes/trial.py status "$VALISE_PROFILE"
-"$HERMES_SOURCE/venv/bin/python" packages/hermes/trial.py verify "$HERMES_SOURCE" \
-  --embeddings http://127.0.0.1:<端口>/v1/embeddings \
-  --sqlite-vec /absolute/path/to/vec0.dylib
+npx valise hermes bind --profile-dir "$VALISE_PROFILE" --entry telegram:<chat_id>:<user_id> --entry cli
 ```
 
-`status` 检查这份配置是只收集、等待处理、遇到依赖问题，还是已经走通一次跨会话记忆。`verify` 用临时配置和合成消息检查已安装的 Hermes，可以在接入 Telegram 之前运行。准备好测试机器人后，在试用配置填入自己的私聊和发送者 ID，并将 `valisememo.mode` 切到 `active`。启动测试网关时明确选中这个试用目录，例如 `HERMES_HOME="$VALISE_PROFILE" hermes gateway run`。用一句无害的长期偏好，在新会话第一问核实记忆。回退时切回原 Hermes 配置即可。试用库和 `schedule.md` 留在试用目录。
+**回退。** 切回原 Hermes 配置即可。试用库 `valisememo/memory.db` 和 `valisememo/schedule.md` 留在试用目录。HERMES-V2 之前的试用库 `valisememo.sqlite` 和 `config.yaml` 里的旧设置，新插件都不再读取，需要新建试用配置。
 
-本机 Hermes 没接日历时，日程直接使用 `schedule.md`。已有日历读取工具且能返回规定格式时，可用 `valisememo.calendar_read_tool` 指定该工具。ValiseMemo 根据同一轮的真实工具结果核对日期、冲突与唯一事件，日历修改仍由已有工具执行。 日历回执格式与本机验收（见私有实验仓库 `handoff/reports/H-reliability-3.md`）
+**日历。** 本机 Hermes 没接日历时，日程直接用 `schedule.md`。已有日历读取工具且能返回规定格式时，可用 `valisememo.calendar_read_tool` 指定该工具。ValiseMemo 根据同一轮的真实工具结果核对日期、冲突和唯一事件，日历修改仍由已有工具执行。日历回执格式与本机验收见私有实验仓库 `handoff/reports/H-reliability-3.md`。
 
 ## 下一轮体验约定
 

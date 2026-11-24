@@ -1,9 +1,7 @@
-// The one compile path (docs/09 §9.10) outside Hermes: the batch driver and the model call, ported 1:1 from the
-// Hermes plugin so memory behavior does not change.
-//   - route rules:     packages/hermes/__init__.py `_compile_route`
-//   - model call:      packages/hermes/__init__.py `_compile_json`
-//   - retry schedule:  packages/hermes/__init__.py `_Worker.schedule` / `_compile`
-//   - paging:          packages/hermes/worker.ts `prepare` / `apply`
+// The one compile path (docs/09 §9.10), for every host (Hermes included since HERMES-V2): the batch driver and the
+// model call. They were ported 1:1 from the old Hermes plugin's compile loop (route rules `_compile_route`, model
+// call `_compile_json`, retry schedule `_Worker._compile`, paging worker `prepare` / `apply`); that loop is gone and
+// test/service/batch-compile.test.ts pins the values.
 // `prepareExperienceBatch` / `applyExperienceBatch` (compile/experience.ts) are used unchanged.
 
 import { applyExperienceBatch, pendingExperienceUserTurns, prepareExperienceBatch, type PreparedExperienceBatch } from '../compile/experience.ts';
@@ -11,6 +9,7 @@ import { type Db, setFlag } from '../store/db.ts';
 import type { ModelLocation, RetrieveConfig } from '../retrieve/config.ts';
 import { recordCuePass, runCuePass, type CuePassResult } from '../compile/cues.ts';
 import { recordUsePass, runUsePass, type UsePassResult } from '../compile/use.ts';
+import { compiledThrough } from '../compile/watermark.ts';
 import { validateCompileRoute, type CompileRouteConfig } from './config.ts';
 
 export const COMPILE_STATE_FLAG = 'service_compile_state';
@@ -161,8 +160,23 @@ export function splitPlan(sources: readonly string[]): number[] {
   return [a, n - a];
 }
 
+/**
+ * HERMES-V2 shadow guarantee: the agents in shadow mode (store flag `host_mode:<agent>`) that have records past the
+ * compile watermark. While this is non-empty nothing reaches the compile route: no batch, no cue pass, no use pass.
+ * The watermark is one rowid cursor, so the held records are not skipped: when the agent switches to active the hold
+ * lifts and the backlog compiles from where the cursor stands. In a store shared with an active host, that host's
+ * later records wait too (a shared store is not the default).
+ */
+export function shadowHold(db: Db): string[] {
+  const through = compiledThrough(db);
+  const agents = (db.prepare(`SELECT substr(name, 11) AS agent FROM flags WHERE name LIKE 'host_mode:%' AND value = 'shadow'`)
+    .all() as { agent: string }[]).map((r) => r.agent);
+  return agents.filter((agent) => db.prepare('SELECT 1 FROM records WHERE rowid > ? AND source_agent = ? LIMIT 1').get(through, agent));
+}
+
 export interface CompileStateRecord {
-  state: 'idle' | 'running' | 'retrying' | 'failed' | 'disabled';
+  /** `held`: a shadow-mode host has uncompiled records (see `shadowHold`); nothing is sent until it is active. */
+  state: 'idle' | 'running' | 'retrying' | 'failed' | 'disabled' | 'held';
   attempts: number;
   error?: string;
   /** Of the reply that failed, when the route sent them. Never content, URL or key. */
@@ -276,7 +290,7 @@ export class BatchDriver {
     }
   }
 
-  /** Hermes worker.ts `prepare`. */
+  /** One page of the batch (the old Hermes worker `prepare`). */
   prepare(force = false): { system: string; user: string } | { advance: true } | null {
     const config = this.#compileConfig();
     const ready = force || pendingExperienceUserTurns(this.#db, config) >= this.#o.minTurns;
@@ -291,7 +305,7 @@ export class BatchDriver {
     return { advance: true };
   }
 
-  /** Hermes worker.ts `apply`. */
+  /** Applies the reply to the page (the old Hermes worker `apply`). */
   apply(reply: unknown) {
     const batch = this.#pending;
     this.#pending = null;
@@ -352,6 +366,12 @@ export class BatchDriver {
       let split: { from: number; plan: number[] } | null = null;
       let cueMore = false;
       try {
+        const held = shadowHold(this.#db);
+        if (held.length) {
+          // Shadow collects only: the batch, the cue pass and the use pass all wait. Activation re-schedules.
+          this.#state({ state: 'held', attempts: 0, error: `shadow:${held.join(',')}` });
+          return;
+        }
         const request = this.prepare(force);
         advance = !!request && 'advance' in request;
         if (request && !advance) {

@@ -1,11 +1,11 @@
 import {
   addScheduleDays, normalizeScheduleDate, normalizeScheduleDay, normalizeScheduleDestination, normalizeScheduleTime,
   normalizeScheduleWeek, occursOn, scheduleDateDistance, scheduleToday, ScheduleInputError,
-} from './schedule-dates.ts';
+} from './dates.ts';
 import {
   arrangementKey, cleanCell, commitScheduleFile, datedEventRow, digest, historyRow, loadScheduleFile, overrideRow,
   recurringRow, type DatedEvent, type DateOverride, type Recurring, type ScheduleFile, type ScheduleHistory,
-} from './schedule-file.ts';
+} from './file.ts';
 
 export interface ScheduleAccess {
   authorized: boolean;
@@ -392,4 +392,4 @@ export function runSchedule(path: string, access: ScheduleAccess, request: Sched
   }
 }
 
-export { reconcileScheduleCalendar, type ScheduleCalendarEvent, type ScheduleCalendarResult } from './schedule-calendar.ts';
+export { reconcileScheduleCalendar, type ScheduleCalendarEvent, type ScheduleCalendarResult } from './calendar.ts';

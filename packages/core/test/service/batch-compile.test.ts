@@ -1,30 +1,15 @@
-// Parity of the ported batch compile path with the Hermes plugin (P1 Q1): request shape, route rules, rejection
-// rules and retry schedule against the Hermes Python source, and the same store state through both drivers.
+// The batch compile path's fixed contract: request shape, route rules, rejection rules, retry schedule and the store
+// state one reply fixture produces. These were parity checks against the Hermes plugin's own compile loop (P1 Q1);
+// since HERMES-V2 that loop is gone and this driver is the only compile path, so the values are pinned here.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { spawn } from 'node:child_process';
-import { copyFileSync, readFileSync } from 'node:fs';
-import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
 import {
   appendRecord, batchRequestBody, BatchDriver, COMPILE_STATE_FLAG, compileJson, compileRoute, CompileLengthError, getFlag, IncompleteBatchResponse,
   openSession, openStore, setFlag, type CompileRoute, type Db,
 } from '../../src/index.ts';
 import { freshStore } from '../helpers.ts';
 
-const HERMES_DIR = fileURLToPath(new URL('.', import.meta.resolve('@valisememo/hermes/worker.ts')));
-const PY = readFileSync(join(HERMES_DIR, '__init__.py'), 'utf8');
 const ENV = { TEST_COMPILE_KEY: 'sk-test-not-a-real-key' };
-
-function pyFunction(name: string): string {
-  const start = PY.indexOf(`def ${name}(`);
-  assert.ok(start >= 0, name);
-  const next = PY.indexOf('\ndef ', start + 1);
-  const nextClass = PY.indexOf('\nclass ', start + 1);
-  const end = Math.min(...[next, nextClass, PY.length].filter((i) => i > start));
-  return PY.slice(start, end);
-}
 
 function route(over: Partial<CompileRoute> = {}): CompileRoute {
   return compileRoute({ base_url: 'https://compile.example.test/v1', model: 'test-model', api_key_env: 'TEST_COMPILE_KEY', ...over as object }, ENV)!;
@@ -41,16 +26,7 @@ function stubFetch(replies: (() => Response)[], seen: { url: string; init: Reque
 
 const ok = (content: unknown, finish = 'stop') => () => new Response(JSON.stringify({ choices: [{ finish_reason: finish, message: { content: typeof content === 'string' ? content : JSON.stringify(content) } }] }), { status: 200 });
 
-test('request shape matches Hermes _compile_json: model, reasoning_effort high, json_object, no temperature, no redirects or retries', async () => {
-  const src = pyFunction('_compile_json');
-  assert.match(src, /reasoning_effort="high"/);
-  assert.match(src, /response_format=\{"type": "json_object"\}/);
-  assert.doesNotMatch(src, /temperature/);
-  assert.match(src, /max_retries=0/);
-  assert.match(src, /follow_redirects=False/);
-  assert.match(src, /\{"role": "system", "content": request\["system"\]\},\s*\{"role": "user", "content": request\["user"\]\}/);
-  assert.match(src, /choice\.finish_reason != "stop" or not choice\.message\.content/);
-
+test('request shape: model, reasoning_effort high, json_object, no temperature, no redirects or retries', async () => {
   const seen: { url: string; init: RequestInit }[] = [];
   const reply = await compileJson(route(), { system: 'S', user: 'U' }, stubFetch([ok({ changes: [] })], seen));
   assert.deepEqual(reply, { changes: [] });
@@ -70,19 +46,11 @@ test('rejects finish_reason != stop and empty content the same way (ValueError "
   await assert.rejects(compileJson(route(), { system: 'S', user: 'U' }, stubFetch([ok('')])), (e: Error) => e.name === 'ValueError' && e.message === 'Incomplete batch response');
 });
 
-test('route rule matches Hermes _compile_route: https or loopback http, no credentials/query/fragment, key by env name', () => {
-  const src = pyFunction('_compile_route');
-  assert.match(src, /parsed\.username or parsed\.password or parsed\.query or parsed\.fragment/);
-  assert.match(src, /\{"127\.0\.0\.1", "::1", "localhost"\}/);
-  assert.match(src, /parsed\.scheme == "https" or \(loopback and parsed\.scheme == "http"\)/);
-  const defaults = (key: string) => Number(new RegExp(`route\\.get\\("${key}", ([\\d.]+)\\)`).exec(src)![1]);
+test('route rule: https or loopback http, no credentials/query/fragment, key by env name, pinned defaults', () => {
   const r = route();
-  assert.equal(r.timeout, defaults('timeout_seconds'));
-  assert.equal(r.delay, defaults('delay_seconds'));
-  assert.equal(r.attempts, defaults('retry_attempts'));
-  assert.equal(r.retry_delay, defaults('retry_delay_seconds'));
-  assert.match(src, /max\(1, min\(6, int\(route\.get\("retry_attempts"/);
-  assert.match(src, /max\(1, min\(600, float\(route\.get\("timeout_seconds"/);
+  assert.deepEqual([r.timeout, r.delay, r.attempts, r.retry_delay], [120, 30, 3, 5]);
+  assert.equal(route({ retry_attempts: 0 } as never).attempts, 1);
+  assert.equal(route({ timeout_seconds: 0 } as never).timeout, 1);
 
   const base = { model: 'm', api_key_env: 'TEST_COMPILE_KEY' };
   assert.equal(compileRoute({ ...base, base_url: 'http://compile.example.test/v1' }, ENV), null, 'plain http off loopback');
@@ -98,10 +66,7 @@ test('route rule matches Hermes _compile_route: https or loopback http, no crede
   assert.equal(compileRoute({ ...base, base_url: 'https://compile.example.test/v1', retry_attempts: 99, timeout_seconds: 9999 }, ENV)!.attempts, 6);
 });
 
-test('retry schedule matches Hermes: up to `attempts` tries, backoff min(60, retry_delay * 2^(n-1)), state flags', async () => {
-  const src = pyFunction('_compile');
-  assert.match(src, /min\(60, self\.compile_route\["retry_delay"\] \* 2 \*\* \(attempt - 1\)\)/);
-  assert.match(src, /retry = bool\(error and attempt < self\.compile_route\["attempts"\]\)/);
+test('retry schedule: up to `attempts` tries, backoff min(60, retry_delay * 2^(n-1)), state flags', async () => {
   const { db, session } = freshStore();
   appendRecord(db, { session_id: session, role: 'user', source: 'user', content: '我每周三晚上去上陶艺课。' });
   const delays: number[] = [];
@@ -154,55 +119,25 @@ function itemsOf(db: Db) {
   return db.prepare(`SELECT kind, gist, detail, status, visibility, importance, partition, scope FROM items ORDER BY gist`).all();
 }
 
-async function hermesDriver(path: string): Promise<void> {
-  const proc = spawn(process.execPath, ['--experimental-sqlite', '--no-warnings', join(HERMES_DIR, 'worker.ts')], { stdio: ['pipe', 'pipe', 'inherit'] });
-  const lines = createInterface({ input: proc.stdout! })[Symbol.asyncIterator]();
-  let id = 0;
-  const call = async (op: string, input: unknown) => {
-    proc.stdin!.write(JSON.stringify({ id: ++id, op, input }) + '\n');
-    const out = JSON.parse((await lines.next()).value as string);
-    if (out.error) throw new Error(out.error);
-    return out.result;
-  };
-  await call('init', { database: path, owner: 'parity', mode: 'active', modelLocation: 'cloud', compileLocation: 'cloud', compileMinTurns: 2 });
-  const request = await call('prepare', { force: true });
-  await call('apply', { reply: replyFor(request) });
-  proc.stdin!.end();
-  await new Promise((r) => proc.on('close', r));
-}
-
-test('the same reply fixture gives the same items, profile and watermark through the Hermes driver and the port', async () => {
-  const { db, dir, path } = freshStore();
+test('one reply fixture gives the pinned items, profile and watermark', async () => {
+  const { db } = freshStore();
   seed(db);
-  setFlag(db, 'hermes_owner', 'parity'); // the Hermes worker refuses an unowned store with records
-  db.close();
-  const hermesPath = join(dir, 'hermes.db');
-  const portPath = join(dir, 'port.db');
-  for (const p of [hermesPath, portPath]) {
-    copyFileSync(path, p);
-  }
-  await hermesDriver(hermesPath);
-
-  const port = openStore(portPath);
   let sent: { system: string; user: string } | undefined;
   const fetchImpl = (async (_u: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init!.body));
     sent = { system: body.messages[0].content, user: body.messages[1].content };
     return ok(replyFor(sent))();
   }) as typeof fetch;
-  const d = new BatchDriver(port, { route: route(), retrieveConfig: {}, minTurns: 2, fetchImpl, setTimer: () => ({ cancel() {} }) });
+  const d = new BatchDriver(db, { route: route(), retrieveConfig: {}, minTurns: 2, fetchImpl, setTimer: () => ({ cancel() {} }) });
   await d.runNow(true);
   assert.ok(sent);
-
-  const hermes = openStore(hermesPath);
-  try {
-    assert.ok(itemsOf(hermes).length === 2);
-    assert.deepEqual(itemsOf(port), itemsOf(hermes));
-    const snap = (x: Db) => (x.prepare('SELECT content FROM profile_snapshots ORDER BY rowid DESC').get() as { content: string } | undefined)?.content;
-    assert.equal(snap(port), snap(hermes));
-    for (const flag of ['compiled_through_rowid', 'experience_local_through_rowid']) assert.equal(getFlag(port, flag), getFlag(hermes, flag), flag);
-  } finally {
-    hermes.close();
-    port.close();
-  }
+  assert.deepEqual(itemsOf(db).map((i) => { const r = i as { kind: string; gist: string; status: string; visibility: string }; return [r.kind, r.gist, r.status, r.visibility]; }), [
+    ['plan', '每周二晚上去攀岩', 'confirmed', 'open'],
+    ['directive', '回复用简体中文', 'confirmed', 'open'],
+  ].sort((x, y) => (x[1]! < y[1]! ? -1 : 1)));
+  const snap = (db.prepare('SELECT content FROM profile_snapshots ORDER BY rowid DESC').get() as { content: string } | undefined)?.content ?? '';
+  assert.match(snap, /每周二晚上去攀岩/);
+  assert.match(snap, /回复用简体中文/);
+  const last = (db.prepare('SELECT max(rowid) n FROM records').get() as { n: number }).n;
+  assert.equal(Number(getFlag(db, 'compiled_through_rowid')), last);
 });

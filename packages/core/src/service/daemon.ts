@@ -5,7 +5,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync, chmodSync } from 'node:fs';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
-import { dirname } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { openStore, type Db } from '../store/db.ts';
 import { setAuditAnnotation } from '../store/audit.ts';
 import { MemoryService } from './api.ts';
@@ -124,7 +124,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
       idleCompileTimer = setTimeout(() => driver.schedule({ immediate: true }), idleCompileMs);
       idleCompileTimer.unref();
     },
-  });
+  }, { schedulePath: join(dirname(resolve(opts.store)), 'schedule.md') }); // HERMES-V2: next to the store
   let driver = driverFor(cfg);
 
   // ---- local vector channel (opt-in: `embedding` in valise.json) ----
@@ -202,6 +202,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     'turn.tool': (p) => service.turnTool(p as never),
     'turn.assistant': (p) => service.turnAssistant(p as never),
     'session.close': (p) => service.sessionClose(p as never),
+    // HERMES-V2: in-turn memory tools, transcript masks and the entry-list binding (host-neutral).
+    'turn.control': (p) => service.control(p as never),
+    'history.masks': (p) => service.historyMasks(String(p.session_id ?? '')),
+    'entries.set': (p) => service.setEntries(String(p.agent ?? ''), p.entries as string[]),
     /** PreCompact: a light flush, i.e. a forced batch compile in the background. */
     'compile.kick': () => { driver.schedule({ force: true, immediate: true }); return {}; },
     bind: (p) => { service.bind(String(p.agent), Number(p.pid), String(p.host_session_id)); return {}; },

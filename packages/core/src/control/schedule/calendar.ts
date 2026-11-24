@@ -1,5 +1,5 @@
-import { requireIsoDate, requireScheduleTime } from './schedule-dates.ts';
-import { arrangementKey } from './schedule-file.ts';
+import { requireIsoDate, requireScheduleTime } from './dates.ts';
+import { arrangementKey } from './file.ts';
 import type { ScheduleEntry, ScheduleResult } from './schedule.ts';
 
 export interface ScheduleCalendarEvent {

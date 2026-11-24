@@ -6,7 +6,7 @@ ValiseMemo 是给个人助理和伴侣型 Agent 使用的长期记忆层。它�
 
 ## 在 Hermes 中试用
 
-已有 Hermes 的用户，从[隔离配置和自检](../hermes-experience.md#试用配置)开始。在试用配置说一次无害的长期偏好，开一个新会话，第一问就检查它能不能用上。指南里有整理服务、中文召回依赖和回退步骤。
+已有 Hermes 的用户，从[隔离配置和自检](../hermes-experience.md#试用配置)开始，命令是 `npx valise hermes init --profile-dir <新目录>`。插件接的是与 Claude Code 相同的记忆服务，一个 Telegram 私聊和同一配置的 Hermes CLI 共用一个记忆库。在 Telegram 说一次无害的长期偏好，再开一个 CLI 会话，第一问就检查它能不能用上。指南里有配置拆分（`config.yaml` 只放宿主绑定，其余在 `valise.json`）、检查和回退步骤。与 Claude Code 共用一个库可行，但不是默认。
 
 模型请求的去向取决于供应商和隐私配置。使用个人数据前，先查看[隐私设计](../06_privacy_security.md)。
 

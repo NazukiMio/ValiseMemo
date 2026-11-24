@@ -1,19 +1,21 @@
-// The v2 host API (docs/09 §9.3): five calls, a thin layer over today's code. It follows the Hermes worker's
-// experience pipeline (packages/hermes/worker.ts `turn`, `#context`, `#autoRemember`, `#access`) so recall, the
+// The v2 host API (docs/09 §9.3): five calls, a thin layer over today's code. It follows the old Hermes worker's
+// experience pipeline (`turn`, `#context`, `#autoRemember`, `#access`; HERMES-V2 ported the rest here) so recall, the
 // batch compile path (compile/experience.ts) and the frozen profile share one set of semantics. Rollover, handles,
 // host rules and profile freezing stay inside; hosts pass only the contract's fields.
 
 import { createHash } from 'node:crypto';
-import { type Db, getFlag, newId, nowTs, tx } from '../store/db.ts';
-import { closeSession, getRecord, openSession, type EndReason, type RecordRow } from '../store/records.ts';
+import { type Db, getFlag, newId, nowTs, setFlag, tx } from '../store/db.ts';
+import { appendRecord, closeSession, getRecord, openSession, type EndReason, type RecordRow } from '../store/records.ts';
 import { audit } from '../store/audit.ts';
 import { forgetGeneration } from '../store/forget.ts';
 import { getItem, type ItemRow } from '../store/items.ts';
 import { logInjection } from '../store/injections.ts';
-import { experienceVisibleRecordText } from '../store/experience.ts';
+import { experienceRecordPrivacy, experienceVisibleRecordText } from '../store/experience.ts';
 import { checkRollover, rollover } from '../capture/rollover.ts';
 import { detectNewSessionRequest } from '../capture/directives.ts';
-import { detectExperienceRemember } from '../capture/experience.ts';
+import { detectExperienceRemember, markExperienceControl } from '../capture/experience.ts';
+import { secrecyRequested } from '../compile/faithful.ts';
+import { reconcileScheduleCalendar, runSchedule, type ScheduleCalendarEvent, type ScheduleRequest } from '../control/schedule/schedule.ts';
 import { preTurn, postTurn, renderProfile, type ToolEvent } from '../hooks.ts';
 import { frozenProfile, profilePicks, type FrozenProfile } from '../compile/profile.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
@@ -28,7 +30,7 @@ import { estimateTokens } from '../retrieve/tokens.ts';
 import { countAssistantUse } from '../retrieve/use.ts';
 import { allEntries, type RecallEntry } from '../retrieve/types.ts';
 import {
-  experienceCorrectionDirectives, rememberExperience, type ExperienceAccess,
+  correctExperience, experienceCorrectionDirectives, forgetExperience, lookupExperience, rememberExperience, type ExperienceAccess,
 } from '../control/experience.ts';
 import { executeForget, previewForget } from '../control/forget.ts';
 import { physicalForgetConfirmed } from '../capture/experience.ts';
@@ -38,9 +40,31 @@ import { resolveEmbedding } from '../retrieve/embedding.ts';
 import { VectorChannel, type VectorEmbedder, type VectorOutcome } from '../retrieve/vector.ts';
 import { ensurePrivacyDefault, privacyRetrieveConfig, privacyState } from './privacy.ts';
 
-export interface SessionOpenInput { agent: string; host_session_id: string; now?: number }
+export interface SessionOpenInput {
+  agent: string; host_session_id: string; now?: number;
+  /** HERMES-V2: the entry point this session comes from, and every entry point the host has bound. */
+  entry?: string; entries?: string[];
+  /** Host run mode, recorded for `valise status` (e.g. Hermes shadow / active). */
+  mode?: string;
+}
 export interface SessionOpenResult { session_id: string; context: string }
-export interface TurnUserInput { session_id: string; text: string; now?: number }
+export interface TurnUserInput {
+  session_id: string; text: string; now?: number;
+  /** HERMES-V2: the host's id for this message; a repeated id returns the same context and writes nothing. */
+  host_message_id?: string;
+  /** Record the turn only: no recall, no injection, no auto-remember (a host's shadow mode). */
+  capture_only?: boolean;
+  /** The host's current context size and window, for the size rollover triggers. */
+  context_tokens?: number; context_window?: number;
+}
+export interface TurnControlInput {
+  session_id: string;
+  /** memory_view, memory_correct, memory_remember, archive_lookup, memory_forget or schedule. */
+  name: string;
+  args?: unknown;
+  /** schedule: a calendar read the host observed in the same turn. */
+  calendar?: { events: ScheduleCalendarEvent[]; complete: boolean } | null;
+}
 export interface TurnToolInput { session_id: string; tool_name: string; tool_input: unknown; now?: number }
 export interface TurnContextResult {
   context: string;
@@ -48,7 +72,11 @@ export interface TurnContextResult {
   /** Set when max_chars, not the token budget, cut the block (also audited as `injection_cut`). */
   cut?: 'max_chars';
 }
-export interface TurnAssistantInput { session_id: string; text: string; tool_events?: ToolEvent[]; now?: number }
+export interface TurnAssistantInput {
+  session_id: string; text: string; tool_events?: ToolEvent[]; now?: number;
+  /** HERMES-V2: host ids of the messages this call records; a call whose ids are all recorded writes nothing. */
+  host_message_ids?: string[];
+}
 export interface SessionCloseInput { session_id: string; reason: string; now?: number }
 
 /** What the service tells its scheduler (the daemon). */
@@ -62,6 +90,22 @@ export interface ServiceEvents {
 export class UnknownSession extends Error {
   override name = 'UnknownSession';
 }
+
+/** HERMES-V2 owner lock: the host's bound entry points differ from the ones this store was bound to. */
+export class EntryMismatch extends Error {
+  override name = 'EntryMismatch';
+}
+
+/** HERMES-V2: the calling entry point is not one of the bound entry points. */
+export class EntryNotBound extends Error {
+  override name = 'EntryNotBound';
+}
+
+/** Rollover reasons that carry a handoff card into the next session (Hermes worker `#handoff`). */
+const HANDOFF_REASONS = new Set(['hard_tokens', 'soft_tokens', 'max_turns']);
+const NEXT_ACTION = /(?:^|[。.!?！？]\s*)(?:下一步[，,:： ]?|接下来我会|我接下来会|Next(?: step)?[,:]\s*|I(?:'ll| will) next\s+)[^。!?！？\n]{2,150}/i;
+const TEMPORARY = /\b(?:just this time|this time only|for this (?:task|message))\b|仅此一次|这次|本次|当前任务/i;
+const CONTROL_NAMES = new Set(['memory_view', 'memory_correct', 'memory_remember', 'archive_lookup', 'memory_forget', 'schedule']);
 
 interface V2Session {
   session_id: string;
@@ -145,10 +189,14 @@ export class MemoryService {
   /** The local vector channel for turn.user; null when `embedding` is not configured. */
   vectors: VectorChannel | null;
 
-  constructor(db: Db, cfg: ServiceConfig = {}, events: ServiceEvents = {}, opts: { embedder?: VectorEmbedder } = {}) {
+  /** HERMES-V2: the store's schedule file (`turn.control` schedule); null disables the schedule tool. */
+  schedulePath: string | null;
+
+  constructor(db: Db, cfg: ServiceConfig = {}, events: ServiceEvents = {}, opts: { embedder?: VectorEmbedder; schedulePath?: string } = {}) {
     this.db = db;
     this.cfg = cfg;
     this.events = events;
+    this.schedulePath = opts.schedulePath ?? null;
     ensurePrivacyDefault(db);
     this.vectors = cfg.embedding ? new VectorChannel(db, resolveEmbedding(cfg.embedding), opts) : null;
   }
@@ -261,7 +309,14 @@ export class MemoryService {
     if (!agent || !host) throw new Error('session.open needs agent and host_session_id');
     const now = input.now ?? nowTs();
     let ended = false;
+    let activated = false;
     const s = tx(this.db, () => {
+      if (input.entries !== undefined) this.#checkEntries(agent, input.entries, input.entry);
+      if (input.mode !== undefined) {
+        // Leaving shadow lifts the compile hold (batch-compile.ts `shadowHold`): compile the backlog soon.
+        activated = getFlag(this.db, `host_mode:${agent}`) === 'shadow' && String(input.mode) !== 'shadow';
+        setFlag(this.db, `host_mode:${agent}`, String(input.mode));
+      }
       const handle = sessionHandle(agent, host);
       let cur = this.#byHandle(handle);
       if (!cur) {
@@ -274,10 +329,42 @@ export class MemoryService {
       this.#touch(cur.session_id, now);
       return this.#frozen(cur.session_id, now);
     });
-    if (ended) this.events.batchRecommended?.();
+    if (ended || activated) this.events.batchRecommended?.();
     // profile_tokens 0 means no resident profile and no guide; only a care area (when there is one) is sent then.
     const context = this.budgets.profile_tokens === 0 ? s.profile : [mainGuide(this.#mainPolicy(s.agent)), s.profile].filter(Boolean).join('\n\n');
     return { session_id: s.handle, context };
+  }
+
+  /**
+   * HERMES-V2 owner lock over a list: the first bound list is kept in the store; a host whose list differs is
+   * refused (EntryMismatch), and so is an entry outside the list (EntryNotBound). `setEntries` rebinds on purpose.
+   */
+  #checkEntries(agent: string, entries: unknown, entry: unknown): void {
+    const list = this.#entryList(entries);
+    const key = `host_entries:${agent}`;
+    const stored = getFlag(this.db, key);
+    if (!stored) setFlag(this.db, key, JSON.stringify(list));
+    else if (stored !== JSON.stringify(list)) throw new EntryMismatch('the bound entry points differ from the ones this store was bound to');
+    if (entry !== undefined && !list.includes(String(entry))) throw new EntryNotBound('this entry point is not bound to the store');
+  }
+
+  #entryList(entries: unknown): string[] {
+    if (!Array.isArray(entries) || !entries.length || entries.some((e) => typeof e !== 'string' || !e.trim())) {
+      throw new Error('entries must be a non-empty list of strings');
+    }
+    return [...new Set((entries as string[]).map((e) => e.trim()))].sort();
+  }
+
+  /** Rebinds an agent's entry points (`valise hermes bind`); audited, content-free. */
+  setEntries(agent: string, entries: unknown): { entries: string[] } {
+    const list = this.#entryList(entries);
+    tx(this.db, () => {
+      const key = `host_entries:${String(agent)}`;
+      const before = getFlag(this.db, key);
+      setFlag(this.db, key, JSON.stringify(list));
+      audit(this.db, 'user', 'host_entries_set', String(agent), before ? JSON.parse(before) : null, list);
+    });
+    return { entries: list };
   }
 
   sessionClose(input: SessionCloseInput): Record<string, never> {
@@ -402,20 +489,55 @@ export class MemoryService {
     return this.turnUser(input, vec);
   }
 
+  /** HERMES-V2: the agent's earlier record for this host message id, if any (undefined: never seen). */
+  #hostMessage(agent: string, hostId: string): { record_id: string | null } | undefined {
+    return this.db.prepare('SELECT record_id FROM host_messages WHERE agent = ? AND host_message_id = ?').get(agent, hostId) as
+      { record_id: string | null } | undefined;
+  }
+
+  /** Rollover check for a user turn; returns the (possibly new) session and the handoff source record. */
+  #rollover(s: V2Session, text: string, now: number, input: TurnUserInput): { s: V2Session; handoff: string | null; rolled: boolean } {
+    const config = this.retrieveConfig(s.agent);
+    const reason = checkRollover(this.db, s.session_id, {
+      now, config, requestedNew: detectNewSessionRequest(text),
+      ...(Number.isFinite(input.context_tokens) && { contextTokens: Number(input.context_tokens) }),
+      ...(Number.isFinite(input.context_window) && { contextWindow: Number(input.context_window) }),
+    });
+    if (!reason) return { s, handoff: null, rolled: false };
+    // The handoff card's source: the last user request of the session that ended (Hermes worker `#handoff`).
+    const handoff = HANDOFF_REASONS.has(reason) ? (this.db.prepare(`SELECT record_id FROM records
+      WHERE session_id = ? AND source = 'user' AND content <> '' ORDER BY rowid DESC LIMIT 1`).get(s.session_id) as { record_id: string } | undefined)?.record_id ?? null : null;
+    const next = rollover(this.db, s.session_id, reason, now);
+    this.#insert(next, s.agent, s.host_session_id, now);
+    return { s: this.db.prepare('SELECT * FROM v2_sessions WHERE session_id = ?').get(next) as unknown as V2Session, handoff, rolled: true };
+  }
+
+  /** A repeated host message: the context of its first call, recomputed from the stored turn; nothing written. */
+  #replay(recordId: string | null, now: number): TurnContextResult {
+    if (!recordId) return { context: '', injection_id: null };
+    const turn = this.db.prepare('SELECT session_id, injection_id, remember_status FROM v2_turns WHERE record_id = ?').get(recordId) as
+      { session_id: string; injection_id: string | null; remember_status: string | null } | undefined;
+    const record = getRecord(this.db, recordId);
+    if (!turn?.injection_id || !record) return { context: '', injection_id: null };
+    return tx(this.db, () => this.#context(turn.session_id, record, turn.injection_id!, turn.remember_status, now));
+  }
+
   turnUser(input: TurnUserInput, vec?: VectorOutcome): TurnContextResult {
     const now = input.now ?? nowTs();
     const text = String(input.text ?? '');
+    const hostId = input.host_message_id ? String(input.host_message_id) : null;
+    if (hostId) {
+      const cur = this.#byHandle(String(input.session_id));
+      const seen = cur && this.#hostMessage(cur.agent, hostId);
+      if (seen) return this.#replay(seen.record_id, now);
+    }
+    if (input.capture_only) return this.#captureUser(input, text, now, hostId);
     let batch = false;
     const out = tx(this.db, () => {
-      let s = this.#current(String(input.session_id));
+      const rolled = this.#rollover(this.#current(String(input.session_id)), text, now, input);
+      let s = rolled.s;
+      batch = rolled.rolled;
       const config = this.retrieveConfig(s.agent);
-      const reason = checkRollover(this.db, s.session_id, { now, config, requestedNew: detectNewSessionRequest(text) });
-      if (reason) {
-        const next = rollover(this.db, s.session_id, reason, now);
-        this.#insert(next, s.agent, s.host_session_id, now);
-        batch = true;
-        s = this.db.prepare('SELECT * FROM v2_sessions WHERE session_id = ?').get(next) as unknown as V2Session;
-      }
       this.#touch(s.session_id, now);
       s = this.#frozen(s.session_id, now);
       const policy = this.#mainPolicy(s.agent);
@@ -443,8 +565,10 @@ export class MemoryService {
       // USE-1: what the turn was shown besides its recall block, for the use pass (ids only).
       const careIds = new Set(JSON.parse(s.care_items ?? '[]') as string[]);
       const frozenIds = { profile: profileItemIds.filter((id) => !careIds.has(id)), care: profileItemIds.filter((id) => careIds.has(id)) };
-      this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id, frozen_ids) VALUES (?, ?, ?, ?)')
-        .run(result.record.record_id, s.session_id, result.injection_id, JSON.stringify(frozenIds));
+      this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id, frozen_ids, handoff_record) VALUES (?, ?, ?, ?, ?)')
+        .run(result.record.record_id, s.session_id, result.injection_id, JSON.stringify(frozenIds), rolled.handoff);
+      if (hostId) this.db.prepare('INSERT INTO host_messages (agent, host_message_id, session_id, record_id) VALUES (?, ?, ?, ?)')
+        .run(s.agent, hostId, s.session_id, result.record.record_id);
       this.#trace(result.injection_id, 'user_message', seen, resolveConfig(config), policy === 'legacy' ? 'private:owner-topic' : 'private:topic');
       if (vec) {
         // Turn-level vector state for the recall trace (no content: state, timing, counts).
@@ -460,7 +584,60 @@ export class MemoryService {
     return tx(this.db, () => this.#context(out.s.session_id, out.record, out.injection_id, remember, now));
   }
 
-  /** Hermes `#context` without the handoff card: the injection, corrections and the remember receipt. */
+  /** Shadow mode: the user record only. No recall, no injection, no auto-remember; the use pass skips the turn. */
+  #captureUser(input: TurnUserInput, text: string, now: number, hostId: string | null): TurnContextResult {
+    let batch = false;
+    tx(this.db, () => {
+      const rolled = this.#rollover(this.#current(String(input.session_id)), text, now, input);
+      batch = rolled.rolled;
+      const s = rolled.s;
+      this.#touch(s.session_id, now);
+      const record = appendRecord(this.db, { session_id: s.session_id, role: 'user', source: 'user', content: text, ts: now });
+      this.db.prepare('UPDATE records SET source_agent = ? WHERE record_id = ?').run(s.agent, record.record_id);
+      this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id) VALUES (?, ?, NULL)').run(record.record_id, s.session_id);
+      if (hostId) this.db.prepare('INSERT INTO host_messages (agent, host_message_id, session_id, record_id) VALUES (?, ?, ?, ?)')
+        .run(s.agent, hostId, s.session_id, record.record_id);
+    });
+    if (batch) this.events.batchRecommended?.();
+    return { context: '', injection_id: null };
+  }
+
+  /** A record may travel in a handoff card: open, not sensitive, no secrecy request, no restricted item. */
+  #canCarry(record: Pick<RecordRow, 'record_id' | 'sensitivity' | 'content'>): boolean {
+    if (record.sensitivity === 'sensitive' || secrecyRequested([record.content])) return false;
+    const source = getRecord(this.db, record.record_id);
+    if (!source || experienceRecordPrivacy(this.db, source) !== 'open') return false;
+    return !this.db.prepare(`SELECT 1 FROM item_evidence e JOIN items i USING (item_id)
+      WHERE e.record_id = ? AND (i.visibility <> 'open' OR i.scope <> 'global' OR i.suppressed = 1
+        OR i.item_id IN (SELECT item_id FROM rewrite_queue)) LIMIT 1`).get(record.record_id);
+  }
+
+  /** The rollover handoff card (ported from the Hermes worker): last request, a stated next action, active instructions. */
+  #renderHandoff(record: RecordRow): string {
+    const rows = this.db.prepare(`SELECT r.record_id, r.content, r.sensitivity FROM records r
+      WHERE r.session_id = ? AND r.role = 'assistant' AND r.rowid > (SELECT rowid FROM records WHERE record_id = ?)
+      ORDER BY r.rowid DESC LIMIT 4`).all(record.session_id, record.record_id) as Pick<RecordRow, 'record_id' | 'content' | 'sensitivity'>[];
+    const directives = this.db.prepare(`SELECT s.record_id, s.directive, r.content, r.sensitivity FROM staging s JOIN records r USING (record_id)
+      WHERE s.session_id = ? AND s.compiled = 0 ORDER BY s.rowid DESC LIMIT 4`).all(record.session_id) as
+      (Pick<RecordRow, 'record_id' | 'content' | 'sensitivity'> & { directive: string })[];
+    const lines = [`Last user request [${record.record_id}]: ${excerpt(experienceVisibleRecordText(this.db, record), 220)}`];
+    for (const row of rows) {
+      if (!this.#canCarry(row)) continue;
+      const next = NEXT_ACTION.exec(experienceVisibleRecordText(this.db, row))?.[0];
+      if (next) {
+        lines.push(`Previously stated next action [${row.record_id}]: ${excerpt(next, 140)}`);
+        break;
+      }
+    }
+    for (const d of directives.filter((row) =>
+      !TEMPORARY.test(row.directive) && this.#canCarry(row) && experienceVisibleRecordText(this.db, row).includes(row.directive),
+    ).slice(0, 3).reverse()) {
+      lines.push(`Active instruction [${d.record_id}]: ${excerpt(d.directive, 100)}`);
+    }
+    return '<handoff>\n' + lines.join('\n') + '\n</handoff>\n';
+  }
+
+  /** Hermes `#context`: the injection, the rollover handoff card (HERMES-V2), corrections and the remember receipt. */
   #context(sessionId: string, record: RecordRow, injectionId: string, remember: string | null, now: number): TurnContextResult {
     const s = this.#frozen(sessionId);
     const injection = this.db.prepare('SELECT rendered FROM injections WHERE injection_id = ?').get(injectionId) as { rendered: string } | undefined;
@@ -470,10 +647,13 @@ export class MemoryService {
     )).join('\n') + '\n</corrections>\n' : '';
     const receipt = remember === 'remembered' ? '<memory-action>Explicit remember was saved.</memory-action>\n' :
       remember ? '<memory-action>Explicit remember is unconfirmed. Use memory_remember if the request is unambiguous.</memory-action>\n' : '';
+    const handoffId = (this.db.prepare('SELECT handoff_record FROM v2_turns WHERE record_id = ?').get(record.record_id) as { handoff_record: string | null } | undefined)?.handoff_record;
+    const handoff = handoffId ? getRecord(this.db, handoffId) : undefined;
+    const carry = handoff && this.#canCarry(handoff) ? this.#renderHandoff(handoff) : '';
     const rendered = injection?.rendered ?? '';
     // Under `care` the usage note heads the turn's private section (the lab R2 placement).
     const raw = this.#mainPolicy(s.agent) === 'care' ? noteTurnBlock(rendered) : rendered;
-    const block = raw ? raw.replace('</memory>', `${notes}${receipt}</memory>`) : '';
+    const block = raw ? raw.replace('</memory>', `${carry}${notes}${receipt}</memory>`) : '';
     return this.#finish(s.agent, block, now, injection ? injectionId : null);
   }
 
@@ -515,16 +695,100 @@ export class MemoryService {
 
   turnAssistant(input: TurnAssistantInput): Record<string, never> {
     const now = input.now ?? nowTs();
+    const hostIds = (input.host_message_ids ?? []).map(String).filter(Boolean);
     const wrote = tx(this.db, () => {
       const s = this.#byHandle(String(input.session_id));
       if (!s) return false;
+      // HERMES-V2: a host that resends a reply (gateway retry, replayed history) writes it once.
+      if (hostIds.some((id) => this.#hostMessage(s.agent, id))) return false;
       const rows = postTurn(this.db, { session_id: s.session_id, assistantText: String(input.text ?? ''), ...(input.tool_events && { toolEvents: input.tool_events }), now });
       for (const r of rows) this.db.prepare('UPDATE records SET source_agent = ? WHERE record_id = ?').run(s.agent, r.record_id);
+      const reply = [...rows].reverse().find((r) => r.role === 'assistant') ?? rows.at(-1);
+      for (const id of hostIds) this.db.prepare('INSERT OR IGNORE INTO host_messages (agent, host_message_id, session_id, record_id) VALUES (?, ?, ?, ?)')
+        .run(s.agent, id, s.session_id, reply?.record_id ?? null);
       this.#touch(s.session_id, now);
       return true;
     });
     if (wrote) this.events.assistantTurn?.();
     return {};
+  }
+
+  // ---- in-turn memory tools (HERMES-V2; host-neutral, ported from the Hermes worker) ----
+
+  /**
+   * One in-turn tool call on behalf of the session's latest user turn. Shadow mode and unknown sessions are denied.
+   * memory_view hides `<memory-private>` unless the model is local and the current turn is asked for.
+   */
+  control(input: TurnControlInput): unknown {
+    const name = String(input.name ?? '');
+    if (!CONTROL_NAMES.has(name)) return { status: 'denied' };
+    const args = (input.args ?? {}) as Record<string, unknown>;
+    const prepared = tx(this.db, () => {
+      const cur = this.#byHandle(String(input.session_id));
+      if (!cur || getFlag(this.db, `host_mode:${cur.agent}`) === 'shadow') return null;
+      const s = this.#frozen(cur.session_id);
+      const turns = this.db.prepare(`SELECT t.record_id, t.injection_id, t.remember_status, i.rendered FROM v2_turns t
+        JOIN records r USING (record_id) LEFT JOIN injections i ON i.injection_id = t.injection_id
+        WHERE t.session_id = ? ORDER BY r.rowid DESC LIMIT 2`).all(s.session_id) as
+        { record_id: string; injection_id: string | null; remember_status: string | null; rendered: string | null }[];
+      if (!turns.length || !turns[0]!.injection_id) return null;
+      const access: ExperienceAccess = { ...this.#access(s, turns[0]!.record_id), injectionIds: turns.flatMap((t) => t.injection_id ? [t.injection_id] : []) };
+      return { s, turns, access };
+    });
+    if (!prepared) return { status: 'denied' };
+    const { s, turns, access } = prepared;
+    const location = access.config?.model_location ?? 'cloud';
+    const out = ((): unknown => {
+      switch (name) {
+        case 'memory_view': {
+          const previous = args.turn === 'previous';
+          const hit = previous ? turns[1] : turns[0];
+          if (!hit?.rendered) return { status: 'empty' };
+          const memory = previous || location !== 'local' ? hit.rendered.replace(/<memory-private>[\s\S]*?<\/memory-private>\n?/g, '') : hit.rendered;
+          return { status: 'found', memory };
+        }
+        case 'memory_correct': return correctExperience(this.db, access, args as unknown as Parameters<typeof correctExperience>[2]);
+        case 'memory_remember':
+          if (turns[0]!.remember_status === 'remembered') return { status: 'remembered', scope: 'exact_current_user_words' };
+          return rememberExperience(this.db, access, args as unknown as Parameters<typeof rememberExperience>[2]);
+        case 'archive_lookup': return lookupExperience(this.db, access, args as unknown as Parameters<typeof lookupExperience>[2]);
+        case 'memory_forget': return forgetExperience(this.db, access, args as unknown as Parameters<typeof forgetExperience>[2]);
+        case 'schedule': return this.#schedule(s, access, args as unknown as ScheduleRequest, input.calendar ?? undefined);
+        default: return { status: 'denied' };
+      }
+    })();
+    audit(this.db, 'assistant', 'host_control', s.session_id, undefined, { name, status: (out as { status?: string } | null)?.status ?? null });
+    return out;
+  }
+
+  #schedule(s: V2Session, access: ExperienceAccess, request: ScheduleRequest, calendar?: { events: ScheduleCalendarEvent[]; complete: boolean }) {
+    if (!this.schedulePath) return { status: 'unavailable' };
+    const record = getRecord(this.db, access.record_id);
+    if (!record || record.session_id !== s.session_id) return { status: 'unauthorized' };
+    const result = runSchedule(this.schedulePath, {
+      authorized: true, recordId: record.record_id, text: experienceVisibleRecordText(this.db, record),
+      timestamp: record.ts, timezone: resolveConfig(this.retrieveConfig(s.agent)).timezone,
+    }, request);
+    if ((result.status === 'updated' || result.status === 'unchanged') &&
+        (request.action === 'set_recurring' || request.action === 'set_override' || request.action === 'add_event')) {
+      tx(this.db, () => markExperienceControl(this.db, record, 'scheduled', request.evidence));
+    }
+    return reconcileScheduleCalendar(result, calendar, record.record_id);
+  }
+
+  /** What the host must hide from its own transcript: forgotten spans and erased host messages, across rollovers. */
+  historyMasks(sessionId: string): { spans: string[]; erased: string[] } {
+    const cur = this.#byHandle(String(sessionId));
+    if (!cur) return { spans: [], erased: [] };
+    const spans = this.db.prepare(`SELECT r.content, f.start, f.end FROM experience_forgotten_spans f JOIN records r USING (record_id)
+      JOIN v2_sessions v ON v.session_id = r.session_id WHERE v.agent = ? AND v.host_session_id = ?`)
+      .all(cur.agent, cur.host_session_id) as { content: string; start: number; end: number }[];
+    const erased = this.db.prepare(`SELECT m.host_message_id FROM host_messages m JOIN v2_sessions v ON v.session_id = m.session_id
+      WHERE m.record_id IS NULL AND v.agent = ? AND v.host_session_id = ?`).all(cur.agent, cur.host_session_id) as { host_message_id: string }[];
+    return {
+      spans: [...new Set(spans.map((row) => row.content.slice(row.start, row.end).trim()).filter(Boolean))],
+      erased: erased.map((row) => row.host_message_id),
+    };
   }
 
   // ---- MCP side (docs/09 §9.3 tools) ----
@@ -650,6 +914,19 @@ export class MemoryService {
     return {
       open_sessions: open, privacy: privacyState(this.db), compile_state: getFlag(this.db, 'service_compile_state') ?? null,
       ...(this.vectors && { embedding: this.vectors.status() }),
+      hosts: this.#hosts(),
     };
+  }
+
+  /** HERMES-V2: per agent, the bound entry list and the host mode (flags `host_entries:<agent>`, `host_mode:<agent>`). */
+  #hosts(): Record<string, { entries: string[] | null; mode: string | null }> {
+    const rows = this.db.prepare(`SELECT name AS key, value FROM flags WHERE name LIKE 'host_entries:%' OR name LIKE 'host_mode:%'`).all() as { key: string; value: string }[];
+    const out: Record<string, { entries: string[] | null; mode: string | null }> = {};
+    for (const { key, value } of rows) {
+      const [kind, agent] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+      const h = out[agent] ??= { entries: null, mode: null };
+      if (kind === 'host_entries') h.entries = JSON.parse(value) as string[]; else h.mode = value;
+    }
+    return out;
   }
 }

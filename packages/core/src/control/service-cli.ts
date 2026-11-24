@@ -65,12 +65,14 @@ export async function serviceStatus(store: string, io: ServiceIo): Promise<numbe
     if (budgetLines.length) io.out(`budgets:  ${budgetLines.join(', ')}\n`);
     const p = privacyState(db);
     io.out(`privacy:  ${p.level}${p.confirmed ? '' : ' (unconfirmed default — run `valise setup` or `valise privacy set standard`)'}\n`);
+    for (const line of hostLines(db)) io.out(line);
     const degraded: string[] = [];
     const route = compileRoute(cfg.compile, io.env);
     const state = parseState(getFlag(db, COMPILE_STATE_FLAG));
     if (!compileConfigured(cfg)) degraded.push('compile off (not configured): new facts are kept as raw text only');
     else if (!route) degraded.push('compile off: the route is rejected or the key variable is not set here');
     else if (state?.state === 'failed') degraded.push(`compile failing (${state.error ?? 'error'})`);
+    else if (state?.state === 'held') degraded.push(`compile held: a host is in shadow mode (${state.error ?? 'shadow'}); its turns compile once it is active`);
     if (!cfg.embedding) degraded.push('recall is lexical only (no embeddings configured)');
     else {
       const e = daemon?.embedding;
@@ -86,6 +88,26 @@ export async function serviceStatus(store: string, io: ServiceIo): Promise<numbe
   } finally {
     db.close();
   }
+}
+
+/**
+ * HERMES-V2: one line per host agent that has used this store: its bound entries and mode (store flags), and its
+ * sessions and user turns. Read-only, no content.
+ */
+function hostLines(db: Db): string[] {
+  const flags = db.prepare(`SELECT name, value FROM flags WHERE name LIKE 'host_entries:%' OR name LIKE 'host_mode:%'`).all() as { name: string; value: string }[];
+  const agents = db.prepare(`SELECT v.agent, count(DISTINCT v.session_id) sessions, count(t.record_id) turns, max(v.last_active_ts) last
+    FROM v2_sessions v LEFT JOIN v2_turns t ON t.session_id = v.session_id GROUP BY v.agent ORDER BY v.agent`).all() as
+    { agent: string; sessions: number; turns: number; last: number | null }[];
+  const names = [...new Set([...agents.map((a) => a.agent), ...flags.map((f) => f.name.slice(f.name.indexOf(':') + 1))])].sort();
+  return names.map((agent) => {
+    const a = agents.find((x) => x.agent === agent);
+    const entries = flags.find((f) => f.name === `host_entries:${agent}`)?.value;
+    const mode = flags.find((f) => f.name === `host_mode:${agent}`)?.value;
+    const last = a?.last ? new Date(a.last * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z') : '-';
+    return `host:     ${agent}  ${a?.sessions ?? 0} sessions  ${a?.turns ?? 0} user turns  last ${last}` +
+      `${mode ? `  mode ${mode}` : ''}${entries ? `  entries ${(JSON.parse(entries) as string[]).join(', ')}` : ''}\n`;
+  });
 }
 
 function parseState(v: string | undefined): { state: string; attempts: number; error?: string; ts?: number } | null {

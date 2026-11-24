@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { normalizeScheduleDate, normalizeScheduleTime, scheduleToday } from './schedule-dates.ts';
-import { commitScheduleFile, loadScheduleFile } from './schedule-file.ts';
-import { reconcileScheduleCalendar, runSchedule, type ScheduleAccess, type ScheduleRequest } from './schedule.ts';
+import { normalizeScheduleDate, normalizeScheduleTime, scheduleToday } from '../../src/control/schedule/dates.ts';
+import { commitScheduleFile, loadScheduleFile } from '../../src/control/schedule/file.ts';
+import { reconcileScheduleCalendar, runSchedule, type ScheduleAccess, type ScheduleRequest } from '../../src/control/schedule/schedule.ts';
 
 const NOV21 = Date.UTC(2026, 10, 21, 12) / 1000;
 const NOV24 = NOV21 + 3 * 86400;

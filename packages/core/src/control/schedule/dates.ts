@@ -1,4 +1,4 @@
-import { localParts } from '@valisememo/core/src/retrieve/time.ts';
+import { localParts } from '../../retrieve/time.ts';
 
 const DAY_MS = 86_400_000;
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;

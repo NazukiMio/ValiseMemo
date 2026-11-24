@@ -15,22 +15,23 @@ platform_toolsets:
   telegram:
     - hermes-telegram
     - context_engine
+  cli:
+    - hermes-cli
+    - context_engine
+# Only the host binding lives here. Everything else (compile route, privacy, budgets, embedding, timezone,
+# model location) is in valise.json next to the store; `valise status --db <store>` shows it.
 valisememo:
-  # Set the exact numeric Telegram chat and sender ids before activation.
+  # shadow records the turns only; active also injects memory and offers the memory tools.
   mode: shadow
+  # The one Telegram DM that may use memory: exact numeric chat and sender ids.
   telegram:
     chat_id: ""
     user_id: ""
-  database: valisememo.sqlite
-  # Configure both for an active trial. An unavailable dependency falls back to lexical recall with a host warning.
-  embeddings_url: http://127.0.0.1:8082/v1/embeddings
-  sqlite_vec_path: /absolute/path/to/vec0.dylib
-  # Host response location governs raw archive access. Cloud is the default.
-  foreground_model_location: cloud
-  # Optional existing Hermes calendar read tool. It must return the normalized events receipt documented in the report.
+  # The interactive Hermes CLI of this profile uses the same memory.
+  cli: true
+  # Default store: <profile>/valisememo/memory.db. Set an absolute path to share one store with another
+  # host (e.g. Claude Code); possible, but not the default.
+  # store: /absolute/path/to/memory.db
+  # node: node
+  # Optional existing Hermes calendar read tool. It must return the normalized events receipt.
   # calendar_read_tool: your_existing_calendar_lookup
-  # Compile is disabled until all three values name one explicit high-reasoning route.
-  # compile:
-  #   model: provider-model-with-high-reasoning
-  #   base_url: https://your-approved-provider.example/v1
-  #   api_key_env: VALISE_COMPILE_API_KEY

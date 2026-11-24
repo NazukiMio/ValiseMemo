@@ -32,7 +32,10 @@ test('init creates config.yaml from the template (mode 600) and links the plugin
   assert.ok(lstatSync(link).isSymbolicLink());
   assert.equal(readlinkSync(link), PLUGIN_DIR);
   assert.ok(existsSync(join(link, '__init__.py')));
-  assert.deepEqual(readdirSync(profile).sort(), ['config.yaml', 'plugins']);
+  assert.deepEqual(readdirSync(profile).sort(), ['config.yaml', 'plugins', 'valisememo']);
+  const service = join(profile, 'valisememo', 'valise.json');
+  assert.deepEqual(JSON.parse(readFileSync(service, 'utf8')), { agents: { hermes: { model_location: 'cloud' } } });
+  assert.equal(statSync(service).mode & 0o777, 0o600);
 });
 
 test('init accepts an existing empty directory', (t) => {
@@ -83,4 +86,18 @@ test('valise --help lists store and hermes commands', () => {
   assert.match(r.stdout, /inspect items/);
   assert.match(r.stdout, /forget item/);
   assert.match(r.stdout, /hermes init --profile-dir/);
+});
+
+test('hermes bind rebinds the store entry list on purpose and refuses malformed ids', (t) => {
+  const profile = join(tempRoot(t), 'p');
+  initProfile(profile);
+  const ok = valise(['hermes', 'bind', '--profile-dir', profile, '--entry', 'telegram:1:2', '--entry', 'cli']);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /bound .*memory\.db to cli, telegram:1:2/);
+  const bad = valise(['hermes', 'bind', '--profile-dir', profile, '--entry', 'telegram:x']);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /not an entry id/);
+  const status = valise(['status', '--db', join(profile, 'valisememo', 'memory.db')]);
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /host: +hermes .*entries cli, telegram:1:2/);
 });

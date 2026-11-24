@@ -70,7 +70,7 @@ export interface AgentOptions {
  *   - `topic`: the same topical rule and guide note, no care area.
  *   - `legacy`: the behaviour before IAM-1 (owner proof required), for tests and rollback.
  * `privacy_mode: strict` with a non-local model keeps private memories out of the turn and the care area in every
- * mode. Hermes does not read this setting: its worker keeps the legacy rule until the user decides otherwise.
+ * mode. Hermes reads it like every other host through the service (HERMES-V2).
  * Per host: `agents.<agent>.main_policy` (or `default_agent.main_policy`) overrides it.
  */
 export interface ServicePrivacyConfig {

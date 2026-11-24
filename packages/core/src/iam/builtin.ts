@@ -67,7 +67,7 @@ export type MainPolicy = 'care' | 'topic' | 'legacy';
 export const MAIN_POLICIES: readonly MainPolicy[] = ['care', 'topic', 'legacy'];
 
 export const OWNER: Principal = { id: 'owner', kind: 'owner', groups: [OWNER_GROUP] };
-/** `main` under the legacy group: the default for every caller that does not choose (Hermes, v1 hooks, MCP). */
+/** `main` under the legacy group: the default for every caller that does not choose (v1 hooks, the MCP tools and direct library callers; service turns, Hermes included, pass their main policy). */
 export const MAIN: Principal = { id: 'main', kind: 'admin', groups: [MAIN_LEGACY] };
 const MAIN_BY_POLICY: Readonly<Record<MainPolicy, Principal>> = {
   legacy: MAIN,

@@ -328,4 +328,18 @@ CREATE TABLE use_session_credits (
     PRIMARY KEY (session_id, item_id)
 ) STRICT;
 `,
+  // HERMES-V2: host message ids (one row per host message the service recorded) make turn.user and
+  // turn.assistant idempotent per host message and name the host messages whose record was deleted, so the host
+  // can mask them in its own transcript. A turn that rolled over carries the handoff source record.
+  `
+CREATE TABLE host_messages (
+    agent           TEXT NOT NULL,
+    host_message_id TEXT NOT NULL,
+    session_id      TEXT NOT NULL,
+    record_id       TEXT REFERENCES records(record_id) ON DELETE SET NULL,
+    PRIMARY KEY (agent, host_message_id)
+) STRICT;
+CREATE INDEX host_messages_session ON host_messages(session_id);
+ALTER TABLE v2_turns ADD COLUMN handoff_record TEXT;
+`,
 ];
