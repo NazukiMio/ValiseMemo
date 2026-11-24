@@ -601,7 +601,8 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
     setFlag(db, WATERMARK, String(to));
     setFlag(db, LOCAL_WATERMARK, String(localTo));
     audit(db, 'compiler', 'experience_batch', 'compile', undefined, {
-      from_rowid: fresh.from, to_rowid: to, records: records.length, created: created.size, superseded: superseded.length, rewritten: rewritten.length, fallbacks,
+      // USE-2: the route location, so the use pass can tell which records went to a cloud route (content-free).
+      from_rowid: fresh.from, to_rowid: to, location: config.model_location, records: records.length, created: created.size, superseded: superseded.length, rewritten: rewritten.length, fallbacks,
     });
     return { created: [...created.values()].map((i) => i.item_id), superseded, rewritten, snapshot_id, watermark: to, fallbacks };
   });

@@ -319,4 +319,13 @@ CREATE TABLE iam_role_policies (
 ALTER TABLE v2_sessions ADD COLUMN care_items TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE v2_turns ADD COLUMN frozen_ids TEXT;
 `,
+  // USE-2: standing items (style, directive, boundary) are credited at most once per session. The cap keeps its
+  // own ids-only table so pruning or scrubbing audit rows cannot reopen it; a forgotten item drops its rows.
+  `
+CREATE TABLE use_session_credits (
+    session_id TEXT NOT NULL,
+    item_id    TEXT NOT NULL REFERENCES items(item_id) ON DELETE CASCADE,
+    PRIMARY KEY (session_id, item_id)
+) STRICT;
+`,
 ];

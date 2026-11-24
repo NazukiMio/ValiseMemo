@@ -4,8 +4,10 @@
 //
 // Input per assistant turn: the user message and the reply, under the compile's own visible-text rule
 // (shownExperienceText), and the items injected for that turn: its recall block (injections.item_ids) plus the
-// session's frozen profile and care area (v2_turns.frozen_ids). Items go by the cue route rule (cueEligibleItems):
-// global, unsuppressed, not sealed, not forgotten, private only to a local route outside strict-cloud privacy.
+// session's frozen profile and care area (v2_turns.frozen_ids). Items go by useEligibleItems: global, unsuppressed,
+// not sealed, not forgotten; private items to a local route outside strict privacy, and (USE-2) to a cloud route
+// outside strict privacy only when their evidence was already sent to a cloud compile (see privateSentToCloud).
+// USE-2: standing items (STANDING_KINDS) are credited at most once per session (use_session_credits).
 // Items are sent as local numbers with gist and condition only; the code maps numbers back and credits an item
 // only if it was sent for that turn, at most once per turn.
 
@@ -19,7 +21,9 @@ import { getRecord, type RecordRow } from '../store/records.ts';
 import { countCompileUse } from '../retrieve/use.ts';
 import { compiledThrough } from './compile.ts';
 import { shownExperienceText } from './experience.ts';
-import { cueEligibleItems, type CueCaller, type CueRouteInfo } from './cues.ts';
+import { type CueCaller, type CueRouteInfo } from './cues.ts';
+import { currentRecallRows } from '../retrieve/eligible.ts';
+import { experienceForbiddenIds } from '../store/experience.ts';
 
 export const USE_STATE_FLAG = 'service_use_state';
 export const USE_WATERMARK = 'experience_use_through_rowid';
@@ -39,7 +43,12 @@ export class UseReplyError extends Error {
 }
 
 export type UseSource = 'turn' | 'profile' | 'care';
-export type UseSkip = 'private' | 'sealed' | 'gone' | 'other';
+/** Kinds credited at most once per session: any compliant reply "follows" a standing rule (USE-1: 16 of 31 credits). */
+export const STANDING_KINDS: readonly string[] = ['style', 'directive', 'boundary'];
+
+/** Why a private item was not sent on a cloud route. */
+export type PrivateHold = 'strict' | 'forbidden' | 'not_compile_sourced' | 'evidence_local_only' | 'evidence_protected';
+export type UseSkip = 'private' | 'sealed' | 'gone' | 'other' | `private_${PrivateHold}`;
 
 export interface UseTurn {
   /** The (first) assistant record of the turn. */
@@ -50,7 +59,8 @@ export interface UseTurn {
   injection_id: string | null;
   user: string;
   reply: string;
-  items: { item_id: string; source: UseSource; gist: string; condition: string | null }[];
+  session_id: string;
+  items: { item_id: string; source: UseSource; kind: string; visibility: string; gist: string; condition: string | null }[];
   /** Assistant rowid range covered, for the watermark. */
   last_rowid: number;
 }
@@ -68,6 +78,10 @@ export interface UsePassResult {
   dropped: { invalid: number; unknown_turn: number; gone: number };
   /** Injected items not sent (route rule or gone), by visibility; turns withheld by the visible-text rule. */
   skipped: Record<UseSkip, number> & { turns_withheld: number; turns_no_items: number };
+  /** Item-turns sent, by visibility; private item-turns sent on a cloud route, by how the evidence check decided. */
+  sent: { open: number; private: number; decided_location: number; decided_proxy: number };
+  /** Standing-item credits the per-session cap removed, by kind. */
+  capped: Record<string, number>;
   verdicts: UseVerdict[];
   ms: number;
   remaining: number;
@@ -86,13 +100,90 @@ function useFrom(db: Db): number {
 }
 
 /** Assistant records already covered by the compile watermark and not yet judged, grouped per assistant turn. */
-export function pendingUseTurns(db: Db, route: CueRouteInfo, now = nowTs(), maxTurns = USE_MAX_TURNS): { turns: UseTurn[]; skipped: UsePassResult['skipped']; through: number; more: boolean } {
-  const skipped: UsePassResult['skipped'] = { private: 0, sealed: 0, gone: 0, other: 0, turns_withheld: 0, turns_no_items: 0 };
+const emptySkipped = (): UsePassResult['skipped'] => ({ private: 0, sealed: 0, gone: 0, other: 0, private_strict: 0, private_forbidden: 0,
+  private_not_compile_sourced: 0, private_evidence_local_only: 0, private_evidence_protected: 0, turns_withheld: 0, turns_no_items: 0 });
+const emptySent = (): UsePassResult['sent'] => ({ open: 0, private: 0, decided_location: 0, decided_proxy: 0 });
+
+interface Eligibility { items: Map<string, ItemRow>; held: Map<string, PrivateHold>; decided: Map<string, 'location' | 'proxy'> }
+
+/**
+ * Items the use pass may send on this route. Open items: the cue rule. Private items: a local route outside strict
+ * privacy; on a cloud route outside strict privacy only when privateSentToCloud holds (USE-2).
+ */
+export function useEligibleItems(db: Db, route: CueRouteInfo, now = nowTs()): Eligibility {
+  const local = route.location === 'local';
+  const forbidden = experienceForbiddenIds(db, !local);
+  const out: Eligibility = { items: new Map(), held: new Map(), decided: new Map() };
+  const evidence = local || route.strict ? null : cloudEvidence(db);
+  for (const i of currentRecallRows(db, now, [], true)) {
+    if (i.scope !== 'global' || i.suppressed || i.visibility === 'sealed') continue;
+    if (i.visibility === 'open') { if (!forbidden.has(i.item_id)) out.items.set(i.item_id, i); continue; }
+    if (i.visibility !== 'private') continue;
+    if (route.strict) { out.held.set(i.item_id, 'strict'); continue; }
+    if (forbidden.has(i.item_id)) { out.held.set(i.item_id, 'forbidden'); continue; }
+    if (local) { out.items.set(i.item_id, i); continue; }
+    const r = privateSentToCloud(db, i, evidence!);
+    if (r.ok) { out.items.set(i.item_id, i); out.decided.set(i.item_id, r.decided); } else out.held.set(i.item_id, r.hold);
+  }
+  return out;
+}
+
+interface CloudEvidence { batches: { from: number; to: number; location: string | null }[]; compiled: number }
+
+function cloudEvidence(db: Db): CloudEvidence {
+  const batches = (db.prepare(`SELECT json_extract(after, '$.from_rowid') AS f, json_extract(after, '$.to_rowid') AS t, json_extract(after, '$.location') AS loc
+      FROM audit_log WHERE action = 'experience_batch' AND after IS NOT NULL`).all() as { f: number | null; t: number | null; loc: string | null }[])
+    .filter((b) => b.f !== null && b.t !== null).map((b) => ({ from: Number(b.f), to: Number(b.t), location: b.loc }));
+  return { batches, compiled: compiledThrough(db) };
+}
+
+/**
+ * USE-2: was this private item's evidence already sent to a cloud compile route?
+ * E1: the compile built it (source_type user_stated or assistant_inferred, compile/experience.ts) and every origin or
+ *     supports row carries the quote the compile writes only for records in its request.
+ * Then per evidence record (origin, supports, context): when an experience_batch audit row covering the record carries
+ *     `location`, the record counts as sent only if every such row says `cloud` (exact path). Older batches have no
+ *     location: the proxy E2 holds the record back when it is sensitive, carries the private-injection mark, or is not
+ *     compiled yet (the lasting reasons shownRecord refuses a record on a cloud route; the mark counts
+ *     only on assistant or tool records of a marked turn, as in experienceRecordPrivacy). Limit of the proxy: a record
+ *     withheld only because it was then evidence of another private or sealed item, in a store that once compiled on
+ *     a local route, cannot be told apart.
+ */
+export function privateSentToCloud(db: Db, item: ItemRow, ev: CloudEvidence): { ok: true; decided: 'location' | 'proxy' } | { ok: false; hold: PrivateHold } {
+  if (item.source_type !== 'user_stated' && item.source_type !== 'assistant_inferred') return { ok: false, hold: 'not_compile_sourced' };
+  // `protected` mirrors the lasting part of experienceRecordPrivacy (store/experience.ts:56-72): a sensitive record, or
+  // an assistant or tool record whose turn (same session and tick) has a sensitive or private-injection-marked user
+  // record. The mark does not protect the user record itself, as in the compile.
+  const rows = db.prepare(`SELECT e.relation, e.quote, r.rowid AS rowid,
+        (r.sensitivity = 'sensitive' OR ((r.source = 'assistant' OR r.source LIKE 'tool:%') AND (
+          json_extract(r.meta, '$.experience_private_injected') = 1 OR EXISTS (SELECT 1 FROM records u WHERE u.session_id = r.session_id
+            AND u.tick = r.tick AND u.source = 'user' AND (u.sensitivity = 'sensitive' OR json_extract(u.meta, '$.experience_private_injected') = 1))))) AS protected
+      FROM item_evidence e JOIN records r USING (record_id) WHERE e.item_id = ? AND e.relation <> 'contradicts'`).all(item.item_id) as
+    { relation: string; quote: string | null; rowid: number; protected: number }[];
+  const cited = rows.filter((r) => r.relation === 'origin' || r.relation === 'supports');
+  if (!cited.length || cited.some((r) => r.quote === null)) return { ok: false, hold: 'not_compile_sourced' };
+  let decided: 'location' | 'proxy' = 'location';
+  for (const r of rows) {
+    const located = ev.batches.filter((b) => r.rowid > b.from && r.rowid <= b.to && b.location);
+    if (located.length) {
+      if (located.some((b) => b.location !== 'cloud')) return { ok: false, hold: 'evidence_local_only' };
+      continue;
+    }
+    decided = 'proxy';
+    if (r.protected || r.rowid > ev.compiled) return { ok: false, hold: 'evidence_protected' };
+  }
+  return { ok: true, decided };
+}
+
+export function pendingUseTurns(db: Db, route: CueRouteInfo, now = nowTs(), maxTurns = USE_MAX_TURNS): { turns: UseTurn[]; skipped: UsePassResult['skipped']; sent: UsePassResult['sent']; through: number; more: boolean } {
+  const skipped = emptySkipped();
+  const sent = emptySent();
   const from = useFrom(db);
   const to = compiledThrough(db);
   const local = route.location === 'local';
   const allowPrivate = local && !route.strict;
-  const eligible = new Map(cueEligibleItems(db, route, now).map((i) => [i.item_id, i]));
+  const elig = useEligibleItems(db, route, now);
+  const eligible = elig.items;
   const rows = db.prepare(`SELECT rowid, * FROM records WHERE rowid > ? AND rowid <= ? AND source = 'assistant'
       AND json_type(meta, '$.tool_calls') IS NULL AND trim(content) <> '' ORDER BY rowid`).all(from, to) as unknown as RangeRow[];
   // Group consecutive assistant rows that answer the same user turn.
@@ -128,15 +219,25 @@ export function pendingUseTurns(db: Db, route: CueRouteInfo, now = nowTs(), maxT
     const items: UseTurn['items'] = [];
     for (const it of injected) {
       const row = eligible.get(it.item_id);
-      if (!row) { skipped[skipReason(db, it.item_id)]++; continue; }
-      if (items.length < MAX_TURN_ITEMS) items.push({ ...it, gist: line(row.gist), condition: row.condition ? line(row.condition) : null });
+      if (!row) {
+        const hold = elig.held.get(it.item_id);
+        if (hold) { skipped.private++; skipped[`private_${hold}`]++; } else skipped[skipReason(db, it.item_id)]++;
+        continue;
+      }
+      if (items.length >= MAX_TURN_ITEMS) continue;
+      items.push({ ...it, kind: row.kind, visibility: row.visibility, gist: line(row.gist), condition: row.condition ? line(row.condition) : null });
+      if (row.visibility === 'private') {
+        sent.private++;
+        const d = elig.decided.get(it.item_id);
+        if (d === 'location') sent.decided_location++; else if (d === 'proxy') sent.decided_proxy++;
+      } else sent.open++;
     }
     if (!items.length) { skipped.turns_no_items++; continue; }
-    turns.push({ record_id: g.rows[0]!.record_id, assistant_ids: g.rows.map((r) => r.record_id), user_record_id: g.user.record_id, injection_id: turn.injection_id,
+    turns.push({ record_id: g.rows[0]!.record_id, session_id: g.user.session_id, assistant_ids: g.rows.map((r) => r.record_id), user_record_id: g.user.record_id, injection_id: turn.injection_id,
       user: user!, reply: [...replies.join('\n')].slice(0, MAX_REPLY_CHARS).join(''), items, last_rowid: lastRowid });
   }
   if (!more) through = Math.max(through, to);
-  return { turns, skipped, through, more };
+  return { turns, skipped, sent, through, more };
 }
 
 function skipReason(db: Db, itemId: string): UseSkip {
@@ -185,13 +286,12 @@ export async function runUsePass(db: Db, route: CueRouteInfo, call: CueCaller, o
   const now = opts.now ?? nowTs;
   let calls = 0;
   const usage: Record<string, number> = {};
-  const empty = { private: 0, sealed: 0, gone: 0, other: 0, turns_withheld: 0, turns_no_items: 0 };
-  const base = { turns: 0, judged: 0, credited: 0, dropped: { invalid: 0, unknown_turn: 0, gone: 0 }, skipped: empty, verdicts: [] as UseVerdict[], remaining: 0 };
+  const base = { turns: 0, judged: 0, credited: 0, dropped: { invalid: 0, unknown_turn: 0, gone: 0 }, skipped: emptySkipped(), sent: emptySent(), capped: {} as Record<string, number>, verdicts: [] as UseVerdict[], remaining: 0 };
   const done = (r: Partial<UsePassResult> & Pick<UsePassResult, 'state'>): UsePassResult =>
     ({ ...base, ...r, calls, ms: Date.now() - t0, ...(Object.keys(usage).length && { usage }) });
   try {
     const pending = pendingUseTurns(db, route, now(), opts.maxTurns ?? USE_MAX_TURNS);
-    const common = { turns: pending.turns.length + pending.skipped.turns_withheld + pending.skipped.turns_no_items, skipped: pending.skipped, remaining: pending.more ? 1 : 0 };
+    const common = { turns: pending.turns.length + pending.skipped.turns_withheld + pending.skipped.turns_no_items, skipped: pending.skipped, sent: pending.sent, remaining: pending.more ? 1 : 0 };
     if (!pending.turns.length) {
       if (pending.through > useFrom(db)) setFlag(db, USE_WATERMARK, String(pending.through));
       return done({ state: 'idle', ...common });
@@ -224,7 +324,10 @@ export async function runUsePass(db: Db, route: CueRouteInfo, call: CueCaller, o
     }
     const p = parsed;
     const result = tx(db, () => {
-      const live = new Set(cueEligibleItems(db, route, now()).map((i) => i.item_id));
+      const live = new Set(useEligibleItems(db, route, now()).items.keys());
+      const capped: Record<string, number> = {};
+      const seenInSession = db.prepare('SELECT 1 FROM use_session_credits WHERE session_id = ? AND item_id = ?');
+      const markSession = db.prepare('INSERT OR IGNORE INTO use_session_credits (session_id, item_id) VALUES (?, ?)');
       let credited = 0;
       let gone = 0;
       const verdicts: UseVerdict[] = [];
@@ -234,6 +337,11 @@ export async function runUsePass(db: Db, route: CueRouteInfo, call: CueCaller, o
         for (const n of nums) {
           const it = t.items[n - 1]!;
           if (!live.has(it.item_id) || !getRecord(db, t.record_id)) { gone++; continue; }
+          if (STANDING_KINDS.includes(it.kind)) {
+            // USE-2: a standing item is credited at most once per session (its own table, not the audit log).
+            if (seenInSession.get(t.session_id, it.item_id)) { capped[it.kind] = (capped[it.kind] ?? 0) + 1; continue; }
+            markSession.run(t.session_id, it.item_id);
+          }
           ids.push(it.item_id);
         }
         const done = countCompileUse(db, ids); // at most once per item per turn (bump de-duplicates)
@@ -246,9 +354,9 @@ export async function runUsePass(db: Db, route: CueRouteInfo, call: CueCaller, o
       });
       setFlag(db, USE_WATERMARK, String(pending.through));
       setFlag(db, `${USE_WATERMARK}_attempts`, '{}');
-      return { credited, gone, verdicts };
+      return { credited, gone, verdicts, capped };
     });
-    return done({ state: 'ok', ...common, judged: pending.turns.length, credited: result.credited, verdicts: result.verdicts,
+    return done({ state: 'ok', ...common, judged: pending.turns.length, credited: result.credited, verdicts: result.verdicts, capped: result.capped,
       dropped: { invalid: p.invalid, unknown_turn: p.unknown_turn, gone: result.gone } });
   } catch (e) {
     const name = e instanceof Error ? e.name : 'Error';
@@ -259,8 +367,8 @@ export async function runUsePass(db: Db, route: CueRouteInfo, call: CueCaller, o
 /** Content-free record of a pass: the state flag and an audit row (no verdict ids beyond counts). */
 export function recordUsePass(db: Db, r: UsePassResult): void {
   try {
-    const { state, turns, judged, calls, credited, dropped, skipped, ms, remaining, usage, error } = r;
-    const row = { state, turns, judged, calls, credited, dropped, skipped, ms, remaining, prompt_hash: USE_PROMPT_HASH, ...(usage && { usage }), ...(error && { error }) };
+    const { state, turns, judged, calls, credited, dropped, skipped, sent, capped, ms, remaining, usage, error } = r;
+    const row = { state, turns, judged, calls, credited, dropped, skipped, sent, capped, ms, remaining, prompt_hash: USE_PROMPT_HASH, ...(usage && { usage }), ...(error && { error }) };
     setFlag(db, USE_STATE_FLAG, JSON.stringify({ ...row, ts: nowTs() }));
     if (state !== 'idle') audit(db, 'compiler', 'use_pass', 'use', undefined, row);
   } catch {

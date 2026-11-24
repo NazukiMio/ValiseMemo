@@ -132,3 +132,124 @@ test('the same item in two turns is credited twice, never twice within one turn'
   assert.equal(getItem(db, shellfish.item_id)!.use_count, 2);
   assert.equal(audits(db).length, 2);
 });
+
+// ---------- USE-2 ----------
+import { useEnabled } from '../src/service/config.ts';
+import { audit } from '../src/store/audit.ts';
+
+function compiledItem(db: Db, gist: string, opts: { kind?: string; visibility?: ItemRow['visibility']; category?: 'health'; injected?: boolean; assistantEvidence?: boolean } = {}): ItemRow {
+  const s = openSession(db, 'seed2', NOW - 90);
+  const rec = appendRecord(db, { session_id: s, role: 'user', source: 'user', content: gist, ts: NOW - 90 });
+  if (opts.injected) db.prepare("UPDATE records SET meta = json_set(coalesce(meta, '{}'), '$.experience_private_injected', 1) WHERE record_id = ?").run(rec.record_id);
+  const evidence = [rec.record_id];
+  if (opts.assistantEvidence) evidence.push(appendRecord(db, { session_id: s, role: 'assistant', source: 'assistant', content: `Noted: ${gist}`, ts: NOW - 89 }).record_id);
+  const it = createItem(db, { partition: 'user', kind: (opts.kind ?? 'fact') as ItemRow['kind'], gist, source_type: 'user_stated', status: 'confirmed', importance: 4,
+    visibility: opts.visibility ?? 'open', evidence, ...(opts.category && { category: opts.category }) });
+  db.prepare('UPDATE item_evidence SET quote = ? WHERE item_id = ?').run(gist, it.item_id); // as the compile anchors a cited quote
+  return it;
+}
+
+function setup2(extra: (db: Db) => void) {
+  const { db } = freshStore();
+  extra(db);
+  const svc = new MemoryService(db, {}, {});
+  const open = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'h2', now: NOW });
+  const turn = (text: string, reply: string, at: number) => {
+    svc.turnUser({ session_id: open.session_id, text, now: NOW + at });
+    svc.turnAssistant({ session_id: open.session_id, text: reply, now: NOW + at + 5 });
+  };
+  const compiled = () => setFlag(db, WATERMARK, String((db.prepare('SELECT max(rowid) n FROM records').get() as { n: number }).n));
+  return { db, turn, compiled };
+}
+
+test('USE-2: a style item is credited once per session over three following turns; a topic item in each turn', async () => {
+  let style!: ItemRow; let topic!: ItemRow;
+  const { db, turn, compiled } = setup2((d) => { style = compiledItem(d, 'Prefers short replies', { kind: 'style' }); topic = compiledItem(d, 'Allergic to shellfish'); });
+  turn('Lunch?', 'Noodles.', 10);
+  turn('Dinner?', 'Steak.', 200);
+  turn('Snack?', 'Fruit.', 400);
+  compiled();
+  const r = await runUsePass(db, CLOUD, stub(() => true));
+  assert.equal(r.judged, 3);
+  assert.equal(getItem(db, style.item_id)!.use_count, 1);
+  assert.equal(getItem(db, topic.item_id)!.use_count, 3);
+  assert.equal(r.capped.style, 2);
+});
+
+test('USE-2: the session cap does not depend on the audit log (pruned or scrubbed rows keep it closed)', async () => {
+  let style!: ItemRow;
+  const { db, turn, compiled } = setup2((d) => { style = compiledItem(d, 'Prefers short replies', { kind: 'style' }); });
+  turn('Lunch?', 'Noodles.', 10);
+  compiled();
+  await runUsePass(db, CLOUD, stub(() => true));
+  db.exec("DELETE FROM audit_log WHERE action = 'compile_use'");
+  turn('Dinner?', 'Steak.', 200);
+  compiled();
+  const r = await runUsePass(db, CLOUD, stub(() => true));
+  assert.equal(getItem(db, style.item_id)!.use_count, 1);
+  assert.equal(r.capped.style, 1);
+});
+
+test('USE-2: a private item with evidence the cloud compile withholds (assistant record of a marked turn) is not sent', async () => {
+  let priv!: ItemRow;
+  const { db, turn, compiled } = setup2((d) => { priv = compiledItem(d, 'Takes sertraline every morning', { visibility: 'private', category: 'health', injected: true, assistantEvidence: true }); });
+  turn('How do I sleep better?', 'Same bedtime; morning medicine as usual.', 10);
+  compiled();
+  const seen: Body[] = [];
+  const r = await runUsePass(db, CLOUD, stub(() => true, [], seen));
+  assert.ok(!JSON.stringify(seen).includes('sertraline'));
+  assert.ok(r.skipped.private_evidence_protected >= 1);
+  assert.equal(getItem(db, priv.item_id)!.use_count, 0);
+});
+
+test('USE-2: a compile-built private item whose evidence went to the cloud compile is sent and credited (proxy, then location)', async () => {
+  let priv!: ItemRow;
+  // The mark on a user record does not withhold that record from the compile (experienceRecordPrivacy), so it is sent.
+  const { db, turn, compiled } = setup2((d) => { priv = compiledItem(d, 'Takes sertraline every morning', { visibility: 'private', category: 'health', injected: true }); });
+  turn('How do I sleep better?', 'Same bedtime; morning medicine as usual.', 10);
+  compiled();
+  const seen: Body[] = [];
+  const r = await runUsePass(db, CLOUD, stub((g) => g.includes('sertraline'), [], seen));
+  assert.ok(JSON.stringify(seen).includes('sertraline'));
+  assert.equal(r.sent.decided_proxy, 1);
+  assert.equal(getItem(db, priv.item_id)!.use_count, 1);
+  assert.equal(JSON.parse((db.prepare("SELECT after FROM audit_log WHERE action = 'compile_use'").get() as { after: string }).after).source, 'care');
+
+  // A batch row with a location decides exactly: cloud sends, local holds back.
+  const max = (db.prepare('SELECT max(rowid) n FROM records').get() as { n: number }).n;
+  audit(db, 'compiler', 'experience_batch', 'compile', undefined, { from_rowid: 0, to_rowid: max, location: 'cloud', records: 1 });
+  turn('Any tips for tonight?', 'Keep the routine.', 200);
+  compiled();
+  const r2 = await runUsePass(db, CLOUD, stub(() => false));
+  assert.equal(r2.sent.decided_location, 1);
+  db.exec("UPDATE audit_log SET after = json_set(after, '$.location', 'local') WHERE action = 'experience_batch'");
+  turn('And tomorrow?', 'Same again.', 400);
+  compiled();
+  const r3 = await runUsePass(db, CLOUD, stub(() => false));
+  assert.ok(r3.skipped.private_evidence_local_only >= 1);
+  assert.equal(r3.sent.private, 0);
+});
+
+test('USE-2: strict privacy sends no private item on any route; items from the remember path are held as not compile-sourced', async () => {
+  for (const route of [{ location: 'cloud' as const, strict: true }, { location: 'local' as const, strict: true }]) {
+    const { db, turn, compiled } = setup2((d) => { compiledItem(d, 'Takes sertraline every morning', { visibility: 'private', category: 'health' }); });
+    turn('How do I sleep better?', 'Same bedtime.', 10);
+    compiled();
+    const seen: Body[] = [];
+    const r = await runUsePass(db, route, stub(() => true, [], seen));
+    assert.ok(!JSON.stringify(seen).includes('sertraline'), route.location);
+    assert.ok(r.skipped.private_strict >= 1, route.location);
+  }
+  const base = setup(); // items written without a compile quote
+  base.turn('How do I sleep better?', 'Same bedtime.', 10);
+  base.compiled();
+  const r = await runUsePass(base.db, CLOUD, stub(() => true));
+  assert.ok(r.skipped.private_not_compile_sourced >= 1);
+});
+
+test('USE-2: compile.use is on by default and explicit false turns it off', () => {
+  assert.equal(useEnabled(undefined), true);
+  assert.equal(useEnabled({}), true);
+  assert.equal(useEnabled({ use: true }), true);
+  assert.equal(useEnabled({ use: false }), false);
+});

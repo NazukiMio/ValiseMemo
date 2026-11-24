@@ -10,7 +10,7 @@ import { openStore, type Db } from '../store/db.ts';
 import { setAuditAnnotation } from '../store/audit.ts';
 import { MemoryService } from './api.ts';
 import { BatchDriver, compileRoute } from './batch-compile.ts';
-import { loadServiceConfig, SERVICE_DEFAULTS, type ServiceConfig } from './config.ts';
+import { loadServiceConfig, SERVICE_DEFAULTS, useEnabled, type ServiceConfig } from './config.ts';
 import { lockPathFor, serviceBuildId, socketPathFor } from './paths.ts';
 import { EmbedSidecar } from './embed-sidecar.ts';
 import { resolveEmbedding } from '../retrieve/embedding.ts';
@@ -113,7 +113,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     retrieveConfig: service.retrieveConfig(agent),
     minTurns: c.compile_min_turns ?? SERVICE_DEFAULTS.compile_min_turns,
     cues: c.compile?.cues === true,
-    use: c.compile?.use === true,
+    // USE-2: the use pass is on by default; `compile.use: false` turns it off.
+    use: useEnabled(c.compile),
     ...(opts.fetchImpl && { fetchImpl: opts.fetchImpl }),
   });
   const service = new MemoryService(db, cfg, {

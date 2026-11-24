@@ -26,7 +26,7 @@ export interface CompileRouteConfig {
   reasoning_effort?: 'low' | 'medium' | 'high' | 'none';
   /** P4-cue-1: one "applies when" cue call after each successful batch, on this route. Default false. */
   cues?: boolean;
-  /** USE-1: one use call after each successful batch (default off). */
+  /** USE-1/USE-2: one use call after each successful batch. Default true; false turns it off. */
   use?: boolean;
 }
 
@@ -43,6 +43,11 @@ export function validateCompileRoute(c: unknown, where = 'compile'): void {
   if (cues !== undefined && typeof cues !== 'boolean') throw new Error(`${where}.cues: must be true or false, got ${JSON.stringify(cues)}`);
   const use = (c as CompileRouteConfig).use;
   if (use !== undefined && typeof use !== 'boolean') throw new Error(`${where}.use: must be true or false, got ${JSON.stringify(use)}`);
+}
+
+/** USE-2: the use pass runs unless the compile route config says `use: false`. */
+export function useEnabled(compile: { use?: boolean } | undefined): boolean {
+  return compile?.use !== false;
 }
 
 export interface AgentOptions {
