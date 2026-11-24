@@ -1,7 +1,7 @@
 // Faithfulness checks on extracted text (M-fix-11, T-smoke-1 run 2: "sister" became 姐姐 twice).
 // Narrow and deterministic, like redaction: each rule ships with paired keep / fix tests on real sentences.
 
-import { contentKeys, lookupQuery, SHARED_MIN } from './compile.ts';
+import { contentKeys, lookupQuery, SHARED_MIN } from './content-keys.ts';
 
 // Elder / younger sibling terms in a gist, and what a cited user record must contain to license them.
 // 姐妹 and 兄弟 are neutral, so their 妹 / 弟 / 姐 do not count as a marker.

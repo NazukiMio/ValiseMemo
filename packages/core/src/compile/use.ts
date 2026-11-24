@@ -19,7 +19,7 @@ import { getFlag, nowTs, setFlag, tx, type Db } from '../store/db.ts';
 import { getItem, type ItemRow } from '../store/items.ts';
 import { getRecord, type RecordRow } from '../store/records.ts';
 import { countCompileUse } from '../retrieve/use.ts';
-import { compiledThrough } from './compile.ts';
+import { compiledThrough } from './watermark.ts';
 import { shownExperienceText } from './experience.ts';
 import { type CueCaller, type CueRouteInfo } from './cues.ts';
 import { currentRecallRows } from '../retrieve/eligible.ts';

@@ -1,6 +1,6 @@
 import { affectedExperienceClauses, type ExperienceSpan } from '../capture/experience.ts';
 import { PROFILE_DIRTY } from '../compile/profile.ts';
-import { contentKeys } from '../compile/compile.ts';
+import { contentKeys } from '../compile/content-keys.ts';
 import { audit } from '../store/audit.ts';
 import { type Db, setFlag } from '../store/db.ts';
 import { invalidateExperienceInjections, invalidateExperienceProfiles } from '../store/experience.ts';

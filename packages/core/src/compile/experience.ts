@@ -12,7 +12,8 @@ import { forgetGeneration } from '../store/forget.ts';
 import { saveSnapshot } from '../store/injections.ts';
 import { addEvidence, aliasesOf, createItem, GIST_MAX_CHARS, getItem, KINDS, setStatus, supersede, updateItem, VISIBILITY_RANK, type CreateItemInput, type ItemRow, type Kind, type Visibility } from '../store/items.ts';
 import type { RecordRow } from '../store/records.ts';
-import { compiledThrough, contentKeys, copiedFrom, sharesContent, WATERMARK } from './compile.ts';
+import { compiledThrough, WATERMARK } from './watermark.ts';
+import { contentKeys, copiedFrom, sharesContent } from './content-keys.ts';
 import { secrecyRequested } from './faithful.ts';
 import { DEFAULT_PROFILE_BUDGET, frozenProfile, PROFILE_DIRTY, profileEligible, type FrozenProfile } from './profile.ts';
 

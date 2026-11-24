@@ -28,4 +28,4 @@ VALISE_RECORD_SYNTHETIC=1 VALISE_DUMP_DIR=/tmp/dump npm test
 
 Read `/tmp/dump/<task>/<hash>.request.json` and write the corresponding reply as `{ "reply": … }`
 in `eval/replay/compile-fixtures/<task>/<hash>.json`. To record a new reply from the model against an
-invented conversation, use the recording option in the [synthetic smoke protocol](../../eval/smoke/run.md).
+invented conversation, use the recording option in the synthetic smoke protocol (private lab repo: `eval/smoke/run.md`).

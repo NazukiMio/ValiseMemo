@@ -1,6 +1,6 @@
 # LongMemEval 公开题库测试报告
 
-更新于 2026-11-22。这是第一套公开题库（LongMemEval，S 版，500 题）到目前为止的全部试跑。**还没有一次正式计分**，只有四次试跑，其中一次完整跑完。 [总报告](report.md) · [评分与换题规则](../07_evaluation.md#78-公开题库轮换与新生成合成题) · [题号台账](../../eval/public/longmemeval/ledger.json)
+更新于 2026-11-22。这是第一套公开题库（LongMemEval，S 版，500 题）到目前为止的全部试跑。**还没有一次正式计分**，只有四次试跑，其中一次完整跑完。 [总报告](report.md) · [评分与换题规则](../07_evaluation.md#78-公开题库轮换与新生成合成题) · 题号台账（见私有实验仓库 `eval/public/longmemeval/ledger.json`）
 
 数字后面的标记：**实测** 是我从记录文件里算出或读到的；**推算** 是由实测数字推出来的；**未核实** 是只有口头说法或单一报告，找不到记录文件。题目、答案和聊天内容不写进本页，题目只用公开题号和题型指代。
 
@@ -20,7 +20,7 @@ LongMemEval 给助手一长串旧对话（每题约 47 个会话），再问一�
 怎么把系统和模型分开，用两个办法（规则见 [§7.8 第 5 条](../07_evaluation.md#78-公开题库轮换与新生成合成题)）：
 
 - **oracle 对照。** 同一道题再跑一遍，这次只灌入含答案的那几个会话，没有干扰会话。oracle 也答错，说明是模型读不懂；主跑错、oracle 对，说明是记忆系统在长对话里丢了东西。
-- **四类失败归因。** 每道错题归到四类之一：证据没被整理成条目；条目在库里但没进候选；进了候选但被筛掉（隐私门、阈值）；已经交给助手却仍答错。第二、三类算系统的，最后一类算模型的；第一类两者都有份，要结合整理模型的入场测试（第 3 节）看。 [归因实现](../../handoff/reports/E-lme-1.md)
+- **四类失败归因。** 每道错题归到四类之一：证据没被整理成条目；条目在库里但没进候选；进了候选但被筛掉（隐私门、阈值）；已经交给助手却仍答错。第二、三类算系统的，最后一类算模型的；第一类两者都有份，要结合整理模型的入场测试（第 3 节）看。 归因实现（见私有实验仓库 `handoff/reports/E-lme-1.md`）
 
 **目前没有「不带记忆」的对照。** 所以这个测试能告诉你系统有没有丢分，不能告诉你系统比「直接把全部历史塞给模型」多得了多少分。这个对照是可选的后续项（见第 6 节）。
 
@@ -35,16 +35,16 @@ LongMemEval 给助手一长串旧对话（每题约 47 个会话），再问一�
 | pilot3-local（种子 `pilot3-local-2026-11-21`） | 11-21 | 本机 llama.cpp 的 Inkling-2-Mini（`Q3_K_XL`），三步同一个模型 | 0/5 | 无 | 1 h 44 min（手动停止） | 90 次调用（另有 51 次重试） | 25,824 / 9,330 | 74 次失败，全部在约 300 s 断开 | 失败：太慢，约 300 s 一律被断开 |
 | pilot4-colab（种子 `pilot4-colab-2026-11-22`） | 11-22 | Colab G4 上的 Inkling-2-Mini，三步同一个模型，关闭深度思考（thinking low） | 5/5 | **5/5 / 5/5** | 2 h 02 min | 978 次调用（另有 32 次重试） | 1,240,432 / 345,320 | 44 次超时，0 次 429 | 完整跑完；没有一道错题 |
 
-来源：pilot1 见 [第一次报告](../../handoff/reports/T-lme-1.md) 与 [逐题记录](../../eval/results/longmemeval-2026-11-21-pilot-2026-11-21/questions.jsonl)；pilot2 见 [record.json](../../eval/results/longmemeval-2026-11-21-pilot2-2026-11-21/record.json) 与 [calls.jsonl](../../eval/results/longmemeval-2026-11-21-pilot2-2026-11-21/calls.jsonl)；pilot3 见 [record.json](../../eval/results/longmemeval-2026-11-21-pilot3-local-2026-11-21/record.json)；pilot4 见 [record.json](../../eval/results/longmemeval-2026-11-22-pilot4-colab-2026-11-22/record.json)。
+来源：pilot1 见 第一次报告（见私有实验仓库 `handoff/reports/T-lme-1.md`） 与 逐题记录（见私有实验仓库 `eval/results/longmemeval-2026-11-21-pilot-2026-11-21/questions.jsonl`）；pilot2 见 record.json（见私有实验仓库 `eval/results/longmemeval-2026-11-21-pilot2-2026-11-21/record.json`） 与 calls.jsonl（见私有实验仓库 `eval/results/longmemeval-2026-11-21-pilot2-2026-11-21/calls.jsonl`）；pilot3 见 record.json（见私有实验仓库 `eval/results/longmemeval-2026-11-21-pilot3-local-2026-11-21/record.json`）；pilot4 见 record.json（见私有实验仓库 `eval/results/longmemeval-2026-11-22-pilot4-colab-2026-11-22/record.json`）。
 
 怎么知道的：
 
 - pilot2、pilot3、pilot4 的调用数、token、超时、耗时都是 **实测**（`record.json` 加 `calls.jsonl` 起止时间，我用脚本算的）。三行 token 是各任务行相加。
-- pilot1 没有 `run.json`、`record.json`、`calls.jsonl`（当时的程序运行结束才写文件），所以调用数、token 不详；评分 401、第一题判对、约 30 min 一题是 **实测**，来自 [Part 0](../../handoff/reports/T-lme-1.md)，逐题文件里只有这一行。45 min 是手动截止，不是跑完。
+- pilot1 没有 `run.json`、`record.json`、`calls.jsonl`（当时的程序运行结束才写文件），所以调用数、token 不详；评分 401、第一题判对、约 30 min 一题是 **实测**，来自 Part 0（见私有实验仓库 `handoff/reports/T-lme-1.md`），逐题文件里只有这一行。45 min 是手动截止，不是跑完。
 - pilot4 的 5 道题：`726462e0`（单会话用户信息）、`0ea62687`（跨会话）、`gpt4_1a1dc16d`（时间推理）、`f9e8c073`（知识更新）、`edced276_abs`（拒答）。每题灌入 43–53 个会话，共 237 个，0 次自动换会话（rollover）。**实测**。
 - pilot4 的得分是 5/5，但见第 5 节：n=1、评分模型就是作答模型，只能说明「流程通了」。
 
-**台账。** 5 个题号 `scored`，其余 495 个 `unused`；`promoted: false`。pilot1 至 pilot3 的题号因为没有计分，台账里仍是 `unused`，没有转入开发池。 [台账](../../eval/public/longmemeval/ledger.json)
+**台账。** 5 个题号 `scored`，其余 495 个 `unused`；`promoted: false`。pilot1 至 pilot3 的题号因为没有计分，台账里仍是 `unused`，没有转入开发池。 台账（见私有实验仓库 `eval/public/longmemeval/ledger.json`）
 
 ## 3. 整理模型的入场测试（compile-suite gate）
 
@@ -56,8 +56,8 @@ LongMemEval 给助手一长串旧对话（每题约 47 个会话），再问一�
 | Inkling-2-Mini，thinking low | 46/46 | 6 项通过，`historical-replacement` 留作待人工看（`review`） | 125 s，输出 4,837 token | 只做字面自动匹配 |
 | Qwen3.8-27B（参照） | 字面 46/46，人工语义复核 45/46 | 6/7 | 53.8 s | 字面加人工复核 |
 
-- Inkling 两行来自 [T-lme-1 Part 0d](../../handoff/reports/T-lme-1.md)，没有单独的结果文件，数字是该报告自述，对我而言是 **未核实**（它自己标为实测）。参照行是 **实测**，来自 [E-qwen27b-compile.md](../../handoff/reports/E-qwen27b-compile.md)；那份报告里字面评分也是 46/46，所以同样按字面比，两者持平。
-- 差别在于 Inkling 没做人工语义复核，而 `historical-replacement` 这一项需要人看。所以「Inkling 46/46」不能直接说成「和 27B 一样好」，只能说没有被明显拉开。 [T-lme-1](../../handoff/reports/T-lme-1.md) 判断是「不算低很多」，继续往下跑。
+- Inkling 两行来自 T-lme-1 Part 0d（见私有实验仓库 `handoff/reports/T-lme-1.md`），没有单独的结果文件，数字是该报告自述，对我而言是 **未核实**（它自己标为实测）。参照行是 **实测**，来自 E-qwen27b-compile.md（见私有实验仓库 `handoff/reports/E-qwen27b-compile.md`）；那份报告里字面评分也是 46/46，所以同样按字面比，两者持平。
+- 差别在于 Inkling 没做人工语义复核，而 `historical-replacement` 这一项需要人看。所以「Inkling 46/46」不能直接说成「和 27B 一样好」，只能说没有被明显拉开。 T-lme-1（见私有实验仓库 `handoff/reports/T-lme-1.md`） 判断是「不算低很多」，继续往下跑。
 - thinking low 的做法：请求里加 `chat_template_kwargs.reasoning_effort=0`。耗时 215 s 变 125 s，约快 1.7 倍；输出 token 少一半（**推算**，由上面两格相除）。顶层的 `reasoning_effort="none"` 没有效果，已查明（实测，T-lme-1 Part 0d）。
 - 提示：此入场测试用的 `eval/local-model/compile/run.mjs` 不能直接加额外请求字段，当时靠一个临时代理，没有改仓库文件。pilot4 的跑法是用 `--extra-body` 直接带上，`record.json` 的 `config.extra_body` 里有记录。
 
@@ -74,10 +74,10 @@ LongMemEval 给助手一长串旧对话（每题约 47 个会话），再问一�
 
 - 整理共 958 次调用，44 次超时（4.6%），输入 1,230,095 / 输出 341,624 token。作答 10 次、评分 10 次，都没出错。平均每个会话约 5,190 token 输入、约 1,440 token 输出（**推算**）。
 - 吞吐：整场平均每分钟约 8 次调用，输出约 47 token/s，输入输出合计约 217 token/s（**推算**，总量除以 7,305 s）。对比 `check.mjs` 并发 16 次的瞬时汇总 243 token/s（thinking low，**实测**，T-lme-1 Part 0d），实际摄入慢得多；原因没查。
-- 缓存几乎没用：同一次抽样里重复的会话很少，这是 [E-lme-1](../../handoff/reports/E-lme-1.md) 预估的情况（约 2.7%）。
-- 费用：本机和 Colab 路线都不出账单，记为 `null`；Colab 的算力单位消耗 **未核实**（[colab-infra.md](../../handoff/reports/colab-infra.md) 写明未测）。
+- 缓存几乎没用：同一次抽样里重复的会话很少，这是 E-lme-1（见私有实验仓库 `handoff/reports/E-lme-1.md`） 预估的情况（约 2.7%）。
+- 费用：本机和 Colab 路线都不出账单，记为 `null`；Colab 的算力单位消耗 **未核实**（colab-infra.md（见私有实验仓库 `handoff/reports/colab-infra.md`） 写明未测）。
 
-**待解答：merge 为什么这么多？** 每会话 2.43 次，远高于 stub 的 0.27。不能只怪 Inkling：pilot2 用 Alibaba `qwen4-max` 时，merge 也是约 1.6 次（373 次未命中 / 232 个会话，**推算**，会话数来自 [Part 0b](../../handoff/reports/T-lme-1.md) 的心跳记录，不在文件里）。两个模型都远高于 stub，说明 stub 本身估低了，也可能是整理流程对每条候选都发起合并。没有人查过原因。merge 是整理成本里最大的一块，所以放进下一步。
+**待解答：merge 为什么这么多？** 每会话 2.43 次，远高于 stub 的 0.27。不能只怪 Inkling：pilot2 用 Alibaba `qwen4-max` 时，merge 也是约 1.6 次（373 次未命中 / 232 个会话，**推算**，会话数来自 Part 0b（见私有实验仓库 `handoff/reports/T-lme-1.md`） 的心跳记录，不在文件里）。两个模型都远高于 stub，说明 stub 本身估低了，也可能是整理流程对每条候选都发起合并。没有人查过原因。merge 是整理成本里最大的一块，所以放进下一步。
 
 **30 题一次的推算**（**推算**，按 pilot4 的每题平均 47.4 个会话线性放大，实际吞吐若不同会变）：
 
@@ -96,7 +96,7 @@ LongMemEval 给助手一长串旧对话（每题约 47 个会话），再问一�
 **能说的**（实测）：
 
 - 整条流程在 Colab 上能从头跑到尾：灌入 237 个会话、整理、检索、作答、评分、oracle、台账，没有崩，没有 429。
-- 之前的失败原因已经各自查清：评分密钥 401；限免额度和上游限流；本机 Q3_K_XL 速度太慢加上约 300 s 连接断开（后者的成因是 **推算**，见 [E-lme-3](../../handoff/reports/E-lme-3.md)，没有复现）。
+- 之前的失败原因已经各自查清：评分密钥 401；限免额度和上游限流；本机 Q3_K_XL 速度太慢加上约 300 s 连接断开（后者的成因是 **推算**，见 E-lme-3（见私有实验仓库 `handoff/reports/E-lme-3.md`），没有复现）。
 
 **不能说的**：
 
@@ -104,7 +104,7 @@ LongMemEval 给助手一长串旧对话（每题约 47 个会话），再问一�
 - **评分模型就是作答模型。** pilot4 的评分和作答都是 Inkling-2-Mini，自己给自己判，可能偏松。已计划用 Haiku 重新评分，目前 **未核实**（我没找到记录文件说明已排期或已完成）。
 - **四类归因没有在真实数据上用过。** 5 题全对，`attribution` 为空，所以归因逻辑只在离线测试中验证过。
 - **没有不带记忆的对照。** 不能判断系统加了多少分（第 1 节）。
-- **和 Mem0 的 455/500 不能比。** 那个数字的条件是 GPT‑5 作答和评分，每题取前 200 条记忆（见 [总报告](report.md) 的说明）。我们的评分用的是本机小模型，上游评分器用的是 gpt-4o-2024-08-06（[E-lme-1 的 1b 部分](../../handoff/reports/E-lme-1.md)）。按 [§7.8 第 6 条](../07_evaluation.md#78-公开题库轮换与新生成合成题)，条件不同就不直接比较。
+- **和 Mem0 的 455/500 不能比。** 那个数字的条件是 GPT‑5 作答和评分，每题取前 200 条记忆（见 [总报告](report.md) 的说明）。我们的评分用的是本机小模型，上游评分器用的是 gpt-4o-2024-08-06（E-lme-1 的 1b 部分（见私有实验仓库 `handoff/reports/E-lme-1.md`））。按 [§7.8 第 6 条](../07_evaluation.md#78-公开题库轮换与新生成合成题)，条件不同就不直接比较。
 - **隐私、遗忘、日程不在这里测。** 公开题库不覆盖这些，由每批新生成的合成题负责（任务 E-synth-1，本页不重复）。
 - **两种本机跑法不能互相比。** pilot3 是 Q3_K_XL（本机 llama.cpp），pilot4 的 Colab 模型 id 是 `inkling-2-mini`，报告称 Q8_0（record 里没有量化信息，**未核实**），硬件也不同。
 
@@ -118,10 +118,10 @@ LongMemEval 给助手一长串旧对话（每题约 47 个会话），再问一�
 ## 来源之间的矛盾和缺口
 
 - pilot1 没有 `run.json` 和 `record.json`，只有一行逐题记录，调用数、token 不全。
-- [Part 0c](../../handoff/reports/T-lme-1.md) 只写了 4 个题号，「另有一题」是 `6456829e_abs`（来自 pilot3 的 `run.json`）。
+- Part 0c（见私有实验仓库 `handoff/reports/T-lme-1.md`） 只写了 4 个题号，「另有一题」是 `6456829e_abs`（来自 pilot3 的 `run.json`）。
 - Part 0b 说 `calls.jsonl` 共 1264 行；文件确实是 1264 行，其中 960 次调用，303 次重试，1 次切换。pilot3 同理：141 行，其中 90 次调用，51 次重试。两者一致，只是口径不同。
 - pilot2 每会话 2.28 次整理调用用到的 232 个会话，只来自 Part 0b 的心跳记录，`record.json` 里没有（`callEstimate` 为 `null`）。
-- pilot4 的平均整理耗时：[Part 0d](../../handoff/reports/T-lme-1.md) 写约 33 s（含超时），我只算成功调用得 29.0 s。两者不矛盾。44 次超时是否由默认 120 s 引起，是 **推算**，成功调用最长 116.8 s 与此相符。
+- pilot4 的平均整理耗时：Part 0d（见私有实验仓库 `handoff/reports/T-lme-1.md`） 写约 33 s（含超时），我只算成功调用得 29.0 s。两者不矛盾。44 次超时是否由默认 120 s 引起，是 **推算**，成功调用最长 116.8 s 与此相符。
 - Inkling 入场测试的数字只有 Part 0d 一处，没有单独的结果文件。「7 项关键检查」的分母来自参照报告，Inkling 一行是「6 项通过，1 项未过或待看」。
 - 「Haiku 重新评分」和「不带记忆的对照」在已读的来源里没有记录文件，只来自本次任务说明，标为 **未核实**。
-- 这次运行在 [运行索引](../../eval/results/index.json) 里的证据等级是 `pending_review`，还没人复核。
+- 这次运行在 运行索引（见私有实验仓库 `eval/results/index.json`） 里的证据等级是 `pending_review`，还没人复核。

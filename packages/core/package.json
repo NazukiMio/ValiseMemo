@@ -1,10 +1,19 @@
 {
   "name": "@valisememo/core",
-  "version": "0.0.0",
+  "version": "0.1.0-beta.0",
   "private": true,
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./client": "./src/service/client.ts",
+    "./handle": "./src/service/handle.ts",
+    "./host-pid": "./src/service/host-pid.ts",
+    "./paths": "./src/service/paths.ts",
+    "./api": "./src/service/api.ts",
+    "./config": "./src/service/config.ts",
+    "./daemon": "./src/service/daemon.ts",
+    "./mcp": "./src/service/mcp.ts",
+    "./cli": "./src/control/cli.ts",
     "./src/*": "./src/*"
   },
   "bin": { "valise": "bin/valise.mjs", "valised": "bin/valised.mjs" },
@@ -15,7 +24,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@valisememo/prompts": "0.0.0"
+    "@valisememo/prompts": "0.1.0-beta.0"
   },
   "devDependencies": {
     "@types/node": "26.6.6",

@@ -6,10 +6,11 @@ ValiseMemo is a long-term memory layer for personal-assistant and companion agen
 
 | Path | Contents |
 | --- | --- |
-| `packages/core` | Memory runtime (`src/`), the `valise` bin (`bin/`), tests (`test/`, with lab scenarios in `test/scenarios/` and compile replay fixtures in `test/fixtures/compile/`) |
+| `packages/core` | Memory runtime (`src/`), the `valise` and `valised` bins (`bin/`), tests (`test/<area>/<feature>.test.ts`, areas store, capture, compile, retrieve, iam, control, hooks, service, repo; scenarios in `test/scenarios/`; compile replay fixtures in `test/fixtures/compile/`) |
 | `packages/prompts` | Compile prompt templates and examples, read by core through `@valisememo/prompts` |
 | `packages/hermes` | Hermes plugin (Python entry, TS worker, `valise hermes init`) |
 | `packages/pi` | Pi extension |
+| `packages/claude-code` | Claude Code plugin (hooks and MCP server, through the `valised` daemon) |
 | `docs/` | Design docs in Chinese, for people only |
 
 Packages import each other by workspace name (`@valisememo/core`, `@valisememo/core/src/...`), never by `../../` paths across packages. Each package's `files` field ships only its own runtime files.
@@ -22,7 +23,7 @@ Packages import each other by workspace name (`@valisememo/core`, `@valisememo/c
 
 ## Docs are human-only
 
-`docs/` never enters the product: no code reads it, resolves a path into it or ships it, and no prompt is built from it. `packages/core/test/docs-isolation.test.ts` enforces this. Comments may cite a section (`docs/06 §6.2`).
+`docs/` never enters the product: no code reads it, resolves a path into it or ships it, and no prompt is built from it. `packages/core/test/repo/docs-isolation.test.ts` enforces this. Comments may cite a section (`docs/06 §6.2`).
 
 ## Tests
 

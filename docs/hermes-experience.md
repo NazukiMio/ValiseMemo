@@ -1,5 +1,7 @@
 # Hermes 记忆体验重构
 
+> 状态（2026-11-24）：本文描述 Hermes 插件**当前的实现**：插件自起 Node 子进程 `packages/hermes/worker.ts`，走 v1 的 `hooks.ts` 轮前处理和批量整理，不经过 v2 守护进程 `valised`。所以关照区、`main_policy`、使用判断、检索线索、v2 向量通道这些 v2 功能，Hermes 目前用不上。beta 计划的 HERMES-V2 会把插件改接守护进程并删除 `worker.ts`，届时本文会重写。
+
 ## 产品决策
 
 Hermes／Telegram 是日常体验宿主，Pi 留作回归。试用配置里 ValiseMemo 提供长期记忆，Hermes 保留当前会话、模型、技能和工具。试用停用原生 `MEMORY.md`、`USER.md` 的读写与注入，以及 `session_search`。原生文件保留。本机 Hermes 用隔离配置验收。日常网关及 Telegram 机器人由作者后续配置，日常流量开启真实注入后才计入两周实测。
@@ -22,21 +24,21 @@ SQLite 保留经凭证打码的原始账本、条目和来源。凭证只允许�
 ```sh
 HERMES_SOURCE=/absolute/path/to/hermes-agent
 VALISE_PROFILE=/absolute/path/to/new-test-profile
-"$HERMES_SOURCE/venv/bin/python" adapters/hermes/trial.py init "$VALISE_PROFILE"
+"$HERMES_SOURCE/venv/bin/python" packages/hermes/trial.py init "$VALISE_PROFILE"
 ```
 
-在试用目录的 `config.yaml` 设置 Hermes 时区、本机嵌入端点、`sqlite-vec` 路径及一条支持高推理强度的整理路由。密钥以环境变量提供。需要添加常用工具时，合并现有 Telegram 工具列表并保留 `context_engine`。模板已关掉 Hermes 原生长期记忆和 `session_search`。 [配置模板](../adapters/hermes/profile-overlay.yaml) · [本机中文嵌入的资产与启动命令](../handoff/reports/H-experience-2.md#runtime-and-verification)
+在试用目录的 `config.yaml` 设置 Hermes 时区、本机嵌入端点、`sqlite-vec` 路径及一条支持高推理强度的整理路由。密钥以环境变量提供。需要添加常用工具时，合并现有 Telegram 工具列表并保留 `context_engine`。模板已关掉 Hermes 原生长期记忆和 `session_search`。 [配置模板](../packages/hermes/profile-overlay.yaml) · 本机中文嵌入的资产与启动命令（见私有实验仓库 `handoff/reports/H-experience-2.md#runtime-and-verification`）
 
 ```sh
-"$HERMES_SOURCE/venv/bin/python" adapters/hermes/trial.py status "$VALISE_PROFILE"
-"$HERMES_SOURCE/venv/bin/python" adapters/hermes/trial.py verify "$HERMES_SOURCE" \
-  --embeddings http://127.0.0.1:62428/v1/embeddings \
+"$HERMES_SOURCE/venv/bin/python" packages/hermes/trial.py status "$VALISE_PROFILE"
+"$HERMES_SOURCE/venv/bin/python" packages/hermes/trial.py verify "$HERMES_SOURCE" \
+  --embeddings http://127.0.0.1:<端口>/v1/embeddings \
   --sqlite-vec /absolute/path/to/vec0.dylib
 ```
 
 `status` 检查这份配置是只收集、等待处理、遇到依赖问题，还是已经走通一次跨会话记忆。`verify` 用临时配置和合成消息检查已安装的 Hermes，可以在接入 Telegram 之前运行。准备好测试机器人后，在试用配置填入自己的私聊和发送者 ID，并将 `valisememo.mode` 切到 `active`。启动测试网关时明确选中这个试用目录，例如 `HERMES_HOME="$VALISE_PROFILE" hermes gateway run`。用一句无害的长期偏好，在新会话第一问核实记忆。回退时切回原 Hermes 配置即可。试用库和 `schedule.md` 留在试用目录。
 
-本机 Hermes 没接日历时，日程直接使用 `schedule.md`。已有日历读取工具且能返回规定格式时，可用 `valisememo.calendar_read_tool` 指定该工具。ValiseMemo 根据同一轮的真实工具结果核对日期、冲突与唯一事件，日历修改仍由已有工具执行。 [日历回执格式与本机验收](../handoff/reports/H-reliability-3.md)
+本机 Hermes 没接日历时，日程直接使用 `schedule.md`。已有日历读取工具且能返回规定格式时，可用 `valisememo.calendar_read_tool` 指定该工具。ValiseMemo 根据同一轮的真实工具结果核对日期、冲突与唯一事件，日历修改仍由已有工具执行。 日历回执格式与本机验收（见私有实验仓库 `handoff/reports/H-reliability-3.md`）
 
 ## 下一轮体验约定
 

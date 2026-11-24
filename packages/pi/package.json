@@ -1,6 +1,6 @@
 {
   "name": "@valisememo/pi",
-  "version": "0.0.0",
+  "version": "0.1.0-beta.0",
   "private": true,
   "type": "module",
   "description": "Pi extension for ValiseMemo. Load index.ts with `pi -e`. Pi supplies @earendil-works/pi-coding-agent and @earendil-works/pi-tui at run time.",
@@ -8,6 +8,6 @@
   "files": ["*.ts", "!*.test.ts"],
   "engines": { "node": ">=24" },
   "dependencies": {
-    "@valisememo/core": "0.0.0"
+    "@valisememo/core": "0.1.0-beta.0"
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "valisememo",
-  "version": "0.0.0",
+  "version": "0.1.0-beta.0",
   "description": "Local long-term memory for Claude Code: recalls what matters each turn, explains every injection, keeps private things private.",
   "author": { "name": "ValiseMemo" },
   "license": "UNLICENSED"

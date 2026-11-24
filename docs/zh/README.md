@@ -12,7 +12,7 @@ ValiseMemo 是给个人助理和伴侣型 Agent 使用的长期记忆层。它�
 
 ## 在 Pi 中做回归验证
 
-安装 Node.js 24 或以上版本，在 Pi 中配置可用的模型。在仓库根目录执行以下命令，用独立的数据库和转录目录开始。
+安装 Node.js 24 或以上版本，在 Pi 中配置可用的模型。下面的 `eval/harnesses/pi` 启动器在私有实验仓库里，本仓库不含；在实验仓库根目录执行以下命令，用独立的数据库和转录目录开始。
 
 ```sh
 npm ci --prefix eval/harnesses/pi
@@ -44,8 +44,8 @@ node packages/core/src/control/valise.ts --db "$VALISE_DB" forget item "ITEM_ID"
 | 目录 | 用途 |
 | --- | --- |
 | [`packages/core/`](../../packages/core/) 和 [`packages/prompts/`](../../packages/prompts/) | 记忆主体、核心单测、运行时编译模板和示例 |
-| [`adapters/`](../../adapters/) | Harness 接入及其运行时提示 |
-| [`eval/`](../../eval/) | 测试架、合成用例和结构化实测证据 |
+| [`packages/claude-code/`](../../packages/claude-code/)、[`packages/hermes/`](../../packages/hermes/)、[`packages/pi/`](../../packages/pi/) | 各 harness 的接入插件 |
+| `eval/`（在私有实验仓库，不在本仓库） | 测试架、合成用例和结构化实测证据 |
 | [`docs/`](../) | 人类使用说明、设计与测试报告 |
 
-[测试报告](../testing/report.md)可以回查题目、判分、计量和删除结果。[结构化证据索引](../../eval/results/index.json)按运行保存数据，[归档说明](../testing/evidence.md)记录后续追加方式。
+[测试报告](../testing/report.md)可以回查题目、判分、计量和删除结果。结构化证据索引（见私有实验仓库 `eval/results/index.json`）按运行保存数据，[归档说明](../testing/evidence.md)记录后续追加方式。

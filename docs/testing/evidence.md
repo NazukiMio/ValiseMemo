@@ -1,6 +1,6 @@
 # 追加测试证据
 
-[总报告](report.md)按问题解释实测结论。[运行索引](../../eval/results/index.json)按运行保存记录。它们供读者和复核者使用，运行时提示从 `packages/prompts/` 和 Harness 的显式入口加载。
+[总报告](report.md)按问题解释实测结论。运行索引（见私有实验仓库 `eval/results/index.json`）按运行保存记录。它们供读者和复核者使用，运行时提示从 `packages/prompts/` 和 Harness 的显式入口加载。
 
 ## 运行目录
 

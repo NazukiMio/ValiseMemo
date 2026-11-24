@@ -1,6 +1,6 @@
 // Explicit directive detection (05 §5.1), rule-based in M1.
 // Same discipline as redaction: English rules are the base, every Chinese rule ships with paired
-// should-match / should-not-match tests (test/capture-m13.test.ts), and a rule that also fires on ordinary
+// should-match / should-not-match tests (test/capture/directives-rollover.test.ts), and a rule that also fires on ordinary
 // sentences stays out until it stops doing that (M1-3 tightened yihou / jizhu / biezai / buyao / from-now-on /
 // remember / dont after a probe of ordinary chat; see handoff/reports/M1-3.md). A small-model fallback can plug in later; M1 makes no calls.
 
