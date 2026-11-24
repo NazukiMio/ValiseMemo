@@ -26,6 +26,8 @@ export interface CompileRouteConfig {
   reasoning_effort?: 'low' | 'medium' | 'high' | 'none';
   /** P4-cue-1: one "applies when" cue call after each successful batch, on this route. Default false. */
   cues?: boolean;
+  /** USE-1: one use call after each successful batch (default off). */
+  use?: boolean;
 }
 
 export const REASONING_EFFORTS = ['low', 'medium', 'high', 'none'] as const;
@@ -39,6 +41,8 @@ export function validateCompileRoute(c: unknown, where = 'compile'): void {
   if (r !== undefined && !(REASONING_EFFORTS as readonly unknown[]).includes(r)) throw new Error(`${where}.reasoning_effort: must be one of ${REASONING_EFFORTS.join(', ')}, got ${JSON.stringify(r)}`);
   const cues = (c as CompileRouteConfig).cues;
   if (cues !== undefined && typeof cues !== 'boolean') throw new Error(`${where}.cues: must be true or false, got ${JSON.stringify(cues)}`);
+  const use = (c as CompileRouteConfig).use;
+  if (use !== undefined && typeof use !== 'boolean') throw new Error(`${where}.use: must be true or false, got ${JSON.stringify(use)}`);
 }
 
 export interface AgentOptions {

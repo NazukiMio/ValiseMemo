@@ -113,6 +113,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     retrieveConfig: service.retrieveConfig(agent),
     minTurns: c.compile_min_turns ?? SERVICE_DEFAULTS.compile_min_turns,
     cues: c.compile?.cues === true,
+    use: c.compile?.use === true,
     ...(opts.fetchImpl && { fetchImpl: opts.fetchImpl }),
   });
   const service = new MemoryService(db, cfg, {

@@ -71,6 +71,8 @@ interface V2Session {
   profile: string;
   snapshot_id: string | null;
   profile_items: string;
+  /** USE-1: the care-area ids inside profile_items (JSON array). */
+  care_items: string;
   handles: string;
   generation: number;
 }
@@ -241,13 +243,15 @@ export class MemoryService {
     const p = this.#profile();
     let profile = p.profile.trim() ? renderProfile(neutralizeTags(p.profile)) : '';
     let ids = p.profileItemIds;
+    let careIds: string[] = [];
     if (this.#mainPolicy(prev.agent) === 'care' && !this.#strictCloud(prev.agent)) {
       const care = selectCare(this.db, mainPrincipal('care'), now);
       profile = withCare(profile, careText(care));
-      ids = [...ids, ...care.items.map((i) => i.item_id)];
+      careIds = care.items.map((i) => i.item_id);
+      ids = [...ids, ...careIds];
     }
-    this.db.prepare(`UPDATE v2_sessions SET profile = ?, snapshot_id = ?, profile_items = ?, generation = ? WHERE session_id = ?`)
-      .run(profile, p.snapshot_id, JSON.stringify(ids), forgetGeneration(this.db), sessionId);
+    this.db.prepare(`UPDATE v2_sessions SET profile = ?, snapshot_id = ?, profile_items = ?, care_items = ?, generation = ? WHERE session_id = ?`)
+      .run(profile, p.snapshot_id, JSON.stringify(ids), JSON.stringify(careIds), forgetGeneration(this.db), sessionId);
     return read();
   }
 
@@ -436,7 +440,11 @@ export class MemoryService {
       });
       this.db.prepare('UPDATE v2_sessions SET handles = ? WHERE session_id = ?').run(JSON.stringify(handles.export()), s.session_id);
       this.db.prepare('UPDATE records SET source_agent = ? WHERE record_id = ?').run(s.agent, result.record.record_id);
-      this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id) VALUES (?, ?, ?)').run(result.record.record_id, s.session_id, result.injection_id);
+      // USE-1: what the turn was shown besides its recall block, for the use pass (ids only).
+      const careIds = new Set(JSON.parse(s.care_items ?? '[]') as string[]);
+      const frozenIds = { profile: profileItemIds.filter((id) => !careIds.has(id)), care: profileItemIds.filter((id) => careIds.has(id)) };
+      this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id, frozen_ids) VALUES (?, ?, ?, ?)')
+        .run(result.record.record_id, s.session_id, result.injection_id, JSON.stringify(frozenIds));
       this.#trace(result.injection_id, 'user_message', seen, resolveConfig(config), policy === 'legacy' ? 'private:owner-topic' : 'private:topic');
       if (vec) {
         // Turn-level vector state for the recall trace (no content: state, timing, counts).

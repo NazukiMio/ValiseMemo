@@ -210,6 +210,11 @@ function clip(text: string, max: number): string {
   return [...redact(text).text].slice(0, max).join('');
 }
 
+/** USE-1: the compile's own visible-text rule for one record (masked, clipped), shared with the use pass. */
+export function shownExperienceText(db: Db, r: RecordRow, max: number, allowPrivate: boolean): string | null {
+  return shownRecord(db, r, max, allowPrivate)[0]?.text ?? null;
+}
+
 function shownRecord(db: Db, r: RecordRow, max = r.source === 'user' ? MAX_USER_CHARS : MAX_ASSISTANT_CHARS, allowPrivate = true): ExperienceBatchRecord[] {
   if (r.source !== 'user' && r.source !== 'assistant') return [];
   const protection = experienceRecordPrivacy(db, r);

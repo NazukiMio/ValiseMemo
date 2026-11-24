@@ -312,4 +312,11 @@ CREATE TABLE iam_role_policies (
     PRIMARY KEY (role, policy)
 ) STRICT;
 `,
+  // USE-1: the items each user turn was shown besides its own recall (the session's frozen profile and the care
+  // area, as ids), so the use pass can judge a reply against exactly what was injected. Nullable: older turns
+  // keep null and are judged on their recall injection only.
+  `
+ALTER TABLE v2_sessions ADD COLUMN care_items TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE v2_turns ADD COLUMN frozen_ids TEXT;
+`,
 ];

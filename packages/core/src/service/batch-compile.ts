@@ -10,6 +10,7 @@ import { applyExperienceBatch, pendingExperienceUserTurns, prepareExperienceBatc
 import { type Db, setFlag } from '../store/db.ts';
 import type { ModelLocation, RetrieveConfig } from '../retrieve/config.ts';
 import { recordCuePass, runCuePass, type CuePassResult } from '../compile/cues.ts';
+import { recordUsePass, runUsePass, type UsePassResult } from '../compile/use.ts';
 import { validateCompileRoute, type CompileRouteConfig } from './config.ts';
 
 export const COMPILE_STATE_FLAG = 'service_compile_state';
@@ -184,6 +185,10 @@ export interface BatchDriverOptions {
   cues?: boolean;
   /** Called after every cue pass that did work (tests, the lab runner). */
   onCuePass?: (result: CuePassResult) => void;
+  /** USE-1: one use call after each successful batch (`compile.use`, default off). */
+  use?: boolean;
+  /** Called after every use pass that did work (tests, the lab runner). */
+  onUsePass?: (result: UsePassResult) => void;
 }
 
 /**
@@ -250,6 +255,25 @@ export class BatchDriver {
     recordCuePass(this.#db, result);
     if (result.state !== 'idle') this.#o.onCuePass?.(result);
     return result.state !== 'failed' && result.state !== 'idle' && result.remaining > 0;
+  }
+
+  /**
+   * The use pass (USE-1). Never throws and never touches the compile state, retries or splits. Up to 4 calls per
+   * arm while judged turns remain (a P2 session fits one).
+   */
+  async #usePass(route: CompileRoute): Promise<void> {
+    if (!this.#o.use) return;
+    const strict = this.#compileConfig().privacy_mode === 'strict';
+    for (let k = 0; k < 4; k++) {
+      const result = await runUsePass(this.#db, { location: route.location, strict }, async (request) => {
+        let usage: Record<string, number> | undefined;
+        const reply = await compileJson(route, request, this.#o.fetchImpl, (d) => { usage = d.usage as Record<string, number> | undefined; });
+        return { reply, ...(usage && { usage }) };
+      }, this.#o.now ? { now: () => Math.floor(this.#o.now!() / 1000) } : {});
+      recordUsePass(this.#db, result);
+      if (result.state !== 'idle') this.#o.onUsePass?.(result);
+      if (result.state !== 'ok' || !result.remaining) return;
+    }
   }
 
   /** Hermes worker.ts `prepare`. */
@@ -338,6 +362,7 @@ export class BatchDriver {
           advance = true;
           // After the batch is committed: a failure here leaves the compile result as it is.
           await this.#cuePass(route);
+          await this.#usePass(route);
         }
         if (!request) {
           this.#state({ state: 'idle', attempts: 0 });
