@@ -16,6 +16,7 @@ import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -72,7 +73,11 @@ class Handler(BaseHTTPRequestHandler):
         self.server.requests.append(data)
         messages = data.get("messages", [])
         tool_calls, reply = None, "合成回复"
-        if data["model"] == AUX_MARK:
+        if data["model"] == AUX_MARK and is_cue(messages[-1]["content"]):
+            # The cue pass: one short cue per numbered item.
+            count = len(re.findall(r"^\d+\. ", messages[-1]["content"], flags=re.M))
+            reply = json.dumps({"items": [{"n": k, "cues": ["when this topic comes up"]} for k in range(1, count + 1)]})
+        elif data["model"] == AUX_MARK:
             body = json.loads(messages[-1]["content"])
             if "turns" in body:  # the use pass: every sent item was used
                 reply = json.dumps({"turns": [{"turn": t["turn"], "used": [i["n"] for i in t["items"]]} for t in body["turns"]]})
@@ -201,12 +206,22 @@ def request_for(stub, text):
     return hits[-1]
 
 
+def is_cue(content):
+    """The cue pass (on by default since BETA-1): a numbered item list, not a JSON object."""
+    return content.startswith("Items:\n")
+
+
 def aux(stub, kind):
     out = []
     for data in stub.requests:
         if data["model"] == AUX_MARK:
-            body = json.loads(data["messages"][-1]["content"])
-            if ("turns" in body) == (kind == "use"):
+            content = data["messages"][-1]["content"]
+            if is_cue(content):
+                if kind == "cue":
+                    out.append(content)
+                continue
+            body = json.loads(content)
+            if ("turns" in body) == (kind == "use") and kind != "cue":
                 out.append(body)
     return out
 
@@ -276,6 +291,7 @@ def verify_active(home, stub, store):
 
     # The use pass ran on the stub route and credited items.
     assert wait_for(lambda: aux(stub, "use")), "no use pass request"
+    assert wait_for(lambda: aux(stub, "cue")), "no cue request (cues are on by default for open items)"
     assert wait_for(lambda: rows(store, "SELECT count(*) FROM audit_log WHERE action = 'compile_use'")[0][0] > 0)
 
     # Forget from the CLI masks the Telegram transcript.
@@ -320,7 +336,7 @@ def verify_shadow(home, stub, store):
     # A compile route is set, yet shadow sends nothing: an explicit kick is held (batch, cue and use passes).
     cli.context_compressor._call("compile.kick", {})
     time.sleep(1.5)
-    assert not aux(stub, "compile") and not aux(stub, "use"), "shadow reached the compile route"
+    assert not aux(stub, "compile") and not aux(stub, "use") and not aux(stub, "cue"), "shadow reached the compile route"
     status = valise_status(store)
     assert "mode shadow" in status and "compile held" in status, status
     # Switching to active compiles the shadow backlog (the user chose to activate).
@@ -392,7 +408,7 @@ def main():
             with patch("socket.getaddrinfo", side_effect=loopback_only):
                 (verify_active if mode == "active" else verify_shadow)(home, stub, store)
             assert all(r["model"] in {"fixture-chat", AUX_MARK} for r in stub.requests)
-            calls = {"foreground": len(wire(stub)), "compile": len(aux(stub, "compile")), "use": len(aux(stub, "use"))}
+            calls = {"foreground": len(wire(stub)), "compile": len(aux(stub, "compile")), "use": len(aux(stub, "use")), "cue": len(aux(stub, "cue"))}
         finally:
             plugin = sys.modules.get("valisememo") or next((m for n, m in sys.modules.items() if n.endswith("valisememo") and hasattr(m, "_DAEMONS")), None)
             for daemon in list(getattr(plugin, "_DAEMONS", {}).values()):

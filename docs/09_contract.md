@@ -196,6 +196,7 @@ records.source_agent, records.compacted_at                                    --
 **现状（2026-11-24）：** `provenance` 还没实现，所以暂时沿用一刀切的规则：
 - `model_location = cloud` 时，私密条目不送去生成检索线索（`compile/cues.ts`）。结果是私密条目只能靠原文向量和别名被找到（CARE-rel-1 发现：贝类过敏、胰岛素这类条目线索数为 0）。
 - `privacy_mode = strict` 且模型不在本地时，私密条目不进注入，也不进关照区；已标记的敏感记录只交给本地模型整理。
+- 开放条目的检索线索默认开启（BETA-1，`compile.cues: false` 关闭）；云端路由下私密条目仍然不生成线索。
 
 `provenance` 实现后，"严格"在云端的一刀切规则大部分可以退役。
 
@@ -204,6 +205,7 @@ records.source_agent, records.compacted_at                                    --
 - 隐私设置只影响注入和外发，**不影响存储和删除**：`forget` 在任何设置下都一样有效。
 - 近期层永远只限同一个 agent。
 - 安装时把这三个问题和各自的默认值展示给用户确认。
+- 全部用户可见默认值（隐私、预算、整理、线索、向量）和各自的代价，列在项目根 [README 的 Defaults 一节](../README.md#defaults)；已知限制见 [known-limitations](known-limitations.md)。
 
 ### 9.8.5 待用户确认
 

@@ -10,7 +10,7 @@ import {
 import type { RetrieveConfig } from '../retrieve/config.ts';
 import { compileRoute } from '../service/batch-compile.ts';
 import { callService } from '../service/client.ts';
-import { loadServiceConfig } from '../service/config.ts';
+import { cuesEnabled, loadServiceConfig } from '../service/config.ts';
 import { privacyRetrieveConfig, privacyState } from '../service/privacy.ts';
 import { openStore, type Db } from '../store/db.ts';
 
@@ -44,7 +44,7 @@ function compileConfigFor(db: Db, store: string, env: Record<string, string | un
     mode = { privacy_mode: 'balanced' };
   }
   const config: Partial<RetrieveConfig> = { ...mode, ...(cfg.timezone && { timezone: cfg.timezone }), model_location: route?.location ?? 'cloud' };
-  return { cfg, route, config, cues: cfg.compile?.cues === true };
+  return { cfg, route, config, cues: !!route && cuesEnabled(cfg.compile) };
 }
 
 export async function migrateCli(storeArg: string | undefined, io: MigrateIo, sub: string | undefined, rest: string[], f: MigrateFlags): Promise<number> {

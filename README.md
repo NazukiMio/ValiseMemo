@@ -16,8 +16,10 @@ You can inspect what it knows and what it injected, and forget any of it.
 git clone <this repository> ValiseMemo
 cd ValiseMemo
 npm ci
-npx valise --help
+npx valise doctor
 ```
+
+`valise doctor` checks the machine before you configure anything: Node 24 or later, `node:sqlite`, and that a throwaway service starts and stops. It prints `PASS`, `WARN`, `FAIL` or `SKIP` for each check with a one-line fix, never prints a secret, and exits 1 on a failure. Give it a store (`--db`) or a Hermes profile (`--profile <dir>`) and it also checks the settings, the compile key variable (by name only), the embedding sidecar and the profile binding. `npx valise --help` lists every command.
 
 The packages are not published to a registry. Hosts load them from this checkout, so keep it in place after setup.
 
@@ -28,6 +30,26 @@ The packages are not published to a registry. Hosts load them from this checkout
 | `packages/hermes` | Hermes plugin |
 | `packages/pi` | Pi extension |
 | `packages/claude-code` | Claude Code plugin (hooks and an MCP server) |
+
+## Defaults
+
+These are the defaults in this release. Each can be changed in `valise.json` (next to the store) or with `valise privacy set`; nothing else is hidden.
+
+| Setting | Default | Trade-off |
+| --- | --- | --- |
+| Compile model | off until `compile.base_url`, `compile.model` and `compile.api_key_env` are set | Until then new facts stay as raw text and nothing is recalled from them. A model call per batch is the cost of memory |
+| `privacy_mode` (level `standard`) | `balanced` | Health, money, intimacy and trauma are stored private, the rest open. The compile model decides the category and sometimes gets it wrong |
+| `privacy.main_policy` | `care` | Private memories appear when the topic is related, and a small care area always shows confirmed health, trauma, boundary and directive items. Most helpful; a private item can show up when the turn did not need it |
+| `compile.use` | `true` | One extra model call per batch checks which memories an answer actually used. Set `false` to skip it; usefulness ranking then stops learning |
+| `compile.cues` | `true` | One extra call per batch writes "applies when" cues for open items, so related requests find them. Private items get no cues on a cloud route, so they are found by their own text only. Set `false` to skip |
+| Care area budget | 150 tokens | A bigger area covers more private items on every turn, a smaller one leaves more out |
+| Profile budget | 800 tokens | The resident profile at session start |
+| Turn budget | 1500 tokens (standing instructions take up to 300 of it) | Recall and notes per turn |
+| `compile_min_turns`, idle compile, idle exit | 2 user turns, 120 s, 600 s | Compile waits for a pause; the service exits when idle |
+| Vector recall | off (add an `embedding` block to turn it on) | Without it, recall is lexical only. With it, a local model embeds text and needs a Python with torch |
+| `agents.hermes.model_location` | `cloud` | Private sections are stripped from what a cloud model sees; set `local` only when Hermes' model runs on this machine |
+
+`docs/09_contract.md` §9.8 (Chinese) describes the three privacy switches in full. Known gaps are in [docs/known-limitations.md](docs/known-limitations.md), and what changed is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Use with Hermes
 
@@ -46,7 +68,7 @@ This writes:
 - `valisememo/valise.json`, which holds the service settings;
 - a link from `plugins/valisememo` to `packages/hermes`.
 
-**2. Edit `$VALISE_PROFILE/config.yaml`.** It holds only the host binding under `valisememo:`:
+**2. Edit `$VALISE_PROFILE/config.yaml`.** It holds only the host binding under `valisememo:`. Start in `shadow` and move to `active` later (step 5):
 
 - `mode`: `shadow` records turns only. `active` also adds memory and the memory tools.
 - `telegram.chat_id` and `telegram.user_id`: your numeric ids.
@@ -76,14 +98,18 @@ In shadow mode nothing reaches the compile model, even with a route set: the ser
 **4. Check it:**
 
 ```sh
+npx valise doctor --profile "$VALISE_PROFILE"
 npx valise --db "$VALISE_PROFILE/valisememo/memory.db" status
 /absolute/path/to/hermes-agent/venv/bin/python -B packages/hermes/verify_installed.py /absolute/path/to/hermes-agent
 ```
 
+- `doctor --profile` checks the machine, `valise.json`, the compile key variable (by name), the embedding setup, the plugin link, the bound entries, the mode, and whether the store is held in shadow. Fix every `FAIL` before you start Hermes.
 - `status` shows the store, the compile route, the privacy level, and a `host: hermes` line with the bound entry points, the mode, sessions and turns.
 - `verify_installed.py` runs the installed Hermes against a loopback stub model with a temporary profile. It makes no real model calls.
 
 Start Hermes with `HERMES_HOME` set to this profile, as Hermes' own documentation describes, for example `HERMES_HOME="$VALISE_PROFILE" hermes gateway run` or `HERMES_HOME="$VALISE_PROFILE" hermes`. Tell it one harmless preference in Telegram, then ask about it in a new CLI session.
+
+**5. Shadow first, then active.** Run in `shadow` for a few days: Hermes behaves as before, ValiseMemo only records, and nothing reaches the compile model (`valise status` says `compile held`). When you are ready, set `mode: active` in `config.yaml`, restart Hermes and run `doctor --profile` again. The turns collected in shadow are compiled from then on.
 
 **Changing the Telegram ids.** The store keeps the first list of entry points it saw. After you change the ids, a turn from the new ids is refused, Hermes logs one warning, and the store stays unchanged. Rebind on purpose:
 
@@ -93,7 +119,7 @@ npx valise hermes bind --profile-dir "$VALISE_PROFILE" --entry telegram:CHAT_ID:
 
 **Sharing one store with Claude Code** is possible but not the default. Set `valisememo.store` to the absolute path of the Claude Code store. Both hosts then use the same memories, the same `valise.json` and one service.
 
-**Roll back.** Start Hermes with your original profile again. The trial profile, its store (`valisememo/memory.db`) and `valisememo/schedule.md` stay in the trial directory until you delete it.
+**Roll back.** Start Hermes with your original profile again (`HERMES_HOME` unset or pointing at the old directory); ValiseMemo never edits it. To stop memory but keep recording, set `mode: shadow`. The trial profile, its store (`valisememo/memory.db`) and `valisememo/schedule.md` stay in the trial directory until you delete it.
 
 **Upgrading a trial profile from before HERMES-V2.** The old plugin kept its own database (`valisememo.sqlite`) and settings in `config.yaml`. The new plugin does not read them. Create a new trial profile, or move the settings into `valisememo/valise.json` and start with an empty store. Old trial profiles that link to `adapters/hermes` also need relinking:
 
@@ -172,7 +198,7 @@ npx valise --db "$VALISE_DB" migrate import ./export --confirm TOKEN
 npx valise --db "$VALISE_DB" migrate verify
 ```
 
-The dry run prints counts, redaction hits, the estimated compile calls and a confirm token. The import needs that token, or a `migrate.max_calls` cap in `valise.json` that covers the estimate. Conversations become records, keep their original times, and are compiled in the background like live turns. Strict privacy with a cloud model still holds sensitive records. Running the import again adds nothing new. Memory files and failures go to intake only. They are not recalled or compiled until you review them:
+The dry run prints counts, redaction hits, the estimated compile calls and a confirm token. The import needs that token, or a `migrate.max_calls` cap in `valise.json` that covers the estimate. With cues on (the default) the cue calls are not part of the estimate, so the cap alone is not enough: use the token, or set `compile.cues` to `false` for the import. Conversations become records, keep their original times, and are compiled in the background like live turns. Strict privacy with a cloud model still holds sensitive records. Running the import again adds nothing new. Memory files and failures go to intake only. They are not recalled or compiled until you review them:
 
 ```sh
 npx valise --db "$VALISE_DB" intake list --conflicts-only
@@ -181,6 +207,10 @@ npx valise --db "$VALISE_DB" intake reject INTAKE_ID
 ```
 
 `--conflicts-only` hides entries that a compiled item already says. Accepting a failure entry needs `--gist "the corrected fact"`. Import into a new store: a store already in daily use is refused unless you pass `--after-use`. Switching to the new profile is your step, and the old profile stays as it was.
+
+## Known limitations
+
+This is a beta. The gaps you should know about before trusting it with personal data are in [docs/known-limitations.md](docs/known-limitations.md), including: live-turn redaction does not mask e-mail, IP, phone numbers, account ids or handles; other people's facts are stored as yours; the third-person check can miss ("my friend ..."); stemming is English-only.
 
 ## Inspect and forget
 

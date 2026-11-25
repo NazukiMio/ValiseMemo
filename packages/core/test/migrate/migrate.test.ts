@@ -186,7 +186,7 @@ describe('end to end through the daemon (stub compile route)', () => {
     const out = packDir();
     const dir = tempDir();
     const store = join(dir, 'memory.db');
-    writeFileSync(join(dir, 'valise.json'), JSON.stringify({ compile: { base_url: 'https://compile.example.test/v1', model: 'stub', api_key_env: 'MIGRATE_TEST_KEY', delay_seconds: 0 } }));
+    writeFileSync(join(dir, 'valise.json'), JSON.stringify({ compile: { base_url: 'https://compile.example.test/v1', model: 'stub', api_key_env: 'MIGRATE_TEST_KEY', delay_seconds: 0, cues: false } }));
     const calls: string[] = [];
     const compiledIds: string[][] = [];
     const fetchImpl = (async (_u: unknown, init?: RequestInit) => {

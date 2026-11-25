@@ -204,7 +204,7 @@ export interface BatchDriverOptions {
   now?: () => number;
   /** Timer seam for tests. */
   setTimer?: (fn: () => void, ms: number) => { cancel(): void };
-  /** P4-cue-1: one cue call after each successful batch (`compile.cues`, default off). */
+  /** P4-cue-1: one cue call after each successful batch (`compile.cues`; the daemon turns it on by default). */
   cues?: boolean;
   /** Called after every cue pass that did work (tests, the lab runner). */
   onCuePass?: (result: CuePassResult) => void;

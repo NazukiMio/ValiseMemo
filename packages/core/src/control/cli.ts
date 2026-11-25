@@ -15,6 +15,7 @@ import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, ty
 import { privacySet, privacyShowService, serviceSetup, serviceStatus } from './service-cli.ts';
 import { iamCli, IamUsageError } from './iam-cli.ts';
 import { migrateCli, intakeCli, MigrateUsageError } from './migrate-cli.ts';
+import { runDoctor, formatDoctor, doctorExitCode } from './doctor.ts';
 
 // Minimal control plane CLI (06 §6.5): inspect, forget, export. Plain text, English labels, user content
 // printed as stored. Exit codes: 0 ok, 1 error (or aborted), 2 nothing matched.
@@ -37,6 +38,7 @@ export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (
 
   setup                                              interactive: compile model and privacy level (run in a terminal)
   status                                             daemon, store, compile config, privacy level, degraded mode
+  doctor [--profile <hermes profile dir>]            can this machine run it? pass/fail per check with a fix hint (exit 1 on a failure)
   privacy show                                       the store's privacy level and the three levels' trade-offs
   privacy set open|standard|strict                   change the level (logged); levels not enforceable yet are refused
   mcp                                                stdio MCP server (memory_search, memory_remember, memory_forget)
@@ -119,6 +121,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
       allowPositionals: true,
       options: {
         db: { type: 'string' },
+        profile: { type: 'string' },
         partition: { type: 'string' },
         kind: { type: 'string' },
         status: { type: 'string' },
@@ -161,7 +164,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
       io.out(USAGE);
       return values.help ? EXIT_OK : EXIT_ERROR;
     }
-    if (!['inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'setup', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
+    if (!['inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'doctor', 'setup', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
     const storeArg = values.db ?? io.env.VALISE_DB ?? io.env.VALISE_STORE;
     if (cmd === 'migrate' || cmd === 'intake') {
       try {
@@ -170,6 +173,11 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
         if (e instanceof MigrateUsageError) throw new UsageError(e.message);
         throw e;
       }
+    }
+    if (cmd === 'doctor') {
+      const checks = await runDoctor({ ...(storeArg && { store: storeArg }), ...(values.profile && { profileDir: values.profile }), env: io.env });
+      io.out(formatDoctor(checks));
+      return doctorExitCode(checks);
     }
     const sio = { out: io.out, err: io.err, env: io.env, ask: io.ask ?? (async () => '') };
     if (cmd === 'setup') return await serviceSetup(storeArg, sio);
