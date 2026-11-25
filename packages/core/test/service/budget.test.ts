@@ -3,7 +3,11 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendRecord, createItem, estimateTokens, MemoryService, openSession, type Db } from '../../src/index.ts';
+import { estimateTokens } from '../../src/retrieve/tokens.ts';
+import { MemoryService } from '../../src/service/api.ts';
+import { type Db } from '../../src/store/db.ts';
+import { createItem } from '../../src/store/items.ts';
+import { appendRecord, openSession } from '../../src/store/records.ts';
 import { BUDGETS, budgetStatusLines, loadServiceConfig, resolveBudgets, type ServiceConfig } from '../../src/service/config.ts';
 import { freshStore } from '../helpers.ts';
 

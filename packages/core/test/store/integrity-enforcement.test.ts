@@ -1,10 +1,11 @@
 // M0-fix-4 (reviews/M0-2.md N2, N3, N5, N6, feedback): store enforcement.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  appendRecord, createItem, setStatus, addEvidence, updateItem, getItem, closeSession, forgetRecords, expireRecords,
-  logInjection, recordFeedback, addStaging, openSession, newId, nowTs, type Db,
-} from '../../src/index.ts';
+import { newId, nowTs, type Db } from '../../src/store/db.ts';
+import { forgetRecords, expireRecords } from '../../src/store/forget.ts';
+import { logInjection, recordFeedback } from '../../src/store/injections.ts';
+import { createItem, setStatus, addEvidence, updateItem, getItem } from '../../src/store/items.ts';
+import { appendRecord, closeSession, addStaging, openSession } from '../../src/store/records.ts';
 import { freshStore, userSays } from '../helpers.ts';
 
 function one<T>(db: Db, sql: string, ...args: (string | number)[]): T {

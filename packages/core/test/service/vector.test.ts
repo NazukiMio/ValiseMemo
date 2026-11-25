@@ -6,10 +6,14 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  appendRecord, callService, connectService, createItem, executeForget, getItem, loadServiceConfig, MemoryService, openSession,
-  openStore, startDaemon, updateItem, type Db, type ItemRow,
-} from '../../src/index.ts';
+import { executeForget } from '../../src/control/forget.ts';
+import { MemoryService } from '../../src/service/api.ts';
+import { callService, connectService } from '../../src/service/client.ts';
+import { loadServiceConfig } from '../../src/service/config.ts';
+import { startDaemon } from '../../src/service/daemon.ts';
+import { openStore, type Db } from '../../src/store/db.ts';
+import { createItem, getItem, updateItem, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord, openSession } from '../../src/store/records.ts';
 import {
   embedLoopback, embeddingModelKey, EmbeddingConfigError, JINA_V5_SMALL, QWEN3_0_6B, resolveEmbedding,
 } from '../../src/retrieve/embedding.ts';

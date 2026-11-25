@@ -1,12 +1,15 @@
 // Shared driver for the synthetic M1 scenarios (handoff/tasks/M1-4.md). Everything here is invented
 // content; nothing is read from or modelled on eval/datasets/. The scenarios talk to core the way an
-// adapter does: turn() for the user's message (rollover, directive staging, recall, render, injection log)
-// and postTurn() for the reply. No model is called.
+// adapter does: preTurn() for the user's message (rollover, directive staging, recall, render, injection log)
+// and postTurn() for the reply. No model is called. (RETIRE-1: was the v1 turn(), which is preTurn plus a compile
+// these scenarios never asked for.)
 
 import assert from 'node:assert/strict';
-import {
-  createItem, openSession, postTurn, turn, HandleMap, sessionInjections, type CreateItemInput, type Db, type ItemRow, type TurnResult,
-} from '../../src/index.ts';
+import { HandleMap } from '../../src/retrieve/render.ts';
+import { type Db } from '../../src/store/db.ts';
+import { createItem, type CreateItemInput, type ItemRow } from '../../src/store/items.ts';
+import { openSession } from '../../src/store/records.ts';
+import { postTurn, preTurn, sessionInjections, type PreTurnResult } from '../../src/service/turn.ts';
 import { freshStore } from '../helpers.ts';
 
 export const TZ = 'Europe/Madrid';
@@ -21,14 +24,14 @@ export interface Chat {
   /** The current logical session; changes when a turn rolls the session over. */
   sid(): string;
   /** Sends one user message at `now` (Unix seconds) and optionally records the assistant reply 5 s later. */
-  say(text: string, now: number, opts?: SayOptions): Promise<TurnResult>;
+  say(text: string, now: number, opts?: SayOptions): Promise<PreTurnResult>;
   /** Rendered `<memory>` blocks of the given (default: current) logical session, in turn order. */
   blocks(sessionId?: string): string[];
 }
 
 export interface SayOptions {
   reply?: string;
-  /** Extra turn() input, e.g. { rollover: { idle_rollover_seconds: 60 } }. */
+  /** Extra preTurn() input, e.g. { rollover: { idle_rollover_seconds: 60 } }. */
   input?: Record<string, unknown>;
 }
 
@@ -41,7 +44,7 @@ export function startChat(start: number, config: { timezone?: string } = { timez
     db,
     sid: () => sid,
     async say(text, now, opts = {}) {
-      const r = await turn(db, { session_id: sid, text, now, config, handles, ...opts.input });
+      const r = preTurn(db, { session_id: sid, text, now, config, handles, ...opts.input });
       sid = r.session_id;
       handles = r.handles;
       if (opts.reply) postTurn(db, { session_id: sid, assistantText: opts.reply, now: now + 5 });

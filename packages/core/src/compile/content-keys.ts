@@ -36,16 +36,6 @@ export function sharesContent(recordText: string, c: ContentFields): boolean {
   return shared >= Math.min(SHARED_MIN, want.size);
 }
 
-/**
- * The merge lookup's query (M-perf-2): the candidate's gist without the subject marker. Every gist names its
- * subject (用户…, "The user …"), so on its own the marker matched every item and caused a merge call each time.
- * Removed as a substring (用户) and as whole words (user, users, user's), which also drops the bigrams across its
- * edges (户每, 户的). Recall for injection and the items' index text keep it.
- */
-export function lookupQuery(gist: string): string {
-  return gist.replace(/用户/g, ' ').replace(/\buser(?:s|['’]s)?\b/gi, ' ');
-}
-
 // What does not count as copying (M-fix-9): high-frequency function characters / words, and generic phrases
 // that turned up as spurious links in the M-fix-8 probe. Everything else errs towards linking: a missed copy
 // is a leak, a spurious link only costs a tombstone and a rewrite call.
@@ -62,6 +52,11 @@ function maskGeneric(text: string): string {
 
 const isCjkContent = (ch: string) => /[^\x00-\x7f]/.test(ch) && !FUNCTION_CHARS.has(ch) && !/[\p{P}\p{S}\s\u0000]/u.test(ch);
 const words = (t: string) => t.match(/[a-z0-9]+/g) ?? [];
+
+/** A content key: not a function word (it, to, the…) and not made only of function characters (的了是…). */
+function isContentKey(k: string): boolean {
+  return [...k].some((ch) => /[a-z0-9]/.test(ch) || isCjkContent(ch)) && !FUNCTION_WORDS.has(k);
+}
 
 /**
  * Did an item's text copy words from a record the model was shown? (context lineage, 04 §4.6; M-fix-9)
@@ -106,8 +101,7 @@ export function copiedFrom(source: string, c: ContentFields): boolean {
   for (const w of caps(raw)) if (srcCaps.has(w)) return true;
 
   // keywords, without function-only keys
-  const content = (k: string) => [...k].some((ch) => /[a-z0-9]/.test(ch) || isCjkContent(ch)) && !FUNCTION_WORDS.has(k);
-  const want = [...contentKeys(txt)].filter((k) => content(k) && !k.includes(MASK));
+  const want = [...contentKeys(txt)].filter((k) => isContentKey(k) && !k.includes(MASK));
   if (!want.length) return false;
   const have = contentKeys(src);
   let shared = 0;

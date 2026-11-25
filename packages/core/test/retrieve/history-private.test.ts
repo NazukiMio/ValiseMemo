@@ -1,11 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  createItem, endSession, executeForget, getItem, preTurn, prefixRule, recall, saveSnapshot,
-  sessionInjections, sessionStart, setStatus, startSession, supersede, updateItem,
-  type CreateItemInput, type Db, type ItemRow, type ModelClient, type SessionStartResult,
-} from '../../src/index.ts';
-import { freshStore } from '../helpers.ts';
+import { prefixRule } from '../../src/capture/host.ts';
+import { executeForget } from '../../src/control/forget.ts';
+import { recall } from '../../src/retrieve/recall.ts';
+import { preTurn, sessionInjections } from '../../src/service/turn.ts';
+import { type Db } from '../../src/store/db.ts';
+import { saveSnapshot } from '../../src/store/injections.ts';
+import { createItem, getItem, setStatus, supersede, updateItem, type CreateItemInput, type ItemRow } from '../../src/store/items.ts';
+import { addFrom, batchCompile, freshStore, sessionStart } from '../helpers.ts';
+
+type SessionStartResult = ReturnType<typeof sessionStart>;
 
 const START = Date.UTC(2026, 10, 10, 17) / 1000;
 const DAY = 86400;
@@ -50,29 +54,8 @@ function buildHistory(db: Db) {
   return { original, previous, current, sibling };
 }
 
-async function compileHistory(db: Db) {
-  const compiler: ModelClient = {
-    async complete({ task, user }) {
-      if (task === 'extract') {
-        const record = [...user.matchAll(/^\[(r\d+)\] user\/user: (.*)$/gm)].at(-1);
-        assert.ok(record);
-        const candidates = [ORIGINAL, PREVIOUS, CURRENT, SHELF]
-          .filter((gist) => record[2]!.includes(gist))
-          .map((gist) => ({ partition: 'user', kind: 'fact', gist, importance: 2, evidence: [record[1]], source: 'user_stated' }));
-        return { candidates };
-      }
-      if (task === 'merge') {
-        const [candidate = '', existing = ''] = user.split('Existing memories');
-        const gist = [PREVIOUS, CURRENT].find((line) => candidate.includes(line));
-        const target = /\[(m\d+)\][^\n]*Blue Heron/u.exec(existing)?.[1];
-        return gist && target ? { relation: 'time_update', target, gist } : { relation: 'unrelated', target: null };
-      }
-      if (task === 'profile') {
-        return { profile: [...user.matchAll(/^\[[a-z]+, \d\] (.*)$/gm)].map((line) => line[1]).join('\n') };
-      }
-      throw new Error(task);
-    },
-  };
+/** RETIRE-1: three sessions, each compiled by one scripted batch (add, then two supersedes of the Blue Heron fact). */
+function compileHistory(db: Db) {
   const sessions = [
     { text: `我${ORIGINAL}。`, superseded: 0 },
     { text: `改成${PREVIOUS}。${SHELF}。`, superseded: 1 },
@@ -80,10 +63,19 @@ async function compileHistory(db: Db) {
   ];
   for (const [index, { text, superseded }] of sessions.entries()) {
     const now = START + index * DAY;
-    const session = await startSession(db, { now, hostSessionId: `compiled-${index}` });
+    const session = sessionStart(db, { now, hostSessionId: `compiled-${index}` });
     stamp(db, session, text, now);
-    const result = await endSession(db, { now: now + 1 }, { compiler });
-    assert.equal(result?.superseded, superseded);
+    const result = batchCompile(db, ({ records, items }) => {
+      const quote = records.at(-1)!.text;
+      const target = items.find((i) => i.gist.includes('Blue Heron'));
+      const gist = [ORIGINAL, PREVIOUS, CURRENT].find((g) => quote.includes(g))!;
+      const changes: Record<string, unknown>[] = [target
+        ? { ...addFrom(records, 'v', gist, gist), op: 'supersede', previous: { item_id: target.item_id, version: target.version } }
+        : addFrom(records, 'v', gist, gist)];
+      if (quote.includes(SHELF)) changes.push(addFrom(records, 's', SHELF, SHELF));
+      return { changes, profile: changes.map((c) => c.id) };
+    }, { now: now + 1 })!;
+    assert.equal(result.superseded.length, superseded);
   }
   const fromGist = (gist: string) => {
     const item = db.prepare('SELECT * FROM items WHERE gist = ?').get(gist) as ItemRow | undefined;
@@ -100,10 +92,10 @@ function loggedIds(db: Db, injection: string): string[] {
 
 test('a real previous-value question follows one compiled version link from a profile-excluded current fact', async () => {
   const { db } = freshStore();
-  const { original, previous, current, sibling } = await compileHistory(db);
+  const { original, previous, current, sibling } = compileHistory(db);
   assert.equal(previous.supersedes_id, original.item_id);
   assert.equal(current.supersedes_id, previous.item_id);
-  const profileSession = await startSession(db, { hostSessionId: 'current-profile', now: NOW });
+  const profileSession = sessionStart(db, { hostSessionId: 'current-profile', now: NOW });
   assert.ok(profileSession.profileItemIds.includes(current.item_id));
   assert.ok(!profileSession.profileItemIds.includes(previous.item_id));
   assert.ok(profileSession.profile.includes(CURRENT));

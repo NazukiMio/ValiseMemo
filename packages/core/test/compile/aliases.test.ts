@@ -1,7 +1,8 @@
 // M-fix-20: invented Chinese examples for aliases shared with eligible open memories.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendRecord, createItem } from '../../src/index.ts';
+import { createItem } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
 import { recall } from '../../src/retrieve/recall.ts';
 import { freshStore } from '../helpers.ts';
 

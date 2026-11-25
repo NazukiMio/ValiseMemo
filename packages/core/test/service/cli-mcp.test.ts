@@ -7,9 +7,12 @@ import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
-import {
-  appendRecord, createItem, openSession, openStore, runCli, runMcpServer, startDaemon, type Db,
-} from '../../src/index.ts';
+import { runCli } from '../../src/control/cli.ts';
+import { startDaemon } from '../../src/service/daemon.ts';
+import { runMcpServer } from '../../src/service/mcp.ts';
+import { openStore, type Db } from '../../src/store/db.ts';
+import { createItem } from '../../src/store/items.ts';
+import { appendRecord, openSession } from '../../src/store/records.ts';
 
 const VALISE = fileURLToPath(new URL('../../bin/valise.mjs', import.meta.url));
 const NOW = Math.floor(Date.now() / 1000);

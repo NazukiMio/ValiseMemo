@@ -205,6 +205,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     // HERMES-V2: in-turn memory tools, transcript masks and the entry-list binding (host-neutral).
     'turn.control': (p) => service.control(p as never),
     'history.masks': (p) => service.historyMasks(String(p.session_id ?? '')),
+    // RETIRE-1: a host's own injection viewer (Pi `/memory`); host-neutral.
+    'session.injections': (p) => service.sessionInjections(String(p.session_id ?? '')),
     'entries.set': (p) => service.setEntries(String(p.agent ?? ''), p.entries as string[]),
     /** PreCompact: a light flush, i.e. a forced batch compile in the background. */
     'compile.kick': () => { driver.schedule({ force: true, immediate: true }); return {}; },

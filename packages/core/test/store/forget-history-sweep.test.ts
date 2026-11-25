@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import {
-  auditFor, compile, createItem, evidenceOf, forgetGeneration, forgetRecords, frozenProfile, getFlag, getInjection,
-  getItem, latestSnapshot, listQueue, preTurn, PROFILE_DIRTY, recordFeedback, runCli, saveSnapshot, sessionStart, updateItem,
-} from '../../src/index.ts';
-import { freshStore, userSays } from '../helpers.ts';
+import { frozenProfile, PROFILE_DIRTY } from '../../src/compile/profile.ts';
+import { runCli } from '../../src/control/cli.ts';
+import { getInjection, listQueue } from '../../src/control/inspect.ts';
+import { auditFor } from '../../src/store/audit.ts';
+import { getFlag } from '../../src/store/db.ts';
+import { forgetGeneration, forgetRecords } from '../../src/store/forget.ts';
+import { latestSnapshot, recordFeedback, saveSnapshot } from '../../src/store/injections.ts';
+import { createItem, evidenceOf, getItem, updateItem } from '../../src/store/items.ts';
+import { preTurn } from '../../src/service/turn.ts';
+import { addFrom, batchCompile, freshStore, sessionStart, userSays } from '../helpers.ts';
 
 const forgotten = '澹汀';
 const supported = '珂芷';
@@ -39,19 +44,10 @@ test('forget sweeps retired literal copies while keeping the corrected item and 
   });
 
   const oldGist = '每周一提醒用户和澹汀一起给窗边植物浇水';
-  await compile(db, {
-    async complete(req) {
-      if (req.task === 'extract') {
-        const row = /^\[(r\d+)\] user\/user: 每周一提醒我给窗边植物浇水。/m.exec(req.user);
-        assert.ok(row);
-        return {
-          candidates: [{ partition: 'user', kind: 'directive', gist: oldGist, importance: 4, source: 'user_stated', evidence: [row[1]] }],
-        };
-      }
-      if (req.task === 'merge') return { relation: 'unrelated', target: null };
-      return { profile: oldGist + '\n' + control.gist };
-    },
-  });
+  batchCompile(db, ({ records }) => ({
+    changes: [addFrom(records, 'r', oldGist, '每周一提醒我给窗边植物浇水', { kind: 'directive', importance: 4 })],
+    profile: ['r', control.item_id],
+  }));
   const item = db.prepare('SELECT item_id FROM items WHERE gist = ?').get(oldGist) as { item_id: string } | undefined;
   assert.ok(item);
   const previous = getItem(db, item.item_id)!;
@@ -145,7 +141,10 @@ test('forget sweeps retired literal copies while keeping the corrected item and 
   assert.ok((await inspect('item', item.item_id)).includes(corrected.gist));
   assert.match(await inspect('injection', oldTurn.injection_id), /Injection not found/);
   assert.ok((await inspect('profile')).includes(corrected.gist));
-  assert.match(await inspect('compile-calls'), /total calls: [1-9]/);
+  // The compile's own audit row survives the sweep and holds no forgotten text (was `inspect compile-calls`).
+  const batchRows = db.prepare("SELECT after FROM audit_log WHERE action = 'experience_batch'").all() as { after: string }[];
+  assert.equal(batchRows.length, 1);
+  assert.ok(!batchRows[0]!.after.includes(forgotten));
 
   db.close();
   assert.deepEqual(diskCopies(path, forgotten), [0, 0, 0]);

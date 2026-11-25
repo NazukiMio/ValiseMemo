@@ -2,7 +2,7 @@
 // The store keeps the rule and its anchor, never the computed value; the program computes it per turn.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getItem } from '../../src/index.ts';
+import { getItem } from '../../src/store/items.ts';
 import { assertWellFormed, madrid, section, seed, startChat } from './harness.ts';
 
 const SHIFT = JSON.stringify({

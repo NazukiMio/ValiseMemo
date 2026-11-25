@@ -4,7 +4,7 @@
 // test/service/batch-compile.test.ts pins the values.
 // `prepareExperienceBatch` / `applyExperienceBatch` (compile/experience.ts) are used unchanged.
 
-import { applyExperienceBatch, pendingExperienceUserTurns, prepareExperienceBatch, type PreparedExperienceBatch } from '../compile/experience.ts';
+import { applyExperienceBatch, pendingExperienceUserTurns, prepareExperienceBatch, skipExperienceTurn, type PreparedExperienceBatch } from '../compile/experience.ts';
 import { type Db, setFlag } from '../store/db.ts';
 import type { ModelLocation, RetrieveConfig } from '../retrieve/config.ts';
 import { recordCuePass, runCuePass, type CuePassResult } from '../compile/cues.ts';
@@ -174,6 +174,13 @@ export function shadowHold(db: Db): string[] {
   return agents.filter((agent) => db.prepare('SELECT 1 FROM records WHERE rowid > ? AND source_agent = ? LIMIT 1').get(through, agent));
 }
 
+/**
+ * Failures that repeat on the same records (a refusal, a reply that never validates, a cut reply): after the last
+ * attempt the oldest turn is skipped (F4). Transport failures (HTTP status, network, timeout) and a forget during
+ * the run (StaleExperienceBatch) never skip a record.
+ */
+export const CONTENT_FAILURES: ReadonlySet<string> = new Set(['CompileLengthError', 'ValueError', 'ExperienceReplyError', 'SyntaxError']);
+
 export interface CompileStateRecord {
   /** `held`: a shadow-mode host has uncompiled records (see `shadowHold`); nothing is sent until it is active. */
   state: 'idle' | 'running' | 'retrying' | 'failed' | 'disabled' | 'held';
@@ -184,6 +191,8 @@ export interface CompileStateRecord {
   usage?: ReplyDiagnostics['usage'];
   /** A cut batch is being split: records in the batch that was cut, and the planned smaller batch sizes. */
   split?: { from: number; plan: number[] };
+  /** F4: after the last attempt failed on content, this many records of the oldest turn were skipped (ids audited). */
+  skipped?: number;
   ts?: number;
 }
 
@@ -404,8 +413,20 @@ export class BatchDriver {
         }
       } finally {
         const retry = !split && !!error && attempt < route.attempts;
+        // F4 (ported from v1, N7): the last attempt failed on content, so give up on the oldest turn. The next
+        // trigger (a turn, idle, a session end) compiles the rest; nothing re-arms here, so a broken model costs
+        // at most `attempts` calls per trigger.
+        let skipped = 0;
+        if (!split && error && !retry && CONTENT_FAILURES.has(error)) {
+          try {
+            skipped = skipExperienceTurn(this.#db, this.#compileConfig()).length;
+          } catch {
+            skipped = 0;
+          }
+          if (skipped) this.#plan = [];
+        }
         if (split) this.#state({ state: 'retrying', attempts: this.#retryAttempt, error: error!, ...diag, split });
-        else if (error) this.#state({ state: retry ? 'retrying' : 'failed', attempts: attempt, error, ...diag });
+        else if (error) this.#state({ state: retry ? 'retrying' : 'failed', attempts: attempt, error, ...diag, ...(skipped && { skipped }) });
         this.#running = null;
         const reschedule = this.#reschedule;
         this.#reschedule = false;

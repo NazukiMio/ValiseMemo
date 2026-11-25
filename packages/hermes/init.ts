@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { MemoryService } from '@valisememo/core/api';
-import { openStore } from '@valisememo/core';
+import { openStore } from '@valisememo/core/store';
 
 export const PLUGIN_DIR = fileURLToPath(new URL('./', import.meta.url)).replace(/\/$/, '');
 const TEMPLATE = join(PLUGIN_DIR, 'profile-overlay.yaml');

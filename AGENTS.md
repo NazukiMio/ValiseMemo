@@ -6,14 +6,14 @@ ValiseMemo is a long-term memory layer for personal-assistant and companion agen
 
 | Path | Contents |
 | --- | --- |
-| `packages/core` | Memory runtime (`src/`), the `valise` and `valised` bins (`bin/`), tests (`test/<area>/<feature>.test.ts`, areas store, capture, compile, retrieve, iam, control, hooks, service, repo; scenarios in `test/scenarios/`; compile replay fixtures in `test/fixtures/compile/`) |
-| `packages/prompts` | Compile prompt templates and examples, read by core through `@valisememo/prompts` |
+| `packages/core` | Memory runtime (`src/`: one batch compile path in `compile/experience.ts`, driven by `service/batch-compile.ts`; the turn functions in `service/turn.ts`), the `valise` and `valised` bins (`bin/`), tests (`test/<area>/<feature>.test.ts`, areas store, capture, compile, retrieve, iam, control, hooks, service, repo; scenarios in `test/scenarios/`; `test/helpers.ts` has `batchCompile` for scripted batch replies) |
+| `packages/prompts` | Prompt templates read by core through `@valisememo/prompts` (`cue.md`, `use.md`; the extract/merge/profile/rewrite files belong to the retired v1 compile) |
 | `packages/hermes` | Hermes plugin (Python entry, TS worker, `valise hermes init`) |
-| `packages/pi` | Pi extension |
+| `packages/pi` | Pi extension, through the `valised` daemon (`test/smoke.test.ts` drives it with a fake Pi API) |
 | `packages/claude-code` | Claude Code plugin (hooks and MCP server, through the `valised` daemon) |
 | `docs/` | Design docs in Chinese, for people only |
 
-Packages import each other by workspace name (`@valisememo/core`, `@valisememo/core/src/...`), never by `../../` paths across packages. Each package's `files` field ships only its own runtime files.
+Packages import each other by workspace name and core's named exports only (`@valisememo/core/client`, `/api`, `/daemon`, `/store`, …; see its `exports`), never by `../../` paths across packages. Core has no catch-all entry: inside core, import from the module that defines a name. Each package's `files` field ships only its own runtime files.
 
 ## Language
 

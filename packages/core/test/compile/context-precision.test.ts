@@ -3,8 +3,10 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendRecord, compile, copiedFrom, evidenceOf, sharesContent, type ItemRow, type ModelClient } from '../../src/index.ts';
-import { freshStore } from '../helpers.ts';
+import { copiedFrom, sharesContent } from '../../src/compile/content-keys.ts';
+import { evidenceOf, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
+import { addFrom, batchCompile, freshStore } from '../helpers.ts';
 
 const c = (gist: string, detail: string | null = null) => ({ gist, detail, condition: null });
 
@@ -41,18 +43,11 @@ describe('M-fix-9: real copies still link', () => {
   ];
   for (const [what, rec, gist] of COPIES) test(what, () => assert.ok(copiedFrom(rec, c(gist)), `${rec} ~ ${gist}`));
 
-  test('through compile: the lone name in a gist that cites another record still gets a context link', async () => {
+  test('through the batch compile: the lone name in a gist that cites another record still gets a context link', () => {
     const { db, session } = freshStore();
     const name = appendRecord(db, { session_id: session, role: 'user', source: 'user', content: '我同事 Tomasz 下周来马德里' });
     appendRecord(db, { session_id: session, role: 'user', source: 'user', content: '我在一家设计公司上班' });
-    const client: ModelClient = {
-      async complete(req) {
-        if (req.task === 'extract') return { candidates: [{ partition: 'user', kind: 'fact', gist: '用户在设计公司上班，同事叫 Tomasz', importance: 2, evidence: ['r2'], source: 'user_stated' }] };
-        if (req.task === 'profile') return { profile: 'x' };
-        return { relation: 'unrelated', target: null };
-      },
-    };
-    await compile(db, client);
+    batchCompile(db, ({ records }) => ({ changes: [addFrom(records, 'w', '用户在设计公司上班，同事叫 Tomasz', '我在一家设计公司上班')] }));
     const [it] = db.prepare('SELECT * FROM items').all() as unknown as ItemRow[];
     assert.equal(evidenceOf(db, it!.item_id).find((e) => e.record_id === name.record_id)?.relation, 'context');
   });

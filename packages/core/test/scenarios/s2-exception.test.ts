@@ -1,7 +1,7 @@
 // Scenario 2: a tentative exception renders under its parent with `tentative` and `| if:` (05 §5.2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setStatus } from '../../src/index.ts';
+import { setStatus } from '../../src/store/items.ts';
 import { assertWellFormed, madrid, section, seed, startChat } from './harness.ts';
 
 test('S2 tentative exception renders nested under its parent, and drops out when the parent is archived', async () => {

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import {
-  buildHybridCandidates, createItem, executeForget, openStore, preTurn, prefixRule, recall, sessionStart,
-  turn, updateItem, type CreateItemInput, type Db, type RecallOptions,
-} from '../../src/index.ts';
+import { prefixRule } from '../../src/capture/host.ts';
+import { executeForget } from '../../src/control/forget.ts';
+import { buildHybridCandidates } from '../../src/retrieve/hybrid.ts';
+import { recall, type RecallOptions } from '../../src/retrieve/recall.ts';
+import { preTurn } from '../../src/service/turn.ts';
+import { openStore, type Db } from '../../src/store/db.ts';
+import { createItem, updateItem, type CreateItemInput } from '../../src/store/items.ts';
+import { sessionStart } from '../helpers.ts';
 import { TextIndex } from '../../src/retrieve/text-index.ts';
 
 const NOW = Date.UTC(2026, 4, 6, 11) / 1000;
@@ -35,13 +39,13 @@ function injected(db: Db, injectionId: string): string[] {
 
 const extra = (item_id: string, relevance: number) => ({ item_id, relevance });
 
-test('zero-overlap pnpm paraphrase reaches the ordinary pre-turn and turn hooks only with opt-in candidates', async (t) => {
+test('zero-overlap pnpm paraphrase reaches the ordinary pre-turn hook only with opt-in candidates', (t) => {
   const { db, input } = setup(t);
   const item = fact(db, PACKAGE_MEMORY);
   const recallOptions: RecallOptions = { hybrid: {}, extraCandidates: [extra(item.item_id, 0.82)] };
   assert.deepEqual(injected(db, preTurn(db, { ...input, text: PACKAGE_QUERY }).injection_id), []);
   assert.deepEqual(injected(db, preTurn(db, { ...input, text: PACKAGE_QUERY, recallOptions }).injection_id), [item.item_id]);
-  assert.deepEqual(injected(db, (await turn(db, { ...input, text: PACKAGE_QUERY, recallOptions })).injection_id), [item.item_id]);
+  // RETIRE-1: the v1 `turn()` (compile, then preTurn) is gone; the service turn calls this same preTurn.
 });
 
 test('hybrid gates semantic results before rendering and ranks relevant rows above merely important ones', (t) => {

@@ -5,12 +5,16 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import {
-  appendRecord, compile, createItem, forgetRecords, frozenProfile, getItem, MIGRATIONS, openStore, parseExtractReply, preTurn, sessionStart,
-  updateItem, type Db, type ModelClient,
-} from '../../src/index.ts';
+import { applyExperienceBatch, prepareExperienceBatch } from '../../src/compile/experience.ts';
+import { frozenProfile } from '../../src/compile/profile.ts';
+import { preTurn } from '../../src/service/turn.ts';
+import { openStore, type Db } from '../../src/store/db.ts';
+import { forgetRecords } from '../../src/store/forget.ts';
+import { createItem, getItem, updateItem } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
+import { MIGRATIONS } from '../../src/store/schema.ts';
 import { analyze, topicMatch } from '../../src/retrieve/tokenize.ts';
-import { freshStore } from '../helpers.ts';
+import { addFrom, batchCompile, fallbackRows, freshStore, sessionStart } from '../helpers.ts';
 
 const GIST = '用户最近睡得不好，半夜老是醒，醒了就睡不着；不吃药，每天睡前做十分钟4-7-8呼吸练习，有点用';
 const H1 = '我最近睡得不好，你还记得我平时是怎么应对的吗？';
@@ -77,45 +81,47 @@ describe('M-fix-14 private recall through preTurn', () => {
   });
 });
 
-describe('M-fix-14 aliases in the extract schema tolerate a weak model', () => {
-  const reply = (aliases: unknown) => ({ candidates: [{ partition: 'user', kind: 'fact', gist: '用户最近失眠', importance: 2, evidence: ['r1'], source: 'user_stated', aliases }] });
-  const parse = (a: unknown) => parseExtractReply(reply(a), new Set(['r1'])).candidates[0]!.aliases;
-  test('missing, wrong type, junk entries, too long, duplicates and stop words are dropped; the candidate survives', () => {
-    assert.deepEqual(parse(undefined), []);
-    assert.deepEqual(parse('失眠'), []);
-    assert.deepEqual(parse({ a: 1 }), []);
-    assert.deepEqual(parse([1, null, '失眠', ' 失眠 ', '', '的', 'the', '这是一个非常非常非常长的别名不该被保留', '睡眠', '睡不着', 'insomnia', 'sleep', 'night', 'rest']), ['失眠', '睡眠', '睡不着', 'insomnia', 'sleep']);
+// RETIRE-1: the v1 extract parse dropped bad alias entries and kept the candidate. The batch parse is strict per change:
+// a malformed aliases field drops that one change with a visible `change_dropped` row (never silently), and other
+// changes in the batch still apply. Stop-word and five-entry trimming were quality filters, not protections.
+describe('M-fix-14 aliases in the batch schema', () => {
+  test('a malformed aliases field drops only that change, with a fallback row naming the clause', () => {
+    for (const bad of ['失眠', { a: 1 }, [1, '失眠'], Array.from({ length: 9 }, (_, i) => `别名${i}`)]) {
+      const { db, session } = freshStore();
+      user(db, session, '我最近睡得不好');
+      user(db, session, '我周末去爬山');
+      batchCompile(db, ({ records }) => ({ changes: [
+        addFrom(records, 'a', '用户最近睡得不好', '我最近睡得不好', { aliases: bad }),
+        addFrom(records, 'b', '用户周末去爬山', '我周末去爬山'),
+      ] }));
+      const gists = (db.prepare('SELECT gist FROM items').all() as { gist: string }[]).map((r) => r.gist);
+      assert.deepEqual(gists, ['用户周末去爬山'], JSON.stringify(bad));
+      assert.deepEqual(fallbackRows(db).map((f) => [f.rule, f.clause]), [['change_dropped', 'change: aliases']]);
+    }
   });
 });
 
 describe('M-fix-14 aliases are stored, merged and forgotten', () => {
-  test('through compile: aliases from extract are stored (redacted), a supplement unions them (cap 8)', async () => {
+  test('through the batch: aliases are stored without a secret; a supersede without aliases inherits them, with aliases replaces them', () => {
     const { db, session } = freshStore();
     user(db, session, '我最近睡得不好');
-    let n = 0;
-    const c: ModelClient = {
-      async complete(r) {
-        if (r.task === 'extract') {
-          const last = [...r.user.matchAll(/^\[(r\d+)\] user\/user: (.*)$/gm)].at(-1)!;
-          n++;
-          const aliases = n === 1 ? ['失眠', '睡眠', 'sk-abcdefghijklmnopqrstuvwx'] : ['睡不着', '失眠', '夜醒', '早醒', '多梦', '浅睡', '难入睡'];
-          return { candidates: [{ partition: 'user', kind: 'fact', gist: n === 1 ? '用户最近睡得不好' : '用户最近睡得不好，半夜会醒', importance: 3, evidence: [last[1]], source: 'user_stated', aliases }] };
-        }
-        if (r.task === 'merge') return { relation: 'supplement', target: 'm1', gist: '用户最近睡得不好，半夜会醒' };
-        return { profile: 'p' };
-      },
-    };
-    await compile(db, c);
-    const first = db.prepare('SELECT item_id, aliases FROM items').get() as { item_id: string; aliases: string };
+    batchCompile(db, ({ records }) => ({ changes: [addFrom(records, 'a', '用户最近睡得不好', '我最近睡得不好',
+      { aliases: ['失眠', '睡眠', 'sk-abcdefghijklmnopqrstuvwx'] })] }));
+    const first = db.prepare('SELECT item_id, version, aliases FROM items').get() as { item_id: string; version: number; aliases: string };
     const a1 = JSON.parse(first.aliases) as string[];
     assert.ok(a1.includes('失眠') && a1.includes('睡眠'));
     assert.ok(!first.aliases.includes('abcdefghij'), 'a secret-looking alias is redacted or dropped');
-    user(db, session, '而且半夜老醒');
-    await compile(db, c);
-    const after = JSON.parse((db.prepare('SELECT aliases FROM items WHERE item_id = ?').get(first.item_id) as { aliases: string }).aliases) as string[];
-    assert.ok(after.includes('睡不着') && after.includes('睡眠'));
-    assert.ok(after.length <= 8);
-    assert.equal(new Set(after).size, after.length);
+    user(db, session, '我最近睡得不好，而且半夜老醒');
+    batchCompile(db, ({ records }) => ({ changes: [{ ...addFrom(records, 's', '用户最近睡得不好，半夜会醒', '我最近睡得不好，而且半夜老醒'), op: 'supersede',
+      previous: { item_id: first.item_id, version: first.version } }] }));
+    assert.deepEqual(fallbackRows(db), []);
+    const second = db.prepare(`SELECT item_id, version, aliases FROM items WHERE gist LIKE '%半夜%' AND supersedes_id IS NOT NULL`).get() as { item_id: string; version: number; aliases: string };
+    assert.deepEqual(JSON.parse(second.aliases), a1, 'inherited');
+    user(db, session, '我最近睡得不好，半夜老醒，现在要靠褪黑素才能睡');
+    batchCompile(db, ({ records }) => ({ changes: [{ ...addFrom(records, 't', '用户最近睡得不好，半夜会醒，靠褪黑素入睡', '我最近睡得不好，半夜老醒，现在要靠褪黑素才能睡', { aliases: ['褪黑素', '失眠'] }), op: 'supersede',
+      previous: { item_id: second.item_id, version: second.version } }] }));
+    const third = JSON.parse((db.prepare(`SELECT aliases FROM items WHERE gist LIKE '%褪黑素%'`).get() as { aliases: string }).aliases) as string[];
+    assert.deepEqual(third, ['褪黑素', '失眠']);
   });
 
   test('aliases never reach the audit log', () => {
@@ -152,13 +158,16 @@ describe('M-fix-14 aliases are stored, merged and forgotten', () => {
     assert.equal(diskHits(path, 'Zorblat'), 0);
   });
 
-  test('the forget rewrite clears aliases (they may carry forgotten words)', async () => {
+  test('the forget rewrite clears aliases (they may carry forgotten words)', () => {
     const { db, session } = freshStore();
     const r1 = user(db, session, '我每周六去攀岩');
     const r2 = user(db, session, '攀岩教练叫老周');
     const it = createItem(db, { partition: 'user', kind: 'preference', gist: '用户每周六去攀岩', source_type: 'user_stated', aliases: ['抱石'], evidence: [r1.record_id, r2.record_id] });
     forgetRecords(db, [r2.record_id]);
-    await compile(db, { complete: async (r) => (r.task === 'rewrite' ? { gist: '用户每周六去攀岩', detail: null } : r.task === 'profile' ? { profile: 'p' } : { candidates: [] }) });
+    const work = prepareExperienceBatch(db)!;
+    const job = work.rewrites.find((j) => j.item_id === it.item_id)!;
+    applyExperienceBatch(db, work, { changes: [], rewrites: [{ item_id: it.item_id, version: job.version, disposition: 'replace', gist: '用户每周六去攀岩',
+      evidence: [{ record_id: r1.record_id, quote: '我每周六去攀岩' }] }] });
     const row = getItem(db, it.item_id)!;
     assert.equal(row.gist, '用户每周六去攀岩');
     assert.equal(row.aliases, '[]');

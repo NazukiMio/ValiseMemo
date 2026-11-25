@@ -2,7 +2,8 @@
 // `now`, fresh handles, and none of the closed session's directives (compile, M2, is what carries them on).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prefixRule, sessionInjections } from '../../src/index.ts';
+import { prefixRule } from '../../src/capture/host.ts';
+import { sessionInjections } from '../../src/service/turn.ts';
 import { assertWellFormed, madrid, nowStamp, section, seed, startChat } from './harness.ts';
 
 test('S5 idle rollover: new session, fresh now, handles restart, old session closed with end_reason idle', async () => {

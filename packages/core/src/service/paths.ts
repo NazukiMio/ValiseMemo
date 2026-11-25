@@ -1,7 +1,7 @@
 // Where a store's daemon listens and locks (docs/09 §9.2). One daemon per store file.
 
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,6 +48,6 @@ export function serviceBuildId(): string {
     h.update(f);
     h.update(readFileSync(join(dir, f)));
   }
-  h.update(String(statSync(join(dir, '..', 'index.ts')).size));
+  h.update(String((JSON.parse(readFileSync(join(dir, '..', '..', 'package.json'), 'utf8')) as { version?: string }).version));
   return h.digest('hex').slice(0, 12);
 }

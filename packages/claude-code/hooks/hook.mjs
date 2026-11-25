@@ -23,7 +23,7 @@ async function run(input, store) {
   const host = String(input.session_id ?? '');
   if (!host) return { context: '' };
   const [{ connectService }, { sessionHandle }, { findHostPid }] = await Promise.all([
-    core('service/client.ts'), core('service/handle.ts'), core('service/host-pid.ts'),
+    core('client'), core('handle'), core('host-pid'),
   ]);
   const client = await connectService(store, { timeoutMs: CONNECT_MS });
   try {

@@ -6,5 +6,5 @@ if (!store) {
   process.stderr.write('valisememo MCP: set VALISE_STORE or run inside a Claude Code plugin (CLAUDE_PLUGIN_DATA)\n');
   process.exit(1);
 }
-const { runMcpServer } = await core('service/mcp.ts');
+const { runMcpServer } = await core('mcp');
 await runMcpServer({ store, agent: 'claude-code' });

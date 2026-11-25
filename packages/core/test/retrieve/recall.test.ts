@@ -1,12 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { resolveConfig, DEFAULT_CONFIG } from '../../src/retrieve/config.ts';
+import { recall } from '../../src/retrieve/recall.ts';
+import { renderMemoryBlock, renderEntryLines, HandleMap, STATIC_INSTRUCTIONS } from '../../src/retrieve/render.ts';
+import { evaluateRule, registerRuleShape } from '../../src/retrieve/rules.ts';
+import { scoreParts, score } from '../../src/retrieve/score.ts';
+import { formatNow } from '../../src/retrieve/time.ts';
+import { estimateTokens } from '../../src/retrieve/tokens.ts';
+import { allEntries, type RecallEntry } from '../../src/retrieve/types.ts';
+import { countUserTopicUse, countAssistantUse, countCompileUse } from '../../src/retrieve/use.ts';
+import { type Db } from '../../src/store/db.ts';
 import {
-  createItem, setStatus, updateItem, addEvidence, getItem, markUsed,
-  recall, renderMemoryBlock, renderEntryLines, HandleMap, scoreParts, score, resolveConfig, DEFAULT_CONFIG,
-  countUserTopicUse, countAssistantUse, countCompileUse, evaluateRule, registerRuleShape, allEntries,
-  STATIC_INSTRUCTIONS, estimateTokens, formatNow,
-  type CreateItemInput, type ItemRow, type RecallEntry, type Status, type Db,
-} from '../../src/index.ts';
+  createItem, setStatus, updateItem, addEvidence, getItem, markUsed, type CreateItemInput, type ItemRow, type Status,
+} from '../../src/store/items.ts';
 import { freshStore, userSays } from '../helpers.ts';
 
 const TZ = 'Europe/Madrid';

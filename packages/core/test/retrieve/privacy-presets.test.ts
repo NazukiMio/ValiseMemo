@@ -6,13 +6,20 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { prefixRule } from '../../src/capture/host.ts';
+import { prepareExperienceBatch } from '../../src/compile/experience.ts';
+import { frozenProfile, profilePicks } from '../../src/compile/profile.ts';
 import {
-  appendRecord, compile, createItem, prefixRule, forgetRecords, frozenProfile, getItem, openStore, preTurn, privacyLevel, profilePicks,
-  resolveConfig, sessionStart, updateItem, ConfigError, MIGRATIONS, PRIVACY_CATEGORIES,
-  type Db, type ModelClient, type ModelRequest, type PrivacyCategory, type RetrieveConfig,
-} from '../../src/index.ts';
+  privacyLevel, resolveConfig, ConfigError, PRIVACY_CATEGORIES, type PrivacyCategory, type RetrieveConfig,
+} from '../../src/retrieve/config.ts';
+import { preTurn } from '../../src/service/turn.ts';
+import { openStore, type Db } from '../../src/store/db.ts';
+import { forgetRecords } from '../../src/store/forget.ts';
+import { createItem, getItem, updateItem } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
+import { MIGRATIONS } from '../../src/store/schema.ts';
 import { analyze, relevanceOf } from '../../src/retrieve/tokenize.ts';
-import { freshStore } from '../helpers.ts';
+import { addFrom, batchCompile, freshStore, sessionStart } from '../helpers.ts';
 
 const user = (db: Db, s: string, content: string) => appendRecord(db, { session_id: s, role: 'user', source: 'user', content });
 function diskHits(path: string, marker: string): number {
@@ -26,26 +33,11 @@ function diskHits(path: string, marker: string): number {
   return n;
 }
 
-/** extract: one candidate for the last user line, with the given category (or the legacy boolean). */
-function extractWith(gist: string, extra: Record<string, unknown>): ModelClient & { calls: ModelRequest[] } {
-  const calls: ModelRequest[] = [];
-  return {
-    calls,
-    async complete(r) {
-      calls.push(r);
-      if (r.task === 'extract') {
-        const last = [...r.user.matchAll(/^\[(r\d+)\] user\/user: (.*)$/gm)].at(-1)!;
-        return { candidates: [{ partition: 'user', kind: 'fact', gist, importance: 2, evidence: [last[1]], source: 'user_stated', ...extra }] };
-      }
-      if (r.task === 'profile') return { profile: [...r.user.matchAll(/^\[[a-z]+, \d\] (.*)$/gm)].map((m) => m[1]).join('。') || '空' };
-      return { relation: 'unrelated', target: null };
-    },
-  };
-}
-async function compileOne(text: string, gist: string, extra: Record<string, unknown>, config: Partial<RetrieveConfig> = {}) {
+/** RETIRE-1: one batch compile whose reply adds `gist` citing the whole line, with the given labels. */
+function compileOne(text: string, gist: string, extra: Record<string, unknown>, config: Partial<RetrieveConfig> = {}) {
   const { db, session } = freshStore();
   user(db, session, text);
-  await compile(db, extractWith(gist, extra), { config });
+  batchCompile(db, ({ records }) => ({ changes: [addFrom(records, 'a', gist, text, extra)] }), { config });
   return { db, item: db.prepare('SELECT * FROM items').get() as { visibility: string; status: string; gist: string } };
 }
 
@@ -89,28 +81,28 @@ describe('M-priv-1 compile assigns visibility', () => {
   test('Mira-type sentence: open under local and balanced even when the model says "others"; candidate under strict', async () => {
     for (const mode of ['local', 'balanced'] as const) {
       for (const extra of [{ category: null }, { category: 'others' }, { sensitive: true }]) {
-        const { item } = await compileOne(MIRA[0], MIRA[1], extra, { privacy_mode: mode });
+        const { item } = compileOne(MIRA[0], MIRA[1], extra, { privacy_mode: mode });
         assert.equal(item.visibility, 'open', `${mode} ${JSON.stringify(extra)}`);
         assert.equal(item.status, 'confirmed');
       }
     }
-    const strict = await compileOne(MIRA[0], MIRA[1], { category: 'others' }, { privacy_mode: 'strict' });
+    const strict = compileOne(MIRA[0], MIRA[1], { category: 'others' }, { privacy_mode: 'strict' });
     assert.equal(strict.item.status, 'candidate');
-    const plain = await compileOne(MIRA[0], MIRA[1], { category: null }, { privacy_mode: 'strict' });
+    const plain = compileOne(MIRA[0], MIRA[1], { category: null }, { privacy_mode: 'strict' });
     assert.deepEqual([plain.item.visibility, plain.item.status], ['open', 'confirmed']);
   });
 
   test('health sentence: private under balanced, open under local, candidate under strict; nothing else waits on consent', async () => {
-    const b = await compileOne(HEALTH[0], HEALTH[1], { category: 'health' }, { privacy_mode: 'balanced' });
+    const b = compileOne(HEALTH[0], HEALTH[1], { category: 'health' }, { privacy_mode: 'balanced' });
     assert.deepEqual([b.item.visibility, b.item.status], ['private', 'confirmed']);
-    const l = await compileOne(HEALTH[0], HEALTH[1], { category: 'health' }, { privacy_mode: 'local' });
+    const l = compileOne(HEALTH[0], HEALTH[1], { category: 'health' }, { privacy_mode: 'local' });
     assert.deepEqual([l.item.visibility, l.item.status], ['open', 'confirmed']);
-    const s = await compileOne(HEALTH[0], HEALTH[1], { category: 'health' }, { privacy_mode: 'strict' });
+    const s = compileOne(HEALTH[0], HEALTH[1], { category: 'health' }, { privacy_mode: 'strict' });
     assert.deepEqual([s.item.visibility, s.item.status], ['private', 'candidate']);
   });
 
   test('a sealed override stores the item sealed', async () => {
-    const { item } = await compileOne(HEALTH[0], HEALTH[1], { category: 'health' }, { privacy: { health: 'sealed' } });
+    const { item } = compileOne(HEALTH[0], HEALTH[1], { category: 'health' }, { privacy: { health: 'sealed' } });
     assert.deepEqual([item.visibility, item.status], ['sealed', 'confirmed']);
   });
 
@@ -119,9 +111,7 @@ describe('M-priv-1 compile assigns visibility', () => {
       const { db, session } = freshStore();
       appendRecord(db, { session_id: session, role: 'user', source: 'user', content: '我的体检报告显示肝功能异常', sensitivity: 'sensitive' });
       user(db, session, '我周末去爬山');
-      const c = extractWith('用户周末去爬山', { category: null });
-      await compile(db, c, { config: { privacy_mode: 'strict', model_location: loc } });
-      const prompt = c.calls.find((r) => r.task === 'extract')!.user;
+      const prompt = prepareExperienceBatch(db, { config: { privacy_mode: 'strict', model_location: loc } })!.request.user;
       assert.equal(prompt.includes('肝功能'), sent, loc);
       assert.ok(prompt.includes('爬山'));
     }
@@ -196,7 +186,7 @@ describe('M-priv-1 where a private item shows up', () => {
   });
 
   test('the static instructions explain <memory-private>', async () => {
-    const { STATIC_INSTRUCTIONS } = await import('../../src/index.ts');
+    const { STATIC_INSTRUCTIONS } = await import('../../src/retrieve/render.ts');
     assert.match(STATIC_INSTRUCTIONS, /<memory-private>/);
   });
 

@@ -1,7 +1,7 @@
 // Scenario 3: an `environment` item renders with `verify` and its noted date (05 §5.2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { STATIC_INSTRUCTIONS } from '../../src/index.ts';
+import { STATIC_INSTRUCTIONS } from '../../src/retrieve/render.ts';
 import { assertWellFormed, madrid, section, seed, startChat } from './harness.ts';
 
 test('S3 environment item: [environment, verify, noted MM-DD]; a year shows only when it is not this year', async () => {

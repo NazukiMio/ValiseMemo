@@ -8,9 +8,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
-import {
-  appendRecord, callService, createItem, openSession, openStore, serviceBuildId, socketPathFor,
-} from '@valisememo/core';
+import { callService } from '@valisememo/core/client';
+import { serviceBuildId, socketPathFor } from '@valisememo/core/paths';
+import { openStore } from '@valisememo/core/store';
+// Test seeding only: store internals are not a package export, so they are read next to core's `./store` entry.
+const storeModule = (file: string) => import(new URL(file, import.meta.resolve('@valisememo/core/store')).href);
+const { createItem } = await storeModule('./items.ts') as typeof import('../../core/src/store/items.ts');
+const { appendRecord, openSession } = await storeModule('./records.ts') as typeof import('../../core/src/store/records.ts');
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const HOOK = join(ROOT, 'hooks', 'hook.mjs');

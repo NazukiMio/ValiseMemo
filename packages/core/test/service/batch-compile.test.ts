@@ -4,9 +4,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  appendRecord, batchRequestBody, BatchDriver, COMPILE_STATE_FLAG, compileJson, compileRoute, CompileLengthError, getFlag, IncompleteBatchResponse,
-  openSession, openStore, setFlag, type CompileRoute, type Db,
-} from '../../src/index.ts';
+  batchRequestBody, BatchDriver, COMPILE_STATE_FLAG, compileJson, compileRoute, CompileLengthError, IncompleteBatchResponse, type CompileRoute,
+} from '../../src/service/batch-compile.ts';
+import { getFlag, openStore, setFlag, type Db } from '../../src/store/db.ts';
+import { appendRecord, openSession } from '../../src/store/records.ts';
 import { freshStore } from '../helpers.ts';
 
 const ENV = { TEST_COMPILE_KEY: 'sk-test-not-a-real-key' };

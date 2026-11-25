@@ -1,11 +1,13 @@
 // M1-3: directive detection, host text, logical-session rollover (05 §5.1, §5.11), with a fake clock.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  detectDirective, detectNewSessionRequest, directiveKind, classifyIncoming, prefixRule, wrapperRule, checkRollover, rollover,
-  sessionStart, preTurn, postTurn, appendRecord, currentTick, openSession, type Db, type HostRule,
-} from '../../src/index.ts';
-import { freshStore } from '../helpers.ts';
+import { detectDirective, detectNewSessionRequest, directiveKind } from '../../src/capture/directives.ts';
+import { classifyIncoming, prefixRule, wrapperRule, type HostRule } from '../../src/capture/host.ts';
+import { checkRollover, rollover } from '../../src/capture/rollover.ts';
+import { preTurn, postTurn } from '../../src/service/turn.ts';
+import { type Db } from '../../src/store/db.ts';
+import { appendRecord, currentTick, openSession } from '../../src/store/records.ts';
+import { freshStore, sessionStart } from '../helpers.ts';
 
 function one<T>(db: Db, sql: string, ...args: (string | number)[]): T {
   return db.prepare(sql).get(...args) as T;

@@ -2,7 +2,7 @@
 // Corpus by source shape; every redact case names the secret that must disappear.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { redact, redactDeep } from '../../src/index.ts';
+import { redact, redactDeep } from '../../src/capture/redact.ts';
 
 const REDACT: [shape: string, input: string, secrets: string[]][] = [
   // .env lines and shell exports (N1)

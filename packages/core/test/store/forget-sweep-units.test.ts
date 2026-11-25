@@ -4,7 +4,12 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { appendRecord, createItem, forgetRecords, profilePicks, runCli, type Db } from '../../src/index.ts';
+import { profilePicks } from '../../src/compile/profile.ts';
+import { runCli } from '../../src/control/cli.ts';
+import { type Db } from '../../src/store/db.ts';
+import { forgetRecords } from '../../src/store/forget.ts';
+import { createItem } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
 import { freshStore } from '../helpers.ts';
 
 const TOMB = '[pending rewrite]';

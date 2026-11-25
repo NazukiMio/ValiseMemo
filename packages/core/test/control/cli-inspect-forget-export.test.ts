@@ -5,10 +5,14 @@ import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, readFileSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  appendRecord, createItem, addStaging, saveSnapshot, logInjection, recordFeedback, expireRecords, openStore,
-  runCli, previewForget, executeForget, parseTime, EXPORT_TABLES, type Db,
-} from '../../src/index.ts';
+import { runCli, parseTime } from '../../src/control/cli.ts';
+import { previewForget, executeForget } from '../../src/control/forget.ts';
+import { openStore, type Db } from '../../src/store/db.ts';
+import { EXPORT_TABLES } from '../../src/store/export.ts';
+import { expireRecords } from '../../src/store/forget.ts';
+import { saveSnapshot, logInjection, recordFeedback } from '../../src/store/injections.ts';
+import { createItem } from '../../src/store/items.ts';
+import { appendRecord, addStaging } from '../../src/store/records.ts';
 import { freshStore } from '../helpers.ts';
 
 // Distinct ASCII and Chinese markers, one per place a copy of the text can live.

@@ -16,7 +16,7 @@ import { detectNewSessionRequest } from '../capture/directives.ts';
 import { detectExperienceRemember, markExperienceControl } from '../capture/experience.ts';
 import { secrecyRequested } from '../compile/faithful.ts';
 import { reconcileScheduleCalendar, runSchedule, type ScheduleCalendarEvent, type ScheduleRequest } from '../control/schedule/schedule.ts';
-import { preTurn, postTurn, renderProfile, type ToolEvent } from '../hooks.ts';
+import { preTurn, postTurn, renderProfile, sessionInjections, type InjectionView, type ToolEvent } from './turn.ts';
 import { frozenProfile, profilePicks, type FrozenProfile } from '../compile/profile.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
 import { HandleMap, neutralizeTags, oneLine, renderMemoryBlock, STATIC_INSTRUCTIONS } from '../retrieve/render.ts';
@@ -378,6 +378,16 @@ export class MemoryService {
     });
     if (closed) this.events.batchRecommended?.();
     return {};
+  }
+
+  /**
+   * What the host session was shown, turn by turn, across its rollovers (a host's own viewer, e.g. Pi `/memory`).
+   * The owner's own TUI only: the rendered blocks are what the model saw. Unknown handles give an empty list.
+   */
+  sessionInjections(handle: string): InjectionView[] {
+    const ids = (this.db.prepare('SELECT session_id FROM v2_sessions WHERE handle = ? ORDER BY rowid').all(handle) as { session_id: string }[])
+      .map((r) => r.session_id);
+    return ids.flatMap((id) => sessionInjections(this.db, id)).map((v, i) => ({ ...v, turn: i + 1 }));
   }
 
   // ---- turns ----

@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { detectExperienceRemember } from '../../src/capture/experience.ts';
+import { applyExperienceBatch, frozenExperienceProfile, prepareExperienceBatch } from '../../src/compile/experience.ts';
 import {
-  appendRecord, applyExperienceBatch, correctExperience, createItem, detectExperienceRemember, forgetExperience,
-  frozenExperienceProfile, getItem, getRecord, HandleMap, logInjection, lookupExperience, openSession, preTurn,
-  prepareExperienceBatch, recall, rememberExperience, supersede, updateItem,
-  type Db, type ExperienceAccess, type ItemRow, type RecordRow,
-} from '../../src/index.ts';
+  correctExperience, forgetExperience, lookupExperience, rememberExperience, type ExperienceAccess,
+} from '../../src/control/experience.ts';
+import { recall } from '../../src/retrieve/recall.ts';
+import { HandleMap } from '../../src/retrieve/render.ts';
+import { preTurn } from '../../src/service/turn.ts';
+import { type Db } from '../../src/store/db.ts';
+import { logInjection } from '../../src/store/injections.ts';
+import { createItem, getItem, supersede, updateItem, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord, getRecord, openSession, type RecordRow } from '../../src/store/records.ts';
 import { freshStore, probeExperienceBatch } from '../helpers.ts';
 
 const BASE = Math.floor(Date.now() / 1000) - 100;

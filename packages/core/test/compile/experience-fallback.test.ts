@@ -1,10 +1,11 @@
 // P2-compile-2: one invalid change no longer rejects the whole experience batch.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  appendRecord, applyExperienceBatch, compiledThrough, createItem, ExperienceReplyError, getFlag, getItem, prepareExperienceBatch,
-  type Db, type ItemRow, type RecordRow,
-} from '../../src/index.ts';
+import { applyExperienceBatch, ExperienceReplyError, prepareExperienceBatch } from '../../src/compile/experience.ts';
+import { compiledThrough } from '../../src/compile/watermark.ts';
+import { getFlag, type Db } from '../../src/store/db.ts';
+import { createItem, getItem, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord, type RecordRow } from '../../src/store/records.ts';
 import { fallbackRows, freshStore } from '../helpers.ts';
 
 const NOW = Math.floor(Date.now() / 1000) - 1000;

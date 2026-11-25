@@ -5,9 +5,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  appendRecord, batchRequestBody, BatchDriver, COMPILE_STATE_FLAG, compileJson, CompileLengthError, compileRoute, getFlag,
-  IncompleteBatchResponse, loadServiceConfig, openSession, splitPlan, type CompileRoute, type Db,
-} from '../../src/index.ts';
+  batchRequestBody, BatchDriver, COMPILE_STATE_FLAG, compileJson, CompileLengthError, compileRoute, IncompleteBatchResponse, splitPlan, type CompileRoute,
+} from '../../src/service/batch-compile.ts';
+import { loadServiceConfig } from '../../src/service/config.ts';
+import { getFlag, type Db } from '../../src/store/db.ts';
+import { appendRecord, openSession } from '../../src/store/records.ts';
 import { freshStore } from '../helpers.ts';
 
 const ENV = { TEST_COMPILE_KEY: 'sk-test-not-a-real-key' };
@@ -144,7 +146,7 @@ test('the split state records finish_reason and usage, never the url, key or rep
   for (const secret of ['LEAKED-REPLY-TEXT', 'compile.example.test', 'sk-test-not-a-real-key']) assert.ok(!raw.includes(secret), secret);
 });
 
-test('a reply that is always cut stops after about log2(n) calls and fails on a single record, with no endless re-arm', async () => {
+test('a reply that is always cut stops after about log2(n) calls, fails on a single record and skips that turn, with no endless re-arm', async () => {
   const { db } = freshStore();
   seed(db, 8); // 16 rows
   const h = harness(db, { fetchImpl: () => reply('length', 'cut', { completion_tokens: 8192 })() , attempts: 3 });
@@ -153,8 +155,13 @@ test('a reply that is always cut stops after about log2(n) calls and fails on a 
   assert.deepEqual(h.calls.slice(0, 5).map((c) => c.length), [16, 8, 4, 2, 1]);
   assert.equal(h.calls.length, 5 + 2, 'the one record is tried `attempts` times in all, as today');
   const st = h.state();
-  assert.deepEqual([st.state, st.attempts, st.error, st.finish_reason], ['failed', 3, 'CompileLengthError', 'length']);
-  assert.equal(getFlag(db, 'compiled_through_rowid') ?? '0', '0', 'nothing was applied');
+  assert.deepEqual([st.state, st.attempts, st.error, st.finish_reason, st.skipped], ['failed', 3, 'CompileLengthError', 'length', 2]);
+  // F4 (RETIRE-1): the oldest turn (its user row and the reply) is skipped and audited by id; nothing re-arms here.
+  assert.equal(getFlag(db, 'compiled_through_rowid'), '2', 'only the oldest turn was skipped; nothing was applied');
+  const skip = db.prepare("SELECT after FROM audit_log WHERE action = 'compile_skip_records'").all() as { after: string }[];
+  assert.equal(skip.length, 1);
+  assert.equal(JSON.parse(skip[0]!.after).record_ids.length, 2);
+  assert.doesNotMatch(skip[0]!.after, /cut|turn \d/, 'ids only, no text');
 });
 
 test('non-length failures keep today\'s retry: same batch, backoff delays, no split', async () => {

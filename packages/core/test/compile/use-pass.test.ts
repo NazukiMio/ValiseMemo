@@ -1,9 +1,12 @@
 // USE-1: the use pass with a stub model. Invented text only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendRecord, createItem, getItem, MemoryService, openSession, type Db, type ItemRow } from '../../src/index.ts';
+import { MemoryService } from '../../src/service/api.ts';
+import { type Db } from '../../src/store/db.ts';
+import { createItem, getItem, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord, openSession } from '../../src/store/records.ts';
 import { getFlag, setFlag } from '../../src/store/db.ts';
-import { WATERMARK } from '../../src/compile/compile.ts';
+import { WATERMARK } from '../../src/compile/watermark.ts';
 import { runUsePass, USE_PROMPT_HASH, USE_WATERMARK, type UsePassResult } from '../../src/compile/use.ts';
 import type { CueCaller } from '../../src/compile/cues.ts';
 import { freshStore } from '../helpers.ts';

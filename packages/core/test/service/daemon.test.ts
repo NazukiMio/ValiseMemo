@@ -6,10 +6,10 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import {
-  callService, connectService, DAEMON_ENTRY, lockPathFor, openStore, serviceBuildId, socketPathFor, startDaemon,
-  type ServiceClient,
-} from '../../src/index.ts';
+import { callService, connectService, type ServiceClient } from '../../src/service/client.ts';
+import { startDaemon } from '../../src/service/daemon.ts';
+import { DAEMON_ENTRY, lockPathFor, serviceBuildId, socketPathFor } from '../../src/service/paths.ts';
+import { openStore } from '../../src/store/db.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

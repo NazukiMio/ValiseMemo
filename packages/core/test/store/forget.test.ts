@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
-import {
-  createItem, getItem, forgetRecords, forgetItem, forgetRange, appendRecord, saveSnapshot, logInjection, recordFeedback,
-  addStaging, searchRecords, getFlag, closeSession, supersede, type Db,
-} from '../../src/index.ts';
+import { getFlag, type Db } from '../../src/store/db.ts';
+import { forgetRecords, forgetItem, forgetRange } from '../../src/store/forget.ts';
+import { saveSnapshot, logInjection, recordFeedback } from '../../src/store/injections.ts';
+import { createItem, getItem, supersede } from '../../src/store/items.ts';
+import { appendRecord, addStaging, searchRecords, closeSession } from '../../src/store/records.ts';
 import { freshStore, userSays } from '../helpers.ts';
 
 function count(db: Db, sql: string, ...args: (string | number)[]): number {

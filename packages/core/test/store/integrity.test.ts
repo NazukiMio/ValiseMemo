@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { statSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  appendRecord, createItem, updateItem, setStatus, getItem, discardCandidate, markUsed, writeExport, exportAll, setFlag,
-  type ItemPatch,
-} from '../../src/index.ts';
+import { setFlag } from '../../src/store/db.ts';
+import { writeExport, exportAll } from '../../src/store/export.ts';
+import { createItem, updateItem, setStatus, getItem, discardCandidate, markUsed, type ItemPatch } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
 import { freshStore, userSays } from '../helpers.ts';
 
 // ---- H5: updateItem allowlist ----

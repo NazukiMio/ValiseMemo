@@ -2,7 +2,12 @@
 // `privacy.main_policy` switch. Offline; no model, no embedder (vector candidates are passed in).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendRecord, createItem, MemoryService, openSession, recall, STATIC_INSTRUCTIONS, updateItem, type Db, type ItemRow } from '../../src/index.ts';
+import { recall } from '../../src/retrieve/recall.ts';
+import { STATIC_INSTRUCTIONS } from '../../src/retrieve/render.ts';
+import { MemoryService } from '../../src/service/api.ts';
+import { type Db } from '../../src/store/db.ts';
+import { createItem, updateItem, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord, openSession } from '../../src/store/records.ts';
 import { mainPrincipal, MAIN_CARE, MAIN_LEGACY, MAIN_TOPIC } from '../../src/iam/builtin.ts';
 import { CARE_BUDGET, CARE_HEADER, CARE_NOTE, careText, mainGuide, selectCare } from '../../src/retrieve/care.ts';
 import { agentOptions, loadServiceConfig, type ServiceConfig } from '../../src/service/config.ts';

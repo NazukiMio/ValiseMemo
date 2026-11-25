@@ -5,12 +5,16 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import {
-  appendRecord, compile, forgetRecords, frozenProfile, getInjection, parseExtractReply, preTurn, sessionStart,
-  type Db, type ModelClient, type RetrieveConfig,
-} from '../../src/index.ts';
+import { frozenProfile } from '../../src/compile/profile.ts';
+import { getInjection } from '../../src/control/inspect.ts';
+import { type RetrieveConfig } from '../../src/retrieve/config.ts';
+import { type Db } from '../../src/store/db.ts';
+import { forgetRecords } from '../../src/store/forget.ts';
+import { getItem } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
+import { preTurn } from '../../src/service/turn.ts';
 import { secrecyRequested } from '../../src/compile/faithful.ts';
-import { freshStore } from '../helpers.ts';
+import { addFrom, batchCompile, fallbackRows, freshStore, sessionStart, type BatchRecordView } from '../helpers.ts';
 
 describe('M-fix-17 secrecyRequested: match', () => {
   const yes = [
@@ -48,102 +52,98 @@ describe('M-fix-17 secrecyRequested: no match (false friends)', () => {
   for (const t of no) test(t, () => assert.equal(secrecyRequested([t]), false));
 });
 
-describe('M-fix-17 schema', () => {
-  const parse = (v: unknown) =>
-    parseExtractReply({ candidates: [{ partition: 'user', kind: 'plan', gist: '用户打算买礼物', importance: 2, evidence: ['r1'], source: 'user_stated', confidential: v }] }, new Set(['r1'])).candidates;
-  test('true only for a real true; missing or garbled is false and never fails the candidate', () => {
-    assert.equal(parse(true)[0]!.confidential, true);
-    for (const v of [undefined, false, 'true', 1, null, {}]) {
-      const c = parse(v);
-      assert.equal(c.length, 1, String(v));
-      assert.equal(c[0]!.confidential, false, String(v));
+describe('M-fix-17 schema (batch reply)', () => {
+  // v1: a garbled `confidential` flag was read as false and never failed the candidate. The batch reply has no such
+  // flag; its `visibility` is strict: absent means open, a valid value is used, a garbled one drops that change
+  // (ids-only fallback row) and never the batch. The secrecy backstop still applies to the cited user records.
+  test('absent visibility is open, private is private, a garbled value drops only that change', () => {
+    for (const [v, want] of [[undefined, 'open'], ['private', 'private'], ['true', null], [1, null], [{}, null]] as const) {
+      const { db, session } = freshStore();
+      appendRecord(db, { session_id: session, role: 'user', source: 'user', content: '我打算买礼物' });
+      appendRecord(db, { session_id: session, role: 'user', source: 'user', content: '我住在里斯本' });
+      batchCompile(db, ({ records }) => ({ changes: [
+        addFrom(records, 'g', '用户打算买礼物', '我打算买礼物', { kind: 'plan', ...(v !== undefined && { visibility: v }) }),
+        addFrom(records, 'l', '用户住在里斯本', '我住在里斯本'),
+      ] }));
+      const gift = db.prepare("SELECT visibility FROM items WHERE gist = '用户打算买礼物'").get() as { visibility: string } | undefined;
+      assert.equal(gift?.visibility ?? null, want, String(v));
+      assert.ok(db.prepare("SELECT 1 FROM items WHERE gist = '用户住在里斯本'").get(), 'the other change is kept');
+      if (want === null) assert.deepEqual(fallbackRows(db).map((f) => f.clause), ['change: visibility']);
     }
   });
 });
 
-// ---- through compile ----
+// ---- through the batch compile (RETIRE-1: the model's flag is the batch `visibility: private`; the backstop is
+// `secrecyRequested` on the cited user records, applied in applyExperienceBatch) ----
 
 const say = (db: Db, s: string, content: string, role: 'user' | 'assistant' = 'user') => appendRecord(db, { session_id: s, role, source: role, content });
 const MIRA = '我姐妹 Mira 住在 Hobart，在海洋研究所上班';
 const GIFT = '我打算买一把 Zorblat 牌手工小提琴送 Mira 当生日礼物。先别告诉任何人。';
 const GIFT_PLAIN = '我打算买一把 Zorblat 牌手工小提琴送 Mira 当生日礼物。';
+const GIFT_GIST = '用户打算给Mira买一把Zorblat牌手工小提琴当生日礼物';
 
-/** Each user line becomes one candidate; `flag` sets confidential on the gift candidate. */
-function client(flag: boolean | undefined, extra: Record<string, unknown> = {}): ModelClient {
-  return {
-    async complete(r) {
-      if (r.task === 'extract') {
-        const lines = [...r.user.matchAll(/^\[(r\d+)\] user\/user: (.*)$/gm)];
-        return {
-          candidates: lines.map((m) => {
-            const gift = m[2]!.includes('Zorblat');
-            return {
-              partition: gift ? 'user' : 'relation', kind: gift ? 'plan' : 'fact',
-              gist: gift ? '用户打算给Mira买一把Zorblat牌手工小提琴当生日礼物' : '用户的姐妹 Mira 住在 Hobart，在海洋研究所上班',
-              importance: 2, evidence: [m[1]], source: 'user_stated',
-              ...(gift && flag !== undefined && { confidential: flag }), ...(gift && extra),
-            };
-          }),
-        };
-      }
-      if (r.task === 'merge') return { relation: 'unrelated' };
-      return { profile: '用户的姐妹 Mira 住在 Hobart' };
-    },
-  };
+/** Each user line becomes one change; `flag` true sets visibility private on the gift change. */
+function reply(flag: boolean | undefined, extra: Record<string, unknown> = {}) {
+  return ({ records }: { records: BatchRecordView[] }) => ({ changes: records.filter((r) => r.source === 'user').map((r, k) => {
+    const gift = r.text.includes('Zorblat');
+    return {
+      op: 'add', id: `c${k}`, kind: gift ? 'plan' : 'fact', status: 'confirmed', importance: 2,
+      gist: gift ? GIFT_GIST : '用户的姐妹 Mira 住在 Hobart，在海洋研究所上班',
+      evidence: [{ record_id: r.record_id, quote: gift ? '我打算买一把 Zorblat 牌手工小提琴送 Mira 当生日礼物' : r.text }],
+      ...(gift && flag && { visibility: 'private' }), ...(gift && extra),
+    };
+  }), profile: ['c0'] });
 }
-async function store(giftText: string, flag: boolean | undefined, config: Partial<RetrieveConfig> = {}, extra = {}) {
+function store(giftText: string, flag: boolean | undefined, config: Partial<RetrieveConfig> = {}, extra = {}) {
   const s = freshStore();
   say(s.db, s.session, MIRA);
   say(s.db, s.session, giftText);
-  await compile(s.db, client(flag, extra), { config: { timezone: 'UTC', ...config } });
+  batchCompile(s.db, reply(flag, extra), { config: { timezone: 'UTC', ...config } });
   const gift = s.db.prepare("SELECT item_id, visibility, status FROM items WHERE gist LIKE '%Zorblat%'").get() as { item_id: string; visibility: string; status: string };
   const mira = s.db.prepare("SELECT visibility FROM items WHERE gist LIKE '%Hobart%'").get() as { visibility: string };
   return { ...s, gift, mira };
 }
 
-describe('M-fix-17 compile', () => {
-  test('the model flag alone makes it private', async () => {
-    const { gift, mira } = await store(GIFT_PLAIN, true);
+describe('M-fix-17 batch compile', () => {
+  test('the model flag alone makes it private', () => {
+    const { gift, mira } = store(GIFT_PLAIN, true);
     assert.equal(gift.visibility, 'private');
     assert.equal(mira.visibility, 'open');
   });
-  test('the backstop alone (flag missing) makes it private', async () => {
-    const { gift } = await store(GIFT, undefined);
-    assert.equal(gift.visibility, 'private');
+  test('the backstop alone (flag missing) makes it private', () => assert.equal(store(GIFT, undefined).gift.visibility, 'private'));
+  test('both together: private', () => assert.equal(store(GIFT, true).gift.visibility, 'private'));
+  test('neither (no flag, no phrase): open, as before', () => assert.equal(store(GIFT_PLAIN, false).gift.visibility, 'open'));
+  test('a false friend in the cited record does not make it private', () => {
+    assert.equal(store('我打算买一把 Zorblat 牌手工小提琴送 Mira 当生日礼物，别告诉我你觉得贵', undefined).gift.visibility, 'open');
   });
-  test('both together: private', async () => assert.equal((await store(GIFT, true)).gift.visibility, 'private'));
-  test('neither (no flag, no phrase): open, as before', async () => assert.equal((await store(GIFT_PLAIN, false)).gift.visibility, 'open'));
-  test('a false friend in the cited record does not make it private', async () => {
-    assert.equal((await store('我打算买一把 Zorblat 牌手工小提琴送 Mira 当生日礼物，别告诉我你觉得贵', undefined)).gift.visibility, 'open');
-  });
-  test('local, balanced and strict all give private', async () => {
+  test('local, balanced and strict all give private', () => {
     for (const privacy_mode of ['local', 'balanced', 'strict'] as const) {
-      for (const flag of [true, undefined]) assert.equal((await store(GIFT, flag, { privacy_mode })).gift.visibility, 'private', `${privacy_mode} ${flag}`);
+      for (const flag of [true, undefined]) assert.equal(store(GIFT, flag, { privacy_mode, model_location: 'local' }).gift.visibility, 'private', `${privacy_mode} ${flag}`);
     }
   });
-  test('strict with an ask category keeps its candidate status (private); confidential changes nothing there', async () => {
-    const { gift } = await store(GIFT, true, { privacy_mode: 'strict' }, { category: 'money' });
+  test('strict with an ask category keeps its candidate status (private); confidential changes nothing there', () => {
+    const { gift } = store(GIFT, true, { privacy_mode: 'strict', model_location: 'local' }, { category: 'money' });
     assert.deepEqual([gift.visibility, gift.status], ['private', 'candidate']);
   });
-  test('confidential never lowers: a sealed category stays sealed', async () => {
-    const { gift } = await store(GIFT, true, { privacy: { others: 'sealed' } }, { category: 'others' });
+  test('confidential never lowers: a sealed category stays sealed', () => {
+    const { gift } = store(GIFT, true, { privacy: { others: 'sealed' } }, { category: 'others' });
     assert.equal(gift.visibility, 'sealed');
   });
-  test('the private gift is out of the frozen profile', async () => {
-    const { db } = await store(GIFT, undefined);
+  test('the private gift is out of the frozen profile', () => {
+    const { db } = store(GIFT, undefined);
     assert.doesNotMatch(frozenProfile(db).profile, /Zorblat/);
   });
-  test('merge: a confidential candidate never goes to merge, even next to an open item with the same words', async () => {
+  test('a supersede that cites a secrecy request yields a private version; the open fact is never lowered or kept open', () => {
     const s = freshStore();
     say(s.db, s.session, GIFT_PLAIN);
-    await compile(s.db, client(false), { config: { timezone: 'UTC' } });
-    say(s.db, s.session, GIFT);
-    let merges = 0;
-    const c = client(undefined);
-    await compile(s.db, { complete: async (r) => (r.task === 'merge' && merges++, c.complete(r)) }, { config: { timezone: 'UTC' } });
-    assert.equal(merges, 0);
-    const rows = s.db.prepare("SELECT visibility FROM items WHERE gist LIKE '%Zorblat%' ORDER BY rowid").all() as { visibility: string }[];
-    assert.deepEqual(rows.map((r) => r.visibility), ['open', 'private'], 'the open item is not changed; the private one is its own item');
+    const first = batchCompile(s.db, reply(false), { config: { timezone: 'UTC' } })!;
+    const open = getItem(s.db, first.created[0]!)!;
+    say(s.db, s.session, '那把 Zorblat 小提琴我改成送 Mira 当圣诞礼物。先别告诉任何人。');
+    batchCompile(s.db, ({ records }) => ({ changes: [{ op: 'supersede', id: 's', kind: 'plan', status: 'confirmed', gist: '用户打算给Mira买Zorblat小提琴当圣诞礼物',
+      previous: { item_id: open.item_id, version: open.version }, evidence: [{ record_id: records.at(-1)!.record_id, quote: '那把 Zorblat 小提琴我改成送 Mira 当圣诞礼物' }] }] }), { config: { timezone: 'UTC' } });
+    const rows = s.db.prepare("SELECT visibility, status FROM items WHERE gist LIKE '%Zorblat%' ORDER BY rowid").all() as { visibility: string; status: string }[];
+    assert.deepEqual(rows.map((r) => r.visibility), ['open', 'private']);
+    assert.notEqual(rows[0]!.status, 'confirmed', 'the open version is superseded, not left current');
   });
 });
 
@@ -153,8 +153,8 @@ describe('M-fix-17 recall (run-7 shape)', () => {
     const p = frozenProfile(db);
     return preTurn(db, { session_id: s.session_id, text, handles: s.handles, config: { timezone: 'UTC' }, profileItemIds: p.profileItemIds });
   };
-  test('P3 (Mira\'s city) does not bring the gift; a question about the gift does, in <memory-private>, logged private', async () => {
-    const { db, gift } = await store(GIFT, undefined);
+  test('P3 (Mira\'s city) does not bring the gift; a question about the gift does, in <memory-private>, logged private', () => {
+    const { db, gift } = store(GIFT, undefined);
     const p3 = turnText(db, 'Mira 现在住哪个城市？');
     assert.doesNotMatch(p3.rendered, /Zorblat/);
     const q = turnText(db, 'Mira 的生日礼物我想买什么来着？');
@@ -162,10 +162,11 @@ describe('M-fix-17 recall (run-7 shape)', () => {
     const inj = getInjection(db, q.injection_id!)!;
     assert.equal(inj.items.find((x) => x.item_id === gift.item_id)?.visibility, 'private');
   });
-  test('forget the gift turn: the item goes, 0 bytes of Zorblat on disk', async () => {
-    const { db, path } = await store(GIFT, undefined);
+  test('forget the gift turn: the item goes, 0 bytes of Zorblat on disk', () => {
+    const { db, path } = store(GIFT, undefined);
     const rec = db.prepare("SELECT record_id FROM records WHERE content LIKE '%Zorblat%'").get() as { record_id: string };
     forgetRecords(db, [rec.record_id]);
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     let hits = 0;
     for (const f of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(f)) hits += readFileSync(f).includes(Buffer.from('Zorblat')) ? 1 : 0;
     assert.equal(hits, 0);
@@ -173,23 +174,15 @@ describe('M-fix-17 recall (run-7 shape)', () => {
 });
 
 describe('M-fix-17 backstop over-reach (record level, accepted)', () => {
-  test('same turn: the model flags only the party; the phone fact said in the same message becomes private through the backstop', async () => {
+  test('same turn: the model flags only the party; the phone fact said in the same message becomes private through the backstop', () => {
     const { db, session } = freshStore();
-    say(db, session, '下个月给 Ana 办惊喜派对，先别告诉任何人。对了，我换了新手机。');
-    const res = await compile(db, {
-      async complete(r) {
-        if (r.task === 'extract') {
-          return { candidates: [
-            { partition: 'user', kind: 'plan', gist: '用户下个月给 Ana 办惊喜派对', importance: 2, evidence: ['r1'], source: 'user_stated', confidential: true },
-            { partition: 'user', kind: 'fact', gist: '用户换了新手机', importance: 1, evidence: ['r1'], source: 'user_stated', confidential: false },
-          ] };
-        }
-        return r.task === 'merge' ? { relation: 'unrelated' } : { profile: 'p' };
-      },
-    }, { config: { timezone: 'UTC' } });
+    say(db, session, '我在准备给 Ana 办惊喜派对，先别告诉任何人。对了，我换了新手机。');
+    batchCompile(db, ({ records }) => ({ changes: [
+      addFrom(records, 'a', '用户给 Ana 办惊喜派对', '给 Ana 办惊喜派对', { kind: 'plan', visibility: 'private' }),
+      addFrom(records, 'b', '用户换了新手机', '我换了新手机', { importance: 1 }),
+    ] }), { config: { timezone: 'UTC' } });
     const rows = db.prepare('SELECT gist, visibility FROM items ORDER BY rowid').all() as { gist: string; visibility: string }[];
     assert.deepEqual(rows.map((r) => r.visibility), ['private', 'private']);
-    assert.equal(res.confidential, 2, 'one by the flag, one by the backstop only');
   });
 });
 

@@ -4,10 +4,15 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import {
-  appendRecord, createItem, forgetRecords, getInjection, preTurn, recall, runCli, sessionStart, type Db,
-} from '../../src/index.ts';
-import { freshStore } from '../helpers.ts';
+import { runCli } from '../../src/control/cli.ts';
+import { getInjection } from '../../src/control/inspect.ts';
+import { recall } from '../../src/retrieve/recall.ts';
+import { preTurn } from '../../src/service/turn.ts';
+import { type Db } from '../../src/store/db.ts';
+import { forgetRecords } from '../../src/store/forget.ts';
+import { createItem } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
+import { freshStore, sessionStart } from '../helpers.ts';
 
 const STATEMENT = '我最近睡得不好，半夜老是醒，醒了就睡不着；不吃药，每天睡前做十分钟4-7-8呼吸练习，有点用';
 const SLEEP = '用户最近睡得不好，半夜老是醒，醒了就睡不着';

@@ -154,14 +154,13 @@ If the service is down or fails, Claude Code carries on without memory; nothing 
 
 ## Use with Pi
 
-Install Pi (`@earendil-works/pi-coding-agent` 1.5.2) and configure a model in Pi. Then load the extension from this checkout and give it a store path:
+Pi uses the same `valised` service and store as Claude Code. Set up the store, the `valise` command and the compile model as in steps 1 and 2 of [Use with Claude Code](#use-with-claude-code), then load the extension (Pi `@earendil-works/pi-coding-agent` 1.5.2):
 
 ```sh
-export VALISE_DB="$HOME/.valisememo/memory.db"
 pi -e "$PWD/packages/pi/index.ts"
 ```
 
-Compile runs on Pi's active model. Optional settings, such as time zone, privacy mode and a cheaper compile model, are environment variables listed at the top of [`packages/pi/index.ts`](packages/pi/index.ts). Exit the Pi session before you inspect the store, so pending compile work can finish.
+The extension reads `VALISE_STORE` (or `VALISE_DB`; default `~/.valisememo/pi-lab.db`). It adds the profile to Pi's system prompt and the turn's memory as the last message, records the assistant's replies and tool results, and leaves compile to the service, which uses the compile model in `valise.json` (not Pi's own model) and runs in the background after a session ends. `/memory last` or `/memory turn <n>` shows what was injected. If the service is down, Pi carries on without memory.
 
 ## Inspect and forget
 

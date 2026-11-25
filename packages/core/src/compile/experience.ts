@@ -14,7 +14,8 @@ import { addEvidence, aliasesOf, createItem, GIST_MAX_CHARS, getItem, KINDS, set
 import type { RecordRow } from '../store/records.ts';
 import { compiledThrough, WATERMARK } from './watermark.ts';
 import { contentKeys, copiedFrom, sharesContent } from './content-keys.ts';
-import { secrecyRequested } from './faithful.ts';
+import { neutralizeKinship, secrecyRequested } from './faithful.ts';
+import { clipAtClause, directiveKind } from '../capture/directives.ts';
 import { DEFAULT_PROFILE_BUDGET, frozenProfile, PROFILE_DIRTY, profileEligible, type FrozenProfile } from './profile.ts';
 
 const MAX_USER_CHARS = 2400;
@@ -111,6 +112,19 @@ export interface ExperienceBatchReply {
 /** Per-change fallbacks. Each one writes an `experience_fallback` audit row with ids and clause names only. */
 export type ExperienceFallbackRule = 'supersede_to_add' | 'evidence_dedup' | 'change_dropped' | 'profile_id_dropped';
 
+/**
+ * RETIRE-1: the v1 compile's faithfulness and directive guards, now applied on the batch path. Counts only.
+ * The v1 assistant-advice filter (F2) is not applied: an accepted gap (lab report RETIRE-1).
+ * - neutralized: elder / younger sibling terms no cited user record states (F1, M-fix-11);
+ * - directive_fallbacks: staged directives the reply did not cover, stored deterministically (F3, M2-min-1b);
+ * - directive_vetoes: staged directives the reply cited only as transient, so done without an item (F3, F9a).
+ */
+export interface ExperienceFaithfulCounts {
+  neutralized: number;
+  directive_fallbacks: number;
+  directive_vetoes: number;
+}
+
 export interface ExperienceBatchResult {
   created: string[];
   superseded: string[];
@@ -118,6 +132,7 @@ export interface ExperienceBatchResult {
   snapshot_id: string | null;
   watermark: number;
   fallbacks: Record<ExperienceFallbackRule, number>;
+  faithful: ExperienceFaithfulCounts;
 }
 
 export class ExperienceReplyError extends Error {
@@ -456,6 +471,15 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
         change: typeof id === 'string' && /^[\w.:-]{1,64}$/.test(id) ? id : null, index, rule, clause, ...extra,
       });
     };
+    const faithful: ExperienceFaithfulCounts = { neutralized: 0, directive_fallbacks: 0, directive_vetoes: 0 };
+    // Records the reply cited only as short-lived (transient): a staged directive there is the model's veto (F3).
+    const transientCited = new Set<string>();
+    // Origin/supports citations of this batch's user records before the apply, so F3 sees only the ones it wrote.
+    const userRecordIds = records.filter((r) => r.source === 'user').map((r) => r.record_id);
+    const citationPairs = () => (db.prepare(`SELECT record_id || char(0) || item_id AS pair FROM item_evidence
+      WHERE relation IN ('origin', 'supports') AND record_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(userRecordIds)) as { pair: string }[])
+      .map((r) => r.pair);
+    const citedBefore = new Set(citationPairs());
     const ids = new Set<string>();
     const created = new Map<string, ItemRow>();
     const superseded: string[] = [];
@@ -480,7 +504,10 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
         continue;
       }
       ids.add(change.id);
-      if (change.op === 'transient') continue;
+      if (change.op === 'transient') {
+        for (const e of change.evidence) transientCited.add(e.record_id);
+        continue;
+      }
       // An otherwise valid range can still contain a reply section repeating a synchronous operation.
       if (change.evidence.some((e) => {
         const record = byRecord.get(e.record_id)!;
@@ -488,6 +515,17 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
       })) continue;
       const first = change.evidence[0]!;
       const origin = byRecord.get(first.record_id)!;
+      // F1 (ported from v1, M-fix-11): a sibling's seniority no cited user record states is neutralized.
+      const userTexts = change.evidence.map((e) => byRecord.get(e.record_id)!).filter((r) => r.source === 'user').map((r) => r.text);
+      for (const k of ['gist', 'reason', 'condition'] as const) {
+        const v = change[k];
+        if (!v) continue;
+        const n = neutralizeKinship(v, userTexts);
+        if (n.count) {
+          change[k] = n.text;
+          faithful.neutralized += n.count;
+        }
+      }
       const userQuotes = change.evidence.filter((e) => byRecord.get(e.record_id)!.source === 'user').map((e) => e.quote);
       const source = db.prepare('SELECT content FROM records WHERE record_id = ?').get(first.record_id) as Pick<RecordRow, 'content'>;
       // Resolve the excerpt in the real turn so dropping a time phrase cannot promote an exception.
@@ -594,6 +632,45 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
       snapshot_id = saveSnapshot(db, content, profileIds, tokens);
       setFlag(db, PROFILE_DIRTY, '0');
     } else if (profile || created.size || rewritten.length) setFlag(db, PROFILE_DIRTY, '1');
+    // F3 (ported from v1, M2-min-1b / F9a): an explicit directive never depends on the model's recall. A staged
+    // directive of this batch that no item cites gets a deterministic item from its stored (redacted) text, unless
+    // the reply marked it transient (the veto), its own words make it temporary, or a current directive already
+    // says the same thing. Only a citation this batch wrote counts: an older item that cites the record (v1
+    // strict-staging) must not consume the staged directive.
+    const citedNow = citationPairs().filter((pair) => !citedBefore.has(pair)).map((pair) => pair.split('\u0000')[0]);
+    const staged = (db.prepare(`SELECT s.staging_id, s.record_id, s.directive FROM staging s
+      WHERE s.compiled = 0 AND s.record_id IN (SELECT value FROM json_each(?)) ORDER BY s.rowid`)
+      .all(JSON.stringify(userRecordIds)) as { staging_id: string; record_id: string; directive: string }[])
+      .filter((st) => !citedNow.includes(st.record_id));
+    for (const st of staged) {
+      if (transientCited.has(st.record_id)) {
+        faithful.directive_vetoes++;
+        audit(db, 'compiler', 'directive_veto', st.staging_id);
+        continue;
+      }
+      const row = getRecordRow(db, st.record_id);
+      const text = st.directive.trim();
+      const at = row ? row.content.indexOf(text) : -1;
+      if (!row || !text || (at >= 0 && evidenceDuration(row.content, text, at) === 'temporary')) continue;
+      const kind = directiveKind(text);
+      const covered = (db.prepare(`SELECT * FROM items WHERE status IN ('confirmed', 'tentative') AND kind IN ('directive', 'boundary')
+        AND item_id NOT IN (SELECT item_id FROM experience_forgotten_items)`).all() as unknown as ItemRow[])
+        .some((i) => sharesContent(text, { gist: i.gist, detail: i.detail, condition: i.condition }));
+      if (covered) continue;
+      const flags = sourceFlags.get(JSON.stringify([st.record_id])) as { sensitivity: RecordRow['sensitivity']; private_evidence: number } | undefined;
+      const needsConsent = config.privacy_mode === 'strict' && flags?.sensitivity === 'sensitive';
+      const confidential = !!flags?.private_evidence || !!byRecord.get(st.record_id)?.private_source || secrecyRequested([row.content]);
+      const gist = clipAtClause(text);
+      const item = createItem(db, {
+        partition: EXPERIENCE_PARTITION, kind, gist, ...(gist !== text && { detail: text }), importance: 3,
+        status: needsConsent ? 'candidate' : 'confirmed', source_type: 'user_stated',
+        visibility: needsConsent || confidential ? 'private' : 'open', valid_from_ts: row.ts, evidence: [st.record_id],
+      });
+      if (row.content.includes(text)) db.prepare('UPDATE item_evidence SET quote = ? WHERE item_id = ? AND record_id = ?').run(text, item.item_id, st.record_id);
+      created.set(`directive:${st.staging_id}`, item);
+      faithful.directive_fallbacks++;
+    }
+    if (faithful.directive_fallbacks) setFlag(db, PROFILE_DIRTY, '1');
     const processed = records.map((r) => r.record_id);
     db.prepare('UPDATE staging SET compiled = 1 WHERE record_id IN (SELECT value FROM json_each(?))').run(JSON.stringify(processed));
     db.prepare(`UPDATE sessions SET compiled = 1 WHERE compiled = 0 AND end_ts IS NOT NULL AND NOT EXISTS (
@@ -604,7 +681,37 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
     audit(db, 'compiler', 'experience_batch', 'compile', undefined, {
       // USE-2: the route location, so the use pass can tell which records went to a cloud route (content-free).
       from_rowid: fresh.from, to_rowid: to, location: config.model_location, records: records.length, created: created.size, superseded: superseded.length, rewritten: rewritten.length, fallbacks,
+      ...(Object.values(faithful).some(Boolean) && { faithful }),
     });
-    return { created: [...created.values()].map((i) => i.item_id), superseded, rewritten, snapshot_id, watermark: to, fallbacks };
+    return { created: [...created.values()].map((i) => i.item_id), superseded, rewritten, snapshot_id, watermark: to, fallbacks, faithful };
+  });
+}
+
+function getRecordRow(db: Db, recordId: string): RecordRow | undefined {
+  return db.prepare('SELECT * FROM records WHERE record_id = ?').get(recordId) as RecordRow | undefined;
+}
+
+/**
+ * F4 (ported from v1, M-final-2 N7): the batch keeps failing on content (a refusal, a reply that never validates,
+ * a cut reply on one record). Give up on the oldest turn of the next batch: its first user record and everything up
+ * to the next user record. The records stay in the raw log and are only not compiled. Audit: record ids only.
+ * Returns the skipped record ids (none when nothing is pending).
+ */
+export function skipExperienceTurn(db: Db, configInput?: Partial<RetrieveConfig>, reason = 'content_failures'): string[] {
+  const config = resolveConfig(configInput);
+  return tx(db, () => {
+    const { from, localFrom, local, strictCloud } = experienceCursor(db, config);
+    const start = local ? localFrom : from;
+    const rows = db.prepare('SELECT rowid, record_id, source FROM records WHERE rowid > ? ORDER BY rowid').all(start) as { rowid: number; record_id: string; source: string }[];
+    const firstUser = rows.findIndex((r) => r.source === 'user');
+    if (firstUser === -1) return [];
+    const nextUser = rows.findIndex((r, i) => i > firstUser && r.source === 'user');
+    const skip = rows.slice(0, nextUser === -1 ? rows.length : nextUser);
+    const to = skip.at(-1)!.rowid;
+    setFlag(db, WATERMARK, String(Math.max(from, to)));
+    // The local cursor follows unless strict cloud keeps a marked backlog behind it for a local route.
+    if (local || !strictCloud) setFlag(db, LOCAL_WATERMARK, String(Math.max(localFrom, to)));
+    audit(db, 'compiler', 'compile_skip_records', 'records', undefined, { record_ids: skip.map((r) => r.record_id), reason });
+    return skip.map((r) => r.record_id);
   });
 }

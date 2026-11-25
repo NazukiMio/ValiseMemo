@@ -7,10 +7,13 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import {
-  appendRecord, createItem, getItem, loadEffectiveConfig, runCli, saveSnapshot, updateItem, ConfigError,
-  type Db,
-} from '../../src/index.ts';
+import { runCli } from '../../src/control/cli.ts';
+import { loadEffectiveConfig } from '../../src/control/config-file.ts';
+import { ConfigError } from '../../src/retrieve/config.ts';
+import { type Db } from '../../src/store/db.ts';
+import { saveSnapshot } from '../../src/store/injections.ts';
+import { createItem, getItem, updateItem } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
 import { freshStore } from '../helpers.ts';
 
 const MIRA = '用户的姐妹 Mira 住在 Hobart，在海洋研究所上班';

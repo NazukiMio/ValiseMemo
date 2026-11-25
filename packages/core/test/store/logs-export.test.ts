@@ -2,9 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  logInjection, recordFeedback, pruneInjections, exportAll, writeExport, createItem, saveSnapshot, latestSnapshot, openStore, MIGRATIONS,
-} from '../../src/index.ts';
+import { openStore } from '../../src/store/db.ts';
+import { exportAll, writeExport } from '../../src/store/export.ts';
+import { logInjection, recordFeedback, pruneInjections, saveSnapshot, latestSnapshot } from '../../src/store/injections.ts';
+import { createItem } from '../../src/store/items.ts';
+import { MIGRATIONS } from '../../src/store/schema.ts';
 import { freshStore, userSays } from '../helpers.ts';
 
 test('feedback auto-links the latest injection of the session', () => {

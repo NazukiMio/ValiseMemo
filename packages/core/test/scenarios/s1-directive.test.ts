@@ -2,7 +2,7 @@
 // a conflicting recalled item may still render, and the static instructions say directives win (05 §5.2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { STATIC_INSTRUCTIONS } from '../../src/index.ts';
+import { STATIC_INSTRUCTIONS } from '../../src/retrieve/render.ts';
 import { assertWellFormed, madrid, section, seed, startChat } from './harness.ts';
 
 test('S1 directive mid-session: appears at once, persists, and sits above a conflicting recalled item', async () => {

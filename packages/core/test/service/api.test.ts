@@ -4,10 +4,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  appendRecord, createItem, estimateTokens, fitBlock, getItem, listInjections, MemoryService, MIGRATIONS, openSession, openStore,
-  PrivacyLevelUnavailable, privacyState, setPrivacyLevel, type Db, type ItemRow,
-} from '../../src/index.ts';
+import { listInjections } from '../../src/control/inspect.ts';
+import { estimateTokens } from '../../src/retrieve/tokens.ts';
+import { fitBlock, MemoryService } from '../../src/service/api.ts';
+import { PrivacyLevelUnavailable, privacyState, setPrivacyLevel } from '../../src/service/privacy.ts';
+import { openStore, type Db } from '../../src/store/db.ts';
+import { createItem, getItem, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord, openSession } from '../../src/store/records.ts';
+import { MIGRATIONS } from '../../src/store/schema.ts';
 import { freshStore } from '../helpers.ts';
 
 const NOW = 1_790_000_000; // a fixed Unix time (2026-09)

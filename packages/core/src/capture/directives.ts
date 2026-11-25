@@ -5,6 +5,7 @@
 // remember / dont after a probe of ordinary chat; see handoff/reports/M1-3.md). A small-model fallback can plug in later; M1 makes no calls.
 
 import { redact } from './redact.ts';
+import { GIST_MAX_CHARS } from '../store/items.ts';
 
 export interface Directive {
   /** The clause that carries the instruction, redacted, at most 120 characters. */
@@ -75,4 +76,29 @@ const NEW_SESSION = [
 /** The user asks for a fresh conversation (05 §5.11 "明确" trigger). */
 export function detectNewSessionRequest(text: string): boolean {
   return NEW_SESSION.some((re) => re.test(text));
+}
+
+// ---- the deterministic item for a staged directive the compile did not cover (moved from the v1 compile.ts) ----
+
+const PROHIBITION_RULES = new Set(['dont', 'stop', 'biezai', 'buyao']);
+
+/** Directive vs boundary, by the same rule that staged it: a prohibition is a boundary. */
+export function directiveKind(text: string): 'directive' | 'boundary' {
+  const d = detectDirective(text);
+  if (!d) return 'directive';
+  if (PROHIBITION_RULES.has(d.rule)) return 'boundary';
+  if (d.rule === 'yihou' && /以后(?:你)?(?:请|都|每次|记得|先)?(?:别|不要|不用)/.test(text)) return 'boundary';
+  if (d.rule === 'from-now-on' && /\b(?:never|don't|do not)\b/i.test(text)) return 'boundary';
+  return 'directive';
+}
+
+/** Cuts to `max` chars at the last clause boundary inside the limit; hard cut with an ellipsis if there is none. */
+export function clipAtClause(text: string, max = GIST_MAX_CHARS): string {
+  const chars = [...text];
+  if (chars.length <= max) return text;
+  const head = chars.slice(0, max);
+  for (let i = head.length - 1; i >= Math.floor(max / 3); i--) {
+    if (/[，。；！？、,.;!?：:]/.test(head[i]!)) return head.slice(0, i).join('').trim();
+  }
+  return `${chars.slice(0, max - 1).join('')}…`;
 }

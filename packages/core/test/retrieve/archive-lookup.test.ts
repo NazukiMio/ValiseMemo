@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendRecord, archiveLookup } from '../../src/index.ts';
+import { archiveLookup } from '../../src/retrieve/archive.ts';
+import { appendRecord } from '../../src/store/records.ts';
 import { freshStore } from '../helpers.ts';
 
 const day = (d: number) => Date.UTC(2026, 9, d, 12) / 1000;

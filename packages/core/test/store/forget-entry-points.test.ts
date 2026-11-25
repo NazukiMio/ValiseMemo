@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  createItem, getItem, forgetRecords, forgetItem, forgetRange, expireRecords, truncateWal, appendRecord, addStaging,
-  saveSnapshot, logInjection, recordFeedback, closeSession, openSession, discardCandidate, tx, openStore, nowTs, MIGRATIONS,
-  updateItem, getFlag, type Db,
-} from '../../src/index.ts';
+import { truncateWal, tx, openStore, nowTs, getFlag, type Db } from '../../src/store/db.ts';
+import { forgetRecords, forgetItem, forgetRange, expireRecords } from '../../src/store/forget.ts';
+import { saveSnapshot, logInjection, recordFeedback } from '../../src/store/injections.ts';
+import { createItem, getItem, discardCandidate, updateItem } from '../../src/store/items.ts';
+import { appendRecord, addStaging, closeSession, openSession } from '../../src/store/records.ts';
+import { MIGRATIONS } from '../../src/store/schema.ts';
 import { freshStore, userSays } from '../helpers.ts';
 
 function count(db: Db, sql: string, ...args: (string | number)[]): number {

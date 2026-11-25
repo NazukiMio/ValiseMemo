@@ -1,11 +1,14 @@
 // M1-1: host-agnostic turn hooks (03 §3.4) and the memory block shell (05 §5.2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  sessionStart, preTurn, postTurn, renderProfile, sessionInjections, currentTick, saveSnapshot, createItem,
-  STATIC_INSTRUCTIONS, estimateTokens, type Db,
-} from '../../src/index.ts';
-import { freshStore } from '../helpers.ts';
+import { STATIC_INSTRUCTIONS } from '../../src/retrieve/render.ts';
+import { estimateTokens } from '../../src/retrieve/tokens.ts';
+import { preTurn, postTurn, renderProfile, sessionInjections } from '../../src/service/turn.ts';
+import { type Db } from '../../src/store/db.ts';
+import { saveSnapshot } from '../../src/store/injections.ts';
+import { createItem } from '../../src/store/items.ts';
+import { currentTick } from '../../src/store/records.ts';
+import { freshStore, sessionStart } from '../helpers.ts';
 
 function count(db: Db, sql: string, ...args: (string | number)[]): number {
   return (db.prepare(sql).get(...args) as { n: number }).n;

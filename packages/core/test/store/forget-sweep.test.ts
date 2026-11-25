@@ -5,11 +5,13 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import {
-  appendRecord, compile, createItem, forgetItem, forgetRange, forgetRecords, listQueue, runCli,
-  type Db, type ForgetResult, type ItemRow, type ModelClient,
-} from '../../src/index.ts';
-import { freshStore } from '../helpers.ts';
+import { runCli } from '../../src/control/cli.ts';
+import { listQueue } from '../../src/control/inspect.ts';
+import { type Db } from '../../src/store/db.ts';
+import { forgetItem, forgetRange, forgetRecords, type ForgetResult } from '../../src/store/forget.ts';
+import { createItem, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
+import { addFrom, batchCompile, freshStore } from '../helpers.ts';
 
 const TOMB = '[pending rewrite]';
 const user = (db: Db, s: string, content: string) => appendRecord(db, { session_id: s, role: 'user', source: 'user', content });
@@ -84,21 +86,11 @@ describe('M-fix-10 sweep: the audit battery (23 verbatim copies)', () => {
 });
 
 describe('M-fix-10 sweep: end to end and edge cases', () => {
-  test('audit end-to-end: 小雨 copied into an item citing only the guitar line; 0 bytes before any compile', async () => {
+  test('audit end-to-end (batch compile): 小雨 copied into an item citing only the guitar line; 0 bytes before any compile', () => {
     const { db, session, path } = freshStore();
     const ex = user(db, session, '我前任叫小雨，别再提了');
     user(db, session, '我最近在学吉他');
-    const client: ModelClient = {
-      async complete(req) {
-        if (req.task === 'extract') {
-          const g = /^\[(r\d+)\] user\/user: 我最近在学吉他/m.exec(req.user);
-          return { candidates: g ? [{ partition: 'user', kind: 'fact', gist: '用户在学吉他，想弹给小雨听', importance: 2, evidence: [g[1]], source: 'user_stated' }] : [] };
-        }
-        if (req.task === 'profile') return { profile: '用户在学吉他' };
-        return { relation: 'unrelated', target: null };
-      },
-    };
-    await compile(db, client);
+    batchCompile(db, ({ records }) => ({ changes: [addFrom(records, 'g', '用户在学吉他，想弹给小雨听', '我最近在学吉他')] }));
     const [it] = db.prepare('SELECT * FROM items').all() as unknown as ItemRow[];
     assert.match(it!.gist, /小雨/);
     const r = forgetRecords(db, [ex.record_id]);

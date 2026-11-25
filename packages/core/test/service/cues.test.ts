@@ -2,10 +2,13 @@
 // no network, no model.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  appendRecord, BatchDriver, compileRoute, createItem, discardCandidate, executeForget, getItem, MemoryService, openSession,
-  recall, updateItem, type CompileRoute, type Db, type ItemRow,
-} from '../../src/index.ts';
+import { executeForget } from '../../src/control/forget.ts';
+import { recall } from '../../src/retrieve/recall.ts';
+import { MemoryService } from '../../src/service/api.ts';
+import { BatchDriver, compileRoute, type CompileRoute } from '../../src/service/batch-compile.ts';
+import { type Db } from '../../src/store/db.ts';
+import { createItem, discardCandidate, getItem, updateItem, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord, openSession } from '../../src/store/records.ts';
 import {
   CUE_BATCH_ITEMS, CUE_PROMPT_HASH, CUE_STATE_FLAG, cueEligibleItems, cueRequest, dueCueItems, parseCueReply, runCuePass,
   type CueCaller,

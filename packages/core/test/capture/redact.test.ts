@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { redact, redactDeep, appendRecord, logInjection, saveSnapshot } from '../../src/index.ts';
+import { redact, redactDeep } from '../../src/capture/redact.ts';
+import { logInjection, saveSnapshot } from '../../src/store/injections.ts';
+import { appendRecord } from '../../src/store/records.ts';
 import { freshStore, userSays } from '../helpers.ts';
 
 function assertRedacted(input: string, rule: string, secret?: string): void {

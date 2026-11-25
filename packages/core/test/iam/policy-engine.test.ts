@@ -2,10 +2,11 @@
 // inline rules it replaced, category storage, and the owner CLI. Offline; no model.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  appendRecord, applyExperienceBatch, createItem, getItem, openSession, prepareExperienceBatch, recall, supersede,
-  type Db, type ItemRow, type RecordRow,
-} from '../../src/index.ts';
+import { applyExperienceBatch, prepareExperienceBatch } from '../../src/compile/experience.ts';
+import { recall } from '../../src/retrieve/recall.ts';
+import { type Db } from '../../src/store/db.ts';
+import { createItem, getItem, supersede, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord, openSession, type RecordRow } from '../../src/store/records.ts';
 import { canRead, evaluate, simulate, validateGroup, type EvalContext, type OwnerProof, type PolicyGroup, type Principal } from '../../src/iam/policy.ts';
 import { MAIN, MAIN_LEGACY, OWNER } from '../../src/iam/builtin.ts';
 import { checkAssume, checkGroupGrant, grantsHighRisk, withinBoundary } from '../../src/iam/boundary.ts';

@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
     "./client": "./src/service/client.ts",
     "./handle": "./src/service/handle.ts",
     "./host-pid": "./src/service/host-pid.ts",
@@ -14,7 +13,7 @@
     "./daemon": "./src/service/daemon.ts",
     "./mcp": "./src/service/mcp.ts",
     "./cli": "./src/control/cli.ts",
-    "./src/*": "./src/*"
+    "./store": "./src/store/db.ts"
   },
   "bin": { "valise": "bin/valise.mjs", "valised": "bin/valised.mjs" },
   "files": ["src", "bin", "sidecar"],

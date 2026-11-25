@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { auditFor } from '../../src/store/audit.ts';
 import {
-  createItem, setStatus, canTransition, supersede, discardCandidate, updateItem, addEvidence, markUsed, getItem,
-  auditFor, initialStatus, isInjectable, IllegalTransition, LockedItem, VersionConflict, type Status,
-} from '../../src/index.ts';
+  createItem, setStatus, canTransition, supersede, discardCandidate, updateItem, addEvidence, markUsed, getItem, initialStatus, isInjectable, IllegalTransition, LockedItem, VersionConflict, type Status,
+} from '../../src/store/items.ts';
 import { freshStore, userSays } from '../helpers.ts';
 
 const ALL: Status[] = ['candidate', 'tentative', 'confirmed', 'contested', 'superseded', 'archived'];

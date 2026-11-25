@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  appendRecord, applyExperienceBatch, compiledThrough, correctExperience, createItem, evidenceOf, executeForget,
-  experienceCorrectionDirectives, ExperienceReplyError, forgetExperience, forgetGeneration, frozenExperienceProfile,
-  getItem, getRecord, HandleMap, logInjection, lookupExperience, openSession, openStore, prepareExperienceBatch,
-  recall, StaleExperienceBatch, updateItem, type Db, type ExperienceAccess, type ExperienceBatchReply, type ItemRow, type RecordRow,
-} from '../../src/index.ts';
+  applyExperienceBatch, ExperienceReplyError, frozenExperienceProfile, prepareExperienceBatch, StaleExperienceBatch, type ExperienceBatchReply,
+} from '../../src/compile/experience.ts';
+import { compiledThrough } from '../../src/compile/watermark.ts';
+import {
+  correctExperience, experienceCorrectionDirectives, forgetExperience, lookupExperience, type ExperienceAccess,
+} from '../../src/control/experience.ts';
+import { executeForget } from '../../src/control/forget.ts';
+import { recall } from '../../src/retrieve/recall.ts';
+import { HandleMap } from '../../src/retrieve/render.ts';
+import { openStore, type Db } from '../../src/store/db.ts';
+import { forgetGeneration } from '../../src/store/forget.ts';
+import { logInjection } from '../../src/store/injections.ts';
+import { createItem, evidenceOf, getItem, updateItem, type ItemRow } from '../../src/store/items.ts';
+import { appendRecord, getRecord, openSession, type RecordRow } from '../../src/store/records.ts';
 import { freshStore, probeExperienceBatch } from '../helpers.ts';
 
 const NOW = Math.floor(Date.now() / 1000) - 1000;

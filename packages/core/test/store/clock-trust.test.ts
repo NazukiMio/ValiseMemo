@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendRecord, currentTick, trustFor, addStaging, searchRecords } from '../../src/index.ts';
+import { appendRecord, currentTick, trustFor, addStaging, searchRecords } from '../../src/store/records.ts';
 import { freshStore, userSays } from '../helpers.ts';
 
 test('only source=user advances the tick', () => {

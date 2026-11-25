@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { initProfile, PLUGIN_DIR } from './init.ts';
 
-const BIN = fileURLToPath(new URL('../bin/valise.mjs', import.meta.resolve('@valisememo/core')));
+const BIN = fileURLToPath(new URL('../../bin/valise.mjs', import.meta.resolve('@valisememo/core/api')));
 const TEMPLATE = readFileSync(join(PLUGIN_DIR, 'profile-overlay.yaml'), 'utf8');
 
 function tempRoot(t: TestContext): string {

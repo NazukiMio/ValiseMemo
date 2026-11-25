@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MemoryService, type Db } from '../../src/index.ts';
+import { MemoryService } from '../../src/service/api.ts';
+import { type Db } from '../../src/store/db.ts';
 import { freshStore } from '../helpers.ts';
 
 const NOW = 1_790_000_000;
@@ -152,7 +153,8 @@ test('a handoff card never carries a sensitive or secret request', () => {
 });
 
 test('shadow sends nothing to the compile route (batch, cue, use); switching to active compiles the backlog', async () => {
-  const { BatchDriver, compileRoute, COMPILE_STATE_FLAG, getFlag, shadowHold } = await import('../../src/index.ts');
+  const { BatchDriver, compileRoute, COMPILE_STATE_FLAG, shadowHold } = await import('../../src/service/batch-compile.ts');
+  const { getFlag } = await import('../../src/store/db.ts');
   const { db, svc, events } = setup();
   const seen: string[] = [];
   const fetchImpl = (async (_u: unknown, init?: RequestInit) => {
@@ -191,5 +193,5 @@ test('shadow sends nothing to the compile route (batch, cue, use); switching to 
 test('a shadow host with nothing uncompiled holds nothing', () => {
   const { db, svc } = setup();
   svc.sessionOpen({ agent: 'hermes', host_session_id: 'cli:s', mode: 'shadow', now: NOW });
-  return import('../../src/index.ts').then(({ shadowHold }) => assert.deepEqual(shadowHold(db), []));
+  return import('../../src/service/batch-compile.ts').then(({ shadowHold }) => assert.deepEqual(shadowHold(db), []));
 });

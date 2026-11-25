@@ -5,7 +5,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { appendRecord, applyExperienceBatch, EXPERIENCE_PROMPT_HASH, getItem, prepareExperienceBatch, privacyLevel, resolveConfig } from '../../src/index.ts';
+import { applyExperienceBatch, EXPERIENCE_PROMPT_HASH, prepareExperienceBatch } from '../../src/compile/experience.ts';
+import { privacyLevel, resolveConfig } from '../../src/retrieve/config.ts';
+import { getItem } from '../../src/store/items.ts';
+import { appendRecord } from '../../src/store/records.ts';
 import { freshStore } from '../helpers.ts';
 
 type Pair = { id: string; text: string; kind: string; category: string | null; visibility: 'open' | 'private'; must: string };

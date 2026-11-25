@@ -3,10 +3,21 @@
   "version": "0.1.0-beta.0",
   "private": true,
   "type": "module",
-  "description": "Pi extension for ValiseMemo. Load index.ts with `pi -e`. Pi supplies @earendil-works/pi-coding-agent and @earendil-works/pi-tui at run time.",
-  "exports": { ".": "./index.ts", "./*": "./*" },
-  "files": ["*.ts", "!*.test.ts"],
-  "engines": { "node": ">=24" },
+  "description": "Pi extension for ValiseMemo on the valised daemon. Load index.ts with `pi -e`. Pi supplies @earendil-works/pi-coding-agent and @earendil-works/pi-tui at run time.",
+  "exports": {
+    ".": "./index.ts",
+    "./*": "./*"
+  },
+  "files": [
+    "*.ts",
+    "!*.test.ts"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test --experimental-sqlite --no-warnings 'test/*.test.ts'"
+  },
   "dependencies": {
     "@valisememo/core": "0.1.0-beta.0"
   }
