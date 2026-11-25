@@ -54,7 +54,7 @@ const isCjkContent = (ch: string) => /[^\x00-\x7f]/.test(ch) && !FUNCTION_CHARS.
 const words = (t: string) => t.match(/[a-z0-9]+/g) ?? [];
 
 /** A content key: not a function word (it, to, the…) and not made only of function characters (的了是…). */
-function isContentKey(k: string): boolean {
+export function isContentKey(k: string): boolean {
   return [...k].some((ch) => /[a-z0-9]/.test(ch) || isCjkContent(ch)) && !FUNCTION_WORDS.has(k);
 }
 

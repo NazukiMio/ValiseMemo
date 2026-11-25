@@ -100,6 +100,8 @@ export interface ServiceConfig {
    * open threshold minus 0.01, as P2-recall-1 applied it); 400 ms fail-open timeout.
    */
   embedding?: EmbeddingConfig;
+  /** MIGRATE-1: `valise migrate import` may run without a dry-run token when its estimated calls are at most this. */
+  migrate?: { max_calls?: number };
 }
 
 export interface Budgets {
@@ -190,6 +192,8 @@ export function loadServiceConfig(storePath: string): ServiceConfig {
   validateCompileRoute((parsed as ServiceConfig).compile, `${path}: compile`);
   validatePrivacy(parsed as ServiceConfig, path);
   if ((parsed as ServiceConfig).embedding !== undefined) resolveEmbedding((parsed as ServiceConfig).embedding, `${path}: embedding`);
+  const mc = (parsed as ServiceConfig).migrate?.max_calls;
+  if (mc !== undefined && (!Number.isInteger(mc) || mc < 0)) throw new Error(`${path}: migrate.max_calls must be a whole number >= 0`);
   return parsed as ServiceConfig;
 }
 

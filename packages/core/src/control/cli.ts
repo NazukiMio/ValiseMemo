@@ -14,6 +14,7 @@ import { validateTimezone } from '../retrieve/config.ts';
 import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
 import { privacySet, privacyShowService, serviceSetup, serviceStatus } from './service-cli.ts';
 import { iamCli, IamUsageError } from './iam-cli.ts';
+import { migrateCli, intakeCli, MigrateUsageError } from './migrate-cli.ts';
 
 // Minimal control plane CLI (06 §6.5): inspect, forget, export. Plain text, English labels, user content
 // printed as stored. Exit codes: 0 ok, 1 error (or aborted), 2 nothing matched.
@@ -55,6 +56,15 @@ export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (
   forget record <record_id>... [--yes]
   forget range [--from TIME] [--to TIME] [--yes]     (from inclusive, to exclusive)
   export [<dir>]                                     (no dir: JSON to stdout)
+  migrate pack --agent A --messages F [--cron F] [--memory PATH]... [--failures F] --out DIR
+                                                     write a migrate/v1 export directory (redacted by fixed rules)
+  migrate import <dir> --dry-run                     counts, redaction hits, estimated compile and cue calls, a confirm token
+  migrate import <dir> --confirm TOKEN [--after-use] import (records + intake); refused on a store in daily use without --after-use
+  migrate verify                                     records, compile progress, items, intake, redaction hits, checklist
+  migrate skill-path                                 where the migration skill (SKILL.md) is
+  intake list [--conflicts-only] [--status S|all] [--feed F]
+  intake accept <intake_id> [--kind K] [--gist TEXT] [--category C] [--private]
+  intake reject <intake_id>
   iam list                                           built-in principals, roles and policy groups (read-only)
   iam simulate <principal> <action> <item_id> [--surface S] [--topical] [--owner-proof proved|unproved|none]
                [--frame-blocks] [--strict-cloud] [--local] [--marked-source]   the decision and matching statements
@@ -130,6 +140,19 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
         'strict-cloud': { type: 'boolean' },
         local: { type: 'boolean' },
         'marked-source': { type: 'boolean' },
+        agent: { type: 'string' },
+        messages: { type: 'string' },
+        cron: { type: 'string' },
+        memory: { type: 'string', multiple: true },
+        failures: { type: 'string' },
+        out: { type: 'string' },
+        confirm: { type: 'string' },
+        'after-use': { type: 'boolean' },
+        'conflicts-only': { type: 'boolean' },
+        feed: { type: 'string' },
+        gist: { type: 'string' },
+        category: { type: 'string' },
+        private: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -138,8 +161,16 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
       io.out(USAGE);
       return values.help ? EXIT_OK : EXIT_ERROR;
     }
-    if (!['inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'setup', 'iam'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
+    if (!['inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'setup', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
     const storeArg = values.db ?? io.env.VALISE_DB ?? io.env.VALISE_STORE;
+    if (cmd === 'migrate' || cmd === 'intake') {
+      try {
+        return cmd === 'migrate' ? await migrateCli(storeArg, io, sub, rest, values) : intakeCli(storeArg, io, sub, rest, values);
+      } catch (e) {
+        if (e instanceof MigrateUsageError) throw new UsageError(e.message);
+        throw e;
+      }
+    }
     const sio = { out: io.out, err: io.err, env: io.env, ask: io.ask ?? (async () => '') };
     if (cmd === 'setup') return await serviceSetup(storeArg, sio);
     if (cmd === 'privacy' && sub === 'set') {

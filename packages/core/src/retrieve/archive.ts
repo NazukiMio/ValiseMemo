@@ -44,7 +44,10 @@ export function archiveLookup(db: Db, query: string, options: ArchiveLookupOptio
   const to = options.time_range?.to ?? Number.MAX_SAFE_INTEGER;
   const scoped = options.access;
   const rows = (db
-    .prepare('SELECT * FROM records WHERE ts >= ? AND ts <= ?')
+    // MIGRATE-1: a migration intake carrier (an old memory file paragraph or failure) is not searchable until the
+    // user accepts its intake entry (06 §6.4).
+    .prepare(`SELECT * FROM records WHERE ts >= ? AND ts <= ? AND NOT (source LIKE 'external:migrate-%' AND NOT EXISTS (
+      SELECT 1 FROM intake i WHERE i.record_id = records.record_id AND i.status = 'accepted'))`)
     .all(from, to) as unknown as RecordRow[])
     .filter((r) => !scoped || ((!scoped.recordIds || scoped.recordIds.has(r.record_id)) && scoped.canRead(r)))
     .map((r) => scoped?.visibleText ? { ...r, content: scoped.visibleText(r) } : r)

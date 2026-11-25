@@ -342,4 +342,15 @@ CREATE TABLE host_messages (
 CREATE INDEX host_messages_session ON host_messages(session_id);
 ALTER TABLE v2_turns ADD COLUMN handoff_record TEXT;
 `,
+  // MIGRATE-1: what a migration import already wrote, by a hash of the source line (never its text), so a re-import
+  // adds nothing. A forget keeps the hash with record_id NULL, so forgotten text is never imported again.
+  `
+CREATE TABLE migrate_imports (
+    hash        TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL CHECK (kind IN ('message','memory','failure')),
+    record_id   TEXT REFERENCES records(record_id) ON DELETE SET NULL,
+    created_ts  INTEGER NOT NULL
+) STRICT;
+CREATE INDEX migrate_imports_record ON migrate_imports(record_id);
+`,
 ];

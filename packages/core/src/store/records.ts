@@ -133,7 +133,8 @@ export function sessionDirectives(db: Db, sessionId: string): { staging_id: stri
     .all(sessionId) as unknown as { staging_id: string; directive: string }[];
 }
 
-export type EndReason = 'idle' | 'soft_tokens' | 'hard_tokens' | 'max_turns' | 'day_boundary' | 'user_new' | 'host_new';
+/** `migrated`: a session imported by `valise migrate import`, closed at its last message (MIGRATE-1). */
+export type EndReason = 'idle' | 'soft_tokens' | 'hard_tokens' | 'max_turns' | 'day_boundary' | 'user_new' | 'host_new' | 'migrated';
 
 export function closeSession(db: Db, sessionId: string, reason: EndReason, handoff?: string, hostRotated = false, endTs?: number): void {
   db.prepare(

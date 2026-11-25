@@ -9,7 +9,7 @@ import { currentTick } from './records.ts';
 
 export const EXPORT_TABLES = [
   'sessions', 'records', 'staging', 'items', 'item_evidence', 'intake', 'skills_index', 'embed_models',
-  'profile_snapshots', 'audit_log', 'injections', 'feedback', 'rewrite_queue', 'flags',
+  'profile_snapshots', 'audit_log', 'injections', 'feedback', 'rewrite_queue', 'flags', 'migrate_imports',
 ] as const;
 
 export type ExportData = Record<(typeof EXPORT_TABLES)[number], Record<string, unknown>[]> & { tick: number };

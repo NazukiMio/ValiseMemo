@@ -16,7 +16,7 @@
     "./store": "./src/store/db.ts"
   },
   "bin": { "valise": "bin/valise.mjs", "valised": "bin/valised.mjs" },
-  "files": ["src", "bin", "sidecar"],
+  "files": ["src", "bin", "sidecar", "skills"],
   "engines": { "node": ">=24" },
   "scripts": {
     "test": "node --test --experimental-sqlite --no-warnings 'test/**/*.test.ts'",

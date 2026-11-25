@@ -145,6 +145,8 @@ v0 的三档"日记本隐私模式"合并为上表中的"原始记录保留期"�
 
 未被处理的采集条目到期后转为 `expired`，不进入任何画像。
 
+从旧代理迁移（`valise migrate import`）时，旧记忆文件和失误记录同样以 `proposed` 状态、低信任进入 intake，用户用 `valise intake accept|reject` 逐条审阅后才生效。
+
 ## 6.5 用户控制面
 
 | 能力 | 说明 |

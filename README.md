@@ -162,6 +162,26 @@ pi -e "$PWD/packages/pi/index.ts"
 
 The extension reads `VALISE_STORE` (or `VALISE_DB`; default `~/.valisememo/pi-lab.db`). It adds the profile to Pi's system prompt and the turn's memory as the last message, records the assistant's replies and tool results, and leaves compile to the service, which uses the compile model in `valise.json` (not Pi's own model) and runs in the background after a session ends. `/memory last` or `/memory turn <n>` shows what was injected. If the service is down, Pi carries on without memory.
 
+## Migrate from your current agent
+
+Your current agent can hand its history to a new ValiseMemo store. Give it the skill at `packages/core/skills/migrate/SKILL.md` (`npx valise migrate skill-path` prints the path). The agent dumps its conversations, memory files and known memory failures, then packs them with `valise migrate pack`, which redacts by fixed rules (e-mail, IP, phone, account ids, handles, keys and tokens). Nothing in this step calls a model.
+
+```sh
+npx valise --db "$VALISE_DB" migrate import ./export --dry-run
+npx valise --db "$VALISE_DB" migrate import ./export --confirm TOKEN
+npx valise --db "$VALISE_DB" migrate verify
+```
+
+The dry run prints counts, redaction hits, the estimated compile calls and a confirm token. The import needs that token, or a `migrate.max_calls` cap in `valise.json` that covers the estimate. Conversations become records, keep their original times, and are compiled in the background like live turns. Strict privacy with a cloud model still holds sensitive records. Running the import again adds nothing new. Memory files and failures go to intake only. They are not recalled or compiled until you review them:
+
+```sh
+npx valise --db "$VALISE_DB" intake list --conflicts-only
+npx valise --db "$VALISE_DB" intake accept INTAKE_ID
+npx valise --db "$VALISE_DB" intake reject INTAKE_ID
+```
+
+`--conflicts-only` hides entries that a compiled item already says. Accepting a failure entry needs `--gist "the corrected fact"`. Import into a new store: a store already in daily use is refused unless you pass `--after-use`. Switching to the new profile is your step, and the old profile stays as it was.
+
 ## Inspect and forget
 
 ```sh

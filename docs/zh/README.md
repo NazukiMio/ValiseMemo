@@ -24,6 +24,26 @@ bash eval/harnesses/pi/run.sh --model provider/model
 
 把 `provider/model` 替换成 Pi 已配置的模型。启动器显式加载实验系统提示和 ValiseMemo 适配器。结束 Pi 会话后再查看库，让待处理的编译有机会完成。
 
+## 从当前代理迁移
+
+当前使用的代理可以把自己的历史交给新的 ValiseMemo 库。把 `packages/core/skills/migrate/SKILL.md` 里的技能交给它（`valise migrate skill-path` 会打印路径）。代理导出对话、记忆文件和已知的记忆失误，再用 `valise migrate pack` 打包。打包按固定规则脱敏：邮箱、IP、电话、账号、用户名、密钥和令牌。这一步不调用模型。
+
+```sh
+node packages/core/src/control/valise.ts --db "$VALISE_DB" migrate import ./export --dry-run
+node packages/core/src/control/valise.ts --db "$VALISE_DB" migrate import ./export --confirm TOKEN
+node packages/core/src/control/valise.ts --db "$VALISE_DB" migrate verify
+```
+
+试运行会打印条数、脱敏命中、预计的编译调用次数和一个确认码。正式导入需要这个确认码，或者 `valise.json` 里的 `migrate.max_calls` 足以覆盖预计次数。对话会成为原始记录，保留原来的时间，并像正常对话一样在后台编译。严格隐私模式配合云端模型时，敏感记录照样会被扣住。重复导入不会新增内容。记忆文件和失误记录只进入 intake，审阅之前既不会被召回，也不会被编译：
+
+```sh
+node packages/core/src/control/valise.ts --db "$VALISE_DB" intake list --conflicts-only
+node packages/core/src/control/valise.ts --db "$VALISE_DB" intake accept INTAKE_ID
+node packages/core/src/control/valise.ts --db "$VALISE_DB" intake reject INTAKE_ID
+```
+
+`--conflicts-only` 会隐藏已编译条目已经覆盖的内容。接受失误记录时要用 `--gist "更正后的事实"` 写明正确内容。请导入到新库：已在日常使用的库会被拒绝，除非加上 `--after-use`。切换到新配置由你自己操作，旧配置保持原样。
+
 ## 查看和遗忘
 
 ```sh
