@@ -6,7 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { type Db, getFlag, openStore } from '../store/db.ts';
 import { pendingExperienceUserTurns } from '../compile/experience.ts';
 import { CUE_STATE_FLAG } from '../compile/cues.ts';
-import { COMPILE_STATE_FLAG, compileRoute } from '../service/batch-compile.ts';
+import { COMPILE_STATE_FLAG, compileRoute, LOCAL_ROUTE_FLAG, localRegistration, localRegistrationAt, routeFingerprint, routeProblem } from '../service/batch-compile.ts';
 import { callService } from '../service/client.ts';
 import { budgetStatusLines, compileConfigured, effectiveCues, loadServiceConfig, saveServiceConfig, serviceConfigPath, type ServiceConfig } from '../service/config.ts';
 import { socketPathFor } from '../service/paths.ts';
@@ -44,20 +44,20 @@ function policyText(policy: string, careTokens: number): string {
 }
 
 /** Where the compile route runs, as the compile and cue passes see it (not the assistant's model). */
-function compileWhere(cfg: ServiceConfig, env: Record<string, string | undefined>): 'local' | 'cloud' | null {
+function compileWhere(cfg: ServiceConfig, env: Record<string, string | undefined>, registered: string | null = null): 'local' | 'cloud' | null {
   try {
-    return compileRoute(cfg.compile, env)?.location ?? null;
+    return compileRoute(cfg.compile, env, registered)?.location ?? null;
   } catch {
     return null;
   }
 }
 
 /** What `privacy show` prints: every line is derived from the resolved preset and config, never from a fixed table. */
-export function privacyLines(cfg: ServiceConfig, preset: ResolvedPreset, env: Record<string, string | undefined> = {}): string[] {
+export function privacyLines(cfg: ServiceConfig, preset: ResolvedPreset, env: Record<string, string | undefined> = {}, registered: string | null = null): string[] {
   const v = preset.values;
   const src = (k: keyof typeof v) => (preset.overridden.includes(k) ? 'valise.json' : `preset ${preset.name}`);
   const care = v.main_policy !== 'care' ? 'off (no care area under this policy)' : v.care_tokens > 0 ? `${v.care_tokens} tokens` : 'off (0 tokens)';
-  const where = compileWhere(cfg, env);
+  const where = compileWhere(cfg, env, registered);
   const hosts = Object.entries(cfg.agents ?? {}).filter(([, o]) => o?.main_policy).map(([agent]) => agent);
   return [
     `preset:        ${preset.name}${preset.defaulted ? ' (default)' : ''}`,
@@ -65,10 +65,10 @@ export function privacyLines(cfg: ServiceConfig, preset: ResolvedPreset, env: Re
     `private memories reach the assistant: ${policyText(v.main_policy, v.care_tokens)}   (${src('main_policy')})`,
     ...hosts.map((agent) => `  host ${agent}: ${policyText(agentOptions(cfg, agent).main_policy, v.care_tokens)}   (valise.json agents.${agent})`),
     `care area:     ${care}   (${src('care_tokens')})`,
-    `compile model: ${where === null ? 'not set (memories are kept as raw text)' : `sees what you say, private things included; ${where === 'local' ? 'it runs on this machine, so private memories also get "applies when" cues' : 'a cloud provider, so private memories get no "applies when" cues'}`}`,
+    `compile model: ${where === null ? (compileConfigured(cfg) ? `not usable: ${routeProblem(cfg.compile, env) ?? 'the route is rejected'}` : 'not set (memories are kept as raw text)') : `sees what you say, private things included; ${where === 'local' ? 'you registered it as local, so private memories also get "applies when" cues' : 'treated as a cloud provider (valise model local to register a local model), so private memories get no "applies when" cues'}`}`,
     `extra calls:   cues ${v.cues ? 'on' : 'off'} (${src('cues')}), use pass ${v.use ? 'on' : 'off'} (${src('use')})`,
     `forget:        ${v.forget_mode === 'keepsake' ? 'keepsake' : 'simple'} (${src('forget_mode')}): ${FORGET_TEXT[v.forget_mode]}`,
-    'where memories go: into the assistant\'s context (and so to its model provider) and the compile model; never to subagents or other people.',
+    `where memories go: into the assistant's context (and so to its model provider)${where === null ? '' : ' and the compile model'}; never to subagents or other people.`,
   ];
 }
 
@@ -80,7 +80,7 @@ const FORGET_TEXT: Record<string, string> = {
 
 export function privacyShowService(store: string, io: ServiceIo): number {
   const cfg = loadServiceConfig(store);
-  for (const l of privacyLines(cfg, resolvePreset(cfg), io.env)) io.out(`${l}\n`);
+  for (const l of privacyLines(cfg, resolvePreset(cfg), io.env, localRegistrationAt(store))) io.out(`${l}\n`);
   io.out('\nChange it with `valise preset warm|careful|light`; `valise privacy explain` shows each category.\n');
   return 0;
 }
@@ -97,7 +97,8 @@ const CATEGORY_EXAMPLE: Record<string, string> = {
 export function privacyExplain(store: string, io: ServiceIo): number {
   const cfg = loadServiceConfig(store);
   const v = resolvePreset(cfg).values;
-  const local = compileWhere(cfg, io.env) === 'local';
+  const where = compileWhere(cfg, io.env, localRegistrationAt(store));
+  const local = where === 'local';
   for (const c of ['health', 'trauma', 'money', 'intimacy', 'others']) {
     const priv = c !== 'others';
     const inCare = priv && v.main_policy === 'care' && v.care_tokens > 0 && (c === 'health' || c === 'trauma');
@@ -107,7 +108,7 @@ export function privacyExplain(store: string, io: ServiceIo): number {
     io.out(`${c}  e.g. "${CATEGORY_EXAMPLE[c]}"\n`);
     io.out(`  stored:     ${priv ? 'private' : 'open'}\n`);
     io.out(`  assistant:  ${when}\n`);
-    io.out(`  cues:       ${!v.cues ? 'off' : priv && !local ? 'none (private, cloud route)' : 'yes'}\n`);
+    io.out(`  cues:       ${where === null ? 'none (no compile model)' : !v.cues ? 'off' : priv && !local ? 'none (private, cloud route)' : 'yes'}\n`);
     io.out(`  subagents:  ${priv ? 'never' : 'only what the assistant passes on'}\n`);
   }
   io.out('Boundaries and standing instructions you state are also in the care area when it is on. Per-host policies: valise privacy show.\n');
@@ -184,10 +185,10 @@ export async function serviceStatus(store: string, io: ServiceIo): Promise<numbe
     io.out(`preset:   ${preset.name}${preset.defaulted ? ' (default)' : ''}${preset.overridden.length ? `  overrides ${preset.overridden.join(', ')}` : ''}  (valise privacy show)\n`);
     for (const line of hostLines(db)) io.out(line);
     const degraded: string[] = [];
-    const route = compileRoute(cfg.compile, io.env);
+    const route = compileRoute(cfg.compile, io.env, localRegistration(db));
     const state = parseState(getFlag(db, COMPILE_STATE_FLAG));
     if (!compileConfigured(cfg)) degraded.push('compile off (not configured): new facts are kept as raw text only');
-    else if (!route) degraded.push('compile off: the route is rejected or the key variable is not set here');
+    else if (!route) degraded.push(`compile off: ${routeProblem(cfg.compile, io.env) ?? 'the route is rejected'}`);
     else if (state?.state === 'failed') degraded.push(`compile failing (${state.error ?? 'error'})`);
     else if (state?.state === 'held') degraded.push(`compile held: a host is in shadow mode (${state.error ?? 'shadow'}); its turns compile once it is active`);
     if (!cfg.embedding) degraded.push('recall is lexical only (no embeddings configured)');
@@ -245,8 +246,10 @@ function compileStatus(db: Db, store: string, cfg: ServiceConfig, io: ServiceIo)
     host = '(invalid url)';
   }
   const keySet = c.api_key_env ? !!io.env[c.api_key_env]?.trim() : false;
-  io.out(`compile:  ${configured ? 'configured' : 'off'}  host ${host}  model ${c.model ?? '-'}  key variable ${c.api_key_env ?? '-'}` +
-    `${c.api_key_env ? (keySet ? ' (set in this shell)' : ' (not set in this shell; the daemon needs it in its environment)') : ''}\n`);
+  const registered = localRegistration(db);
+  const where = !configured ? '' : registered === routeFingerprint(c) ? '  location local (registered)' : registered ? '  location cloud (local registration void: the route changed)' : '  location cloud';
+  io.out(`compile:  ${configured ? 'configured' : 'off'}  host ${host}  model ${c.model ?? '-'}  key variable ${c.api_key_env ?? (configured ? 'none (keyless)' : '-')}` +
+    `${c.api_key_env ? (keySet ? ' (set in this shell)' : ' (not set in this shell; the daemon needs it in its environment)') : ''}${where}\n`);
   const state = parseState(getFlag(db, COMPILE_STATE_FLAG));
   const pending = pendingExperienceUserTurns(db, {});
   io.out(`          last state ${state ? `${state.state}${state.error ? ` (${state.error})` : ''}${state.ts ? ` at ${new Date(state.ts * 1000).toISOString()}` : ''}` : '-'}` +
@@ -295,7 +298,7 @@ export async function serviceSetup(storeArg: string | undefined, io: ServiceIo):
     c.base_url = url;
     c.model = (await io.ask(`  model [${c.model ?? ''}]: `)).trim() || c.model;
     for (;;) {
-      const name = (await io.ask(`  name of the environment variable that holds the API key (not the key) [${c.api_key_env ?? ''}]: `)).trim() || c.api_key_env;
+      const name = (await io.ask(`  name of the environment variable that holds the API key (not the key; Enter for none) [${c.api_key_env ?? ''}]: `)).trim() || c.api_key_env;
       if (!name || /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
         c.api_key_env = name;
         break;
@@ -303,17 +306,104 @@ export async function serviceSetup(storeArg: string | undefined, io: ServiceIo):
       io.out('  That does not look like a variable name. Enter a name such as MY_COMPILE_KEY, never the key itself.\n');
     }
   }
+  let local: boolean | null = null;
+  if (url) {
+    const a = (await io.ask('  Does this endpoint run the model on this machine or one you control (not a gateway to a cloud\n' +
+      '  provider)? Private memories then also go to it. [y/N]: ')).trim().toLowerCase();
+    local = a === 'y' || a === 'yes';
+  }
   const next: ServiceConfig = { ...cfg, preset, compile: Object.fromEntries(Object.entries(c).filter(([, v]) => v !== undefined && v !== '')) };
   if (!Object.keys(next.compile!).length) delete next.compile;
   const path = saveServiceConfig(store, next);
   const db = openStore(store);
   try {
     if (preset !== current || cfg.preset === undefined) tx(db, () => audit(db, 'user', 'preset_set', 'privacy', { preset: cfg.preset ?? null }, { preset }));
+    if (local !== null) {
+      tx(db, () => {
+        if (local) db.prepare('INSERT INTO flags(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value').run(LOCAL_ROUTE_FLAG, routeFingerprint(next.compile));
+        else db.prepare('DELETE FROM flags WHERE name = ?').run(LOCAL_ROUTE_FLAG);
+        audit(db, 'user', 'compile_location_set', 'privacy', undefined, { local });
+      });
+    }
   } finally {
     db.close();
   }
-  io.out(`\nSaved ${path}: preset ${preset}${compileConfigured(next) ? '' : ', compile off until an endpoint, model and key variable are set'}.\n`);
+  io.out(`\nSaved ${path}: preset ${preset}${compileConfigured(next) ? `, compile model ${local ? 'registered as local' : 'treated as cloud'}` : ', compile off until an endpoint and a model are set'}.\n`);
   await reloadDaemon(store, io);
   io.out(`Check with: valise --db ${store} status\n`);
+  return 0;
+}
+
+export interface ModelIo extends ServiceIo {
+  confirm(prompt: string): Promise<boolean>;
+}
+
+/**
+ * `valise model [local|cloud] [--yes]` (C4): which compile route the store uses and whether it counts as local. Only a
+ * person decides "local": it is registered for exactly this endpoint, model and key variable, and voided by any change.
+ */
+export async function modelCommand(store: string, sub: string | undefined, yes: boolean, io: ModelIo): Promise<number> {
+  const cfg = loadServiceConfig(store);
+  const c = cfg.compile;
+  const db = openStore(store);
+  try {
+    const registered = localRegistration(db);
+    const fp = routeFingerprint(c);
+    if (sub === undefined) {
+      if (!compileConfigured(cfg)) {
+        io.out('compile model: not set (valise setup)\n');
+        return 0;
+      }
+      let host = '(invalid url)';
+      try {
+        host = new URL(c!.base_url!).host;
+      } catch {
+        // shown as invalid
+      }
+      io.out(`compile model: ${c!.model} at ${host}, key ${c!.api_key_env ? `variable ${c!.api_key_env}` : 'none (keyless)'}\n`);
+      io.out(`location:      ${registered === fp ? 'local (registered by you)' : registered ? 'cloud (your local registration was for a different endpoint, model or key variable; run valise model local again)' : 'cloud (default; valise model local if it runs on this machine or one you control)'}\n`);
+      const problem = routeProblem(c, io.env);
+      if (problem) io.out(`not usable:    ${problem}\n`);
+      return 0;
+    }
+    if (sub === 'cloud') {
+      tx(db, () => {
+        db.prepare('DELETE FROM flags WHERE name = ?').run(LOCAL_ROUTE_FLAG);
+        audit(db, 'user', 'compile_location_set', 'privacy', { local: registered === fp }, { local: false });
+      });
+      io.out('compile model: treated as cloud (logged)\n');
+      await reloadDaemon(store, io);
+      return 0;
+    }
+    if (sub !== 'local') {
+      io.err('model takes no argument, "local" or "cloud"\n');
+      return 1;
+    }
+    if (!compileConfigured(cfg)) {
+      io.err('no compile model is set: run valise setup first\n');
+      return 1;
+    }
+    let host = c!.base_url!;
+    try {
+      host = new URL(c!.base_url!).host;
+    } catch {
+      // keep the raw value
+    }
+    io.out(`Registering ${c!.model} at ${host} as a LOCAL model means private memories and their "applies when" cues are\n` +
+      'sent to it, and with privacy_mode strict it compiles sensitive records too. Say yes only if the model itself runs on\n' +
+      'this machine or one you control, not if this address is a gateway or proxy to a cloud provider.\n');
+    if (!yes && !(await io.confirm(`Does ${host} run the model on a machine you control? [y/N] `))) {
+      io.out('Not registered. The model stays treated as cloud.\n');
+      return 1;
+    }
+    tx(db, () => {
+      db.prepare('INSERT INTO flags(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value').run(LOCAL_ROUTE_FLAG, fp);
+      audit(db, 'user', 'compile_location_set', 'privacy', { local: registered === fp }, { local: true, host, model: c!.model });
+    });
+    io.out('compile model: registered as local (logged). Changing the endpoint, model or key variable voids it.\n');
+  } finally {
+    db.close();
+  }
+  await reloadDaemon(store, io);
   return 0;
 }

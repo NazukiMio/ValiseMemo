@@ -66,6 +66,13 @@ valise.json); after `preset careful` the assistant line says "only when the conv
 care area is off; `privacy explain` lists health, trauma, money, intimacy, others with an example each; `--help` lists
 at most 8 everyday commands and points to `valise help advanced`. No "standard", "unconfirmed" or old level table.
 
+**F5b Compile location registration.** With `"compile":{"base_url":"http://127.0.0.1:9/v1","model":"m"}` in
+`$VP/valise.json`: `status`, then `model local </dev/null`, `model local --yes`, `model`, edit `model` to `"m2"`,
+`model` again, `model cloud`.
+Expect: `key variable none (keyless)` and `location cloud` before registration (loopback is not trusted by itself);
+without `--yes` it asks and registers nothing; after `--yes` `location local (registered)`; after the model change
+`location cloud (local registration void: the route changed)`; `doctor --db` passes the route as cloud.
+
 **F6 Fail-open when the service cannot start.**
 ```sh
 VALISE_STORE=/dev/null/x/memory.db VALISE_HOOK_CONNECT_MS=300 hook '{"hook_event_name":"UserPromptSubmit","session_id":"s2","prompt":"hi"}'

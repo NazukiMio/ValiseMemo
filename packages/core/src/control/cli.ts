@@ -10,7 +10,7 @@ import { approveItem, getItem, updateItem, type Visibility } from '../store/item
 import { localParts } from '../retrieve/time.ts';
 import { validateTimezone } from '../retrieve/config.ts';
 import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
-import { presetCommand, privacyExplain, privacySet, privacyShowService, serviceSetup, serviceStatus } from './service-cli.ts';
+import { modelCommand, presetCommand, privacyExplain, privacySet, privacyShowService, serviceSetup, serviceStatus } from './service-cli.ts';
 import { iamCli, IamUsageError } from './iam-cli.ts';
 import { migrateCli, intakeCli, MigrateUsageError } from './migrate-cli.ts';
 import { runDoctor, formatDoctor, doctorExitCode } from './doctor.ts';
@@ -44,11 +44,13 @@ Everyday:
   forget item <item_id> [--yes]  forget one memory (shows what goes first)
   doctor                         can this machine run it? (exit 1 on a failure)
 
-More commands: valise help advanced`;
+More commands: valise help advanced
+`;
 
 export const ADVANCED_USAGE = `Advanced (valise [--db <path>] [--tz <zone>] <command>):
 
   mcp                                                stdio MCP server (memory_search, memory_remember, memory_forget)
+  model [local|cloud] [--yes]                        the compile model; register it as local (only if it runs on a machine you control)
   inspect items [--partition P] [--kind K] [--status S] [--text T] [--visibility open|private|sealed] [--limit N]
   inspect item <item_id>
   inspect injection <injection_id>
@@ -81,7 +83,8 @@ Every setting a preset makes can also be set in valise.json next to the store (p
 compile.use, budgets.*, forget.mode); an explicit key wins over the preset.
 
 TIME is epoch seconds, YYYY-MM-DD (start of that day) or YYYY-MM-DDTHH:MM[:SS] (local time), both in
---tz, else VALISE_TZ, else the system time zone; or an ISO date-time with Z or +HH:MM (that instant).`;
+--tz, else VALISE_TZ, else the system time zone; or an ISO date-time with Z or +HH:MM (that instant).
+`;
 
 class UsageError extends Error {}
 
@@ -175,7 +178,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
       io.out(sub === 'advanced' ? ADVANCED_USAGE : USAGE);
       return EXIT_OK;
     }
-    if (!['preset', 'inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'doctor', 'setup', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
+    if (!['model', 'preset', 'inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'doctor', 'setup', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
     const storeArg = values.db ?? io.env.VALISE_DB ?? io.env.VALISE_STORE;
     if (cmd === 'migrate' || cmd === 'intake') {
       try {
@@ -192,6 +195,10 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
     }
     const sio = { out: io.out, err: io.err, env: io.env, ask: io.ask ?? (async () => '') };
     if (cmd === 'setup') return await serviceSetup(storeArg, sio);
+    if (cmd === 'model') {
+      if (!storeArg || !existsSync(storeArg)) throw new UsageError('model needs an existing store: pass --db <path> or set VALISE_DB');
+      return await modelCommand(storeArg, sub, !!values.yes, { ...sio, confirm: io.confirm });
+    }
     if (cmd === 'privacy' || cmd === 'preset') {
       if (!storeArg) throw new UsageError(`${cmd} needs a store: pass --db <path> or set VALISE_DB`);
       if (!existsSync(storeArg)) throw new UsageError(`store not found: ${storeArg} (run valise setup first)`);

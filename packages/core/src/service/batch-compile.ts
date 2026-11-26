@@ -5,7 +5,10 @@
 // `prepareExperienceBatch` / `applyExperienceBatch` (compile/experience.ts) are used unchanged.
 
 import { applyExperienceBatch, pendingExperienceUserTurns, prepareExperienceBatch, skipExperienceTurn, type PreparedExperienceBatch } from '../compile/experience.ts';
-import { type Db, setFlag } from '../store/db.ts';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { type Db, getFlag, setFlag } from '../store/db.ts';
 import type { ModelLocation, RetrieveConfig } from '../retrieve/config.ts';
 import { recordCuePass, runCuePass, type CuePassResult } from '../compile/cues.ts';
 import { recordUsePass, runUsePass, type UsePassResult } from '../compile/use.ts';
@@ -34,8 +37,59 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const num = (v: unknown, d: number) => (v === undefined || v === null ? d : Number(v));
 
-/** Same acceptance rules as Hermes `_compile_route`; null means compile stays off. Never returns a key to print. */
-export function compileRoute(cfg: CompileRouteConfig | undefined, env: Record<string, string | undefined>): CompileRoute | null {
+/**
+ * The route's identity for a local registration: base URL, model and key variable name (never the key). Any change
+ * to one of them gives another fingerprint, so a registration does not carry over to a changed route.
+ */
+export function routeFingerprint(cfg: CompileRouteConfig | undefined): string {
+  const base = String(cfg?.base_url ?? '').trim().replace(/\/+$/, '');
+  return createHash('sha256').update(`${base}\n${cfg?.model ?? ''}\n${cfg?.api_key_env ?? ''}`).digest('hex').slice(0, 16);
+}
+
+export const LOCAL_ROUTE_FLAG = 'compile_local_route';
+
+/** The fingerprint the user registered as a local model (`valise model local`), or null. */
+export function localRegistration(db: Db): string | null {
+  return getFlag(db, LOCAL_ROUTE_FLAG) ?? null;
+}
+
+/** The same, read without migrating or writing (doctor, status before a store is in use). */
+export function localRegistrationAt(store: string): string | null {
+  if (!existsSync(store)) return null;
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(store, { readOnly: true });
+    return (db.prepare('SELECT value FROM flags WHERE name = ?').get(LOCAL_ROUTE_FLAG) as { value: string } | undefined)?.value ?? null;
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+/** Why a configured route is not used, in words for status and doctor; null when it is usable. */
+export function routeProblem(cfg: CompileRouteConfig | undefined, env: Record<string, string | undefined>): string | null {
+  if (!cfg?.base_url || !cfg.model) return 'not configured: set an endpoint and a model (valise setup)';
+  let url: URL;
+  try {
+    url = new URL(cfg.base_url);
+  } catch {
+    return `the endpoint ${JSON.stringify(cfg.base_url)} is not a URL`;
+  }
+  if (url.username || url.password || url.search || url.hash) return 'the endpoint must not carry a user, password, query or fragment';
+  if (!(url.protocol === 'https:' || (LOOPBACK.has(url.hostname) && url.protocol === 'http:'))) return 'the endpoint must be https, or http on this machine (127.0.0.1, ::1, localhost)';
+  if (cfg.api_key_env && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(cfg.api_key_env)) return `api_key_env ${JSON.stringify(cfg.api_key_env)} is not a variable name`;
+  if (cfg.api_key_env && !(env[cfg.api_key_env] ?? '').trim()) return `the key variable ${cfg.api_key_env} is not set here (the service needs it in its environment)`;
+  return null;
+}
+
+/**
+ * Same acceptance rules as Hermes `_compile_route`; null means compile stays off. Never returns a key to print.
+ * C4: the key variable is optional (a local model or a local gateway that holds the provider keys needs none; then no
+ * Authorization header is sent). The route is `cloud` unless the user registered exactly this route as local: the
+ * address alone never decides it, since a loopback gateway can forward to a cloud provider.
+ */
+export function compileRoute(cfg: CompileRouteConfig | undefined, env: Record<string, string | undefined>, registeredLocal: string | null = null): CompileRoute | null {
   validateCompileRoute(cfg);
   const route = cfg ?? {};
   let parsed: URL;
@@ -50,11 +104,15 @@ export function compileRoute(cfg: CompileRouteConfig | undefined, env: Record<st
   if (!host || !(parsed.protocol === 'https:' || (loopback && parsed.protocol === 'http:'))) return null;
   const model = route.model;
   const keyName = route.api_key_env;
-  const key = typeof keyName === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(keyName) ? (env[keyName] ?? '').trim() : '';
-  if (typeof model !== 'string' || !model.trim() || !key) return null;
+  if (typeof model !== 'string' || !model.trim()) return null;
+  let key = '';
+  if (keyName !== undefined && keyName !== '') {
+    key = typeof keyName === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(keyName) ? (env[keyName] ?? '').trim() : '';
+    if (!key) return null;
+  }
   return {
     base_url: String(route.base_url), model, key,
-    location: loopback ? 'local' : 'cloud',
+    location: registeredLocal !== null && registeredLocal === routeFingerprint(cfg) ? 'local' : 'cloud',
     timeout: clamp(num(route.timeout_seconds, 120), 1, 600),
     delay: Math.max(0, num(route.delay_seconds, 30)),
     attempts: clamp(Math.trunc(num(route.retry_attempts, 3)), 1, 6),
@@ -135,7 +193,7 @@ export async function compileJson(route: CompileRoute, request: { system: string
   const res = await fetchImpl(url, {
     method: 'POST',
     redirect: 'error',
-    headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${route.key}` },
+    headers: { 'content-type': 'application/json', accept: 'application/json', ...(route.key && { authorization: `Bearer ${route.key}` }) },
     body: JSON.stringify(batchRequestBody(route, request)),
     signal: AbortSignal.timeout(route.timeout * 1000),
   });

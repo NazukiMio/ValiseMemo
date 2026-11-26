@@ -37,7 +37,7 @@ export interface PresetInfo {
 export const PRESETS: Record<PresetName, PresetInfo> = {
   warm: {
     name: 'warm',
-    summary: 'Default. Remembers what matters about you and uses it: confirmed health, boundaries and standing instructions stay in view (as many as a 150-token care area holds); other private things come up when your message touches them.',
+    summary: 'Default. Remembers what matters about you and uses it: confirmed health, boundaries and standing instructions stay in view (as many as a 150-token care area holds); other private things come up when your message touches them. Forget will keep a notebook copy only you can open (today it deletes).',
     tradeoff: 'Most helpful. A private memory can now and then show up when it was not needed; two extra model calls per compile batch.',
     values: { main_policy: 'care', care_tokens: 150, cues: true, use: true, profile_tokens: 800, turn_tokens: 1500, forget_mode: 'keepsake' },
   },

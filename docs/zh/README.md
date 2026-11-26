@@ -36,7 +36,7 @@ npx valise doctor
 | 整理模型 | 关，直到设好端点、模型和密钥变量名 | 之前新事实只存成原文，不会被召回 |
 | `compile_min_turns`、空闲整理、空闲退出 | 2 个用户回合、120 秒、600 秒 | 整理等对话停顿；服务空闲后退出 |
 | 向量召回 | 关（在 `valise.json` 加 `embedding` 块开启） | 关时只有字面召回。开启后本地模型做嵌入，需要装了 torch 的 Python |
-| `agents.hermes.model_location` | `cloud` | 云端模型看不到私密段；只有 Hermes 的模型确实在本机时才改成 `local` |
+| `agents.<宿主>.model_location` | `cloud` | 助理自己的模型在哪里运行。设为 `cloud` 时，记忆工具（`memory_view`、`archive_lookup`）不返回私密内容；每轮注入的记忆两种设置下一样。只有宿主的模型确实在本机时才改成 `local` |
 
 `valise --help` 列出日常命令，`valise help advanced` 列出其余命令。
 
@@ -66,7 +66,7 @@ npx valise hermes init --profile-dir "$VALISE_PROFILE"
 npx valise --db "$VALISE_PROFILE/valisememo/memory.db" setup
 ```
 
-`setup` 先问预设（回车保持 `warm`），再问整理模型的端点（HTTPS，或回环地址的 HTTP；回车表示以后再设），填了端点才会接着问 `model` 和**存放密钥的环境变量名**。密钥本身不写进任何文件，请放进那个变量里（在环境中，或 Hermes 的 `.env` 里）；插件只把这一个变量传给服务。其余服务设置（预算、`embedding`、`timezone`、`compile.use`、`compile.cues`、`agents.hermes.model_location`）都在 `valisememo/valise.json` 里，不在 `config.yaml`。
+`setup` 先问预设（回车保持 `warm`），再问整理模型的端点（HTTPS，或回环地址的 HTTP；回车表示以后再设），填了端点才会接着问 `model` 和**存放密钥的环境变量名**。密钥本身不写进任何文件，请放进那个变量里（在环境中，或 Hermes 的 `.env` 里）；插件只把这一个变量传给服务。本地模型不需要密钥时，在密钥那一问直接回车。填了端点后还会问一句：这个端点是否在本机或你自己控制的机器上运行。只有你答“是”，这条路由（端点、模型、密钥变量名三者）才登记为本地；否则一律当作云端，回环地址也一样。三者改动任何一项，登记作废。之后可用 `valise model` 查看，`valise model local` 登记当前路由（会先确认），`valise model cloud` 取消登记。其余服务设置（预算、`embedding`、`timezone`、`compile.use`、`compile.cues`、`agents.hermes.model_location`）都在 `valisememo/valise.json` 里，不在 `config.yaml`。
 
 影子模式下，即使设了整理路由，也不会有任何内容发给整理模型：只要有影子宿主存在未整理的回合，服务就扣住批量整理、线索和使用判断，`valise status` 会显示 `compile held`。
 

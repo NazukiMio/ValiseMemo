@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  batchRequestBody, BatchDriver, COMPILE_STATE_FLAG, compileJson, compileRoute, CompileLengthError, IncompleteBatchResponse, type CompileRoute,
+  batchRequestBody, BatchDriver, COMPILE_STATE_FLAG, compileJson, compileRoute, routeFingerprint, CompileLengthError, IncompleteBatchResponse, type CompileRoute,
 } from '../../src/service/batch-compile.ts';
 import { getFlag, openStore, setFlag, type Db } from '../../src/store/db.ts';
 import { appendRecord, openSession } from '../../src/store/records.ts';
@@ -61,9 +61,19 @@ test('route rule: https or loopback http, no credentials/query/fragment, key by 
   assert.equal(compileRoute({ ...base, base_url: 'https://compile.example.test/v1', api_key_env: 'MISSING_KEY' }, ENV), null);
   assert.equal(compileRoute({ ...base, base_url: 'https://compile.example.test/v1', api_key_env: 'bad-name' }, ENV), null);
   assert.equal(compileRoute({ base_url: 'https://compile.example.test/v1', api_key_env: 'TEST_COMPILE_KEY' }, ENV), null, 'no model');
-  assert.equal(compileRoute({ ...base, base_url: 'http://127.0.0.1:8080/v1' }, ENV)!.location, 'local');
-  assert.equal(compileRoute({ ...base, base_url: 'http://localhost:8080/v1' }, ENV)!.location, 'local');
-  assert.equal(compileRoute({ ...base, base_url: 'https://compile.example.test/v1' }, ENV)!.location, 'cloud');
+  // C4: the address never decides "local"; only the user's registration of exactly this route does.
+  const loop = { ...base, base_url: 'http://127.0.0.1:8080/v1' };
+  assert.equal(compileRoute(loop, ENV)!.location, 'cloud', 'a loopback gateway may forward to a cloud provider');
+  assert.equal(compileRoute(loop, ENV, routeFingerprint(loop))!.location, 'local');
+  assert.equal(compileRoute({ ...loop, model: 'other' }, ENV, routeFingerprint(loop))!.location, 'cloud', 'another model voids it');
+  assert.equal(compileRoute({ ...loop, base_url: 'http://localhost:8080/v1' }, ENV, routeFingerprint(loop))!.location, 'cloud', 'another address voids it');
+  assert.equal(compileRoute({ ...loop, api_key_env: undefined }, ENV, routeFingerprint(loop))!.location, 'cloud', 'another key variable voids it');
+  const https = { ...base, base_url: 'https://lan-box.example.test/v1' };
+  assert.equal(compileRoute(https, ENV, routeFingerprint(https))!.location, 'local', 'a machine the user controls, registered');
+  // Keyless: allowed, and no key is read.
+  const keyless = compileRoute({ base_url: 'http://127.0.0.1:11434/v1', model: 'qwen' }, {});
+  assert.ok(keyless);
+  assert.equal(keyless.key, '');
   assert.equal(compileRoute({ ...base, base_url: 'https://compile.example.test/v1', retry_attempts: 99, timeout_seconds: 9999 }, ENV)!.attempts, 6);
 });
 
@@ -141,4 +151,16 @@ test('one reply fixture gives the pinned items, profile and watermark', async ()
   assert.match(snap, /回复用简体中文/);
   const last = (db.prepare('SELECT max(rowid) n FROM records').get() as { n: number }).n;
   assert.equal(Number(getFlag(db, 'compiled_through_rowid')), last);
+});
+
+test('a keyless route sends no Authorization header; a keyed one sends the key from the named variable', async () => {
+  const seen: (string | null)[] = [];
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    seen.push(new Headers(init.headers).get('authorization'));
+    return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{}' } }] }), { status: 200 });
+  }) as typeof fetch;
+  await compileJson(compileRoute({ base_url: 'http://127.0.0.1:11434/v1', model: 'qwen' }, {})!, { system: 's', user: 'u' }, fetchImpl);
+  await compileJson(compileRoute({ base_url: 'https://compile.example.test/v1', model: 'm', api_key_env: 'TEST_COMPILE_KEY' }, ENV)!, { system: 's', user: 'u' }, fetchImpl);
+  assert.equal(seen[0], null);
+  assert.equal(seen[1], `Bearer ${ENV.TEST_COMPILE_KEY}`);
 });

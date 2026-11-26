@@ -22,6 +22,10 @@
 - The care area alternates conditions (health, trauma) with boundaries and directives and skips a line that does not
   fit instead of stopping, so a run of instructions no longer crowds out a condition such as depression. Budget stays
   150 tokens (warm); `budgets.care_tokens` sets it.
+- The compile model counts as local only when you register that exact route (`valise setup` asks; or
+  `valise model local`, logged). An unregistered route is treated as cloud, loopback addresses included; changing the
+  endpoint, model or key variable voids the registration. A local model may have no key (`api_key_env` empty): no
+  `Authorization` header is sent. `valise status` and `doctor` say which applies and why.
 - The service socket for a long store path now lives in `~/.valisememo/run/` (0700). A socket directory that is a
   symlink, belongs to another user, or (for the shared directories) is open to others is refused, and a client never
   talks to a socket another user owns.

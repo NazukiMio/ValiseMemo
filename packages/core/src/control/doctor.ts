@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, lstatSync 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { effectiveCues, compileConfigured, loadServiceConfig, serviceConfigPath, effectiveUse, type ServiceConfig } from '../service/config.ts';
-import { compileRoute } from '../service/batch-compile.ts';
+import { compileRoute, localRegistrationAt, routeProblem } from '../service/batch-compile.ts';
 import { resolveEmbedding, embedLoopback, loopbackEndpoint } from '../retrieve/embedding.ts';
 import { callService, connectService } from '../service/client.ts';
 import { socketPathFor } from '../service/paths.ts';
@@ -92,16 +92,16 @@ function configChecks(store: string, env: DoctorOptions['env']): { checks: Check
     return { checks, cfg: null };
   }
   checks.push({ name: 'config', status: 'pass', detail: existsSync(serviceConfigPath(store)) ? `valise.json is valid (${serviceConfigPath(store)})` : `no valise.json yet (defaults apply): ${serviceConfigPath(store)}` });
-  const c = cfg.compile;
   if (!compileConfigured(cfg)) {
-    checks.push({ name: 'compile route', status: 'warn', detail: 'compile is not configured: new facts are kept as raw text only', fix: 'run `valise setup`, or add compile.base_url, compile.model and compile.api_key_env to valise.json' });
+    checks.push({ name: 'compile route', status: 'warn', detail: 'compile is not configured: new facts are kept as raw text only', fix: 'run `valise setup` (an endpoint and a model; a key variable only if the endpoint needs one)' });
   } else {
-    const name = c!.api_key_env!;
-    const set = !!env[name]?.trim();
-    const route = compileRoute(cfg.compile, env);
-    if (!set) checks.push({ name: 'compile route', status: 'fail', detail: `key variable ${name} is not set in this shell (the daemon needs it in its environment)`, fix: `export ${name}=<your key> before starting the host, or change compile.api_key_env` });
-    else if (!route) checks.push({ name: 'compile route', status: 'fail', detail: `the route is rejected (check base_url and model); key variable ${name} is set`, fix: 'base_url must be an https URL (or loopback http for a local model)' });
-    else checks.push({ name: 'compile route', status: 'pass', detail: `${route.location} route, key variable ${name} is set; use pass ${effectiveUse(cfg) ? 'on' : 'off'}, cues ${effectiveCues(cfg) ? 'on (open items; private items only on a local route)' : 'off'}` });
+    const problem = routeProblem(cfg.compile, env);
+    const route = compileRoute(cfg.compile, env, localRegistrationAt(store));
+    const key = cfg.compile!.api_key_env ? `key variable ${cfg.compile!.api_key_env} is set` : 'no key (keyless)';
+    const keyName = cfg.compile!.api_key_env;
+    const fix = problem?.includes('key variable') && keyName ? `export ${keyName}=<your key> before starting the host, or change compile.api_key_env` : 'run `valise setup` again, or fix compile in valise.json';
+    if (problem || !route) checks.push({ name: 'compile route', status: 'fail', detail: problem ?? 'the route is rejected', fix });
+    else checks.push({ name: 'compile route', status: 'pass', detail: `${route.location === 'local' ? 'local (registered)' : 'cloud'} route, ${key}; use pass ${effectiveUse(cfg) ? 'on' : 'off'}, cues ${effectiveCues(cfg) ? `on (${route.location === 'local' ? 'private items too' : 'open items only'})` : 'off'}` });
   }
   return { checks, cfg };
 }

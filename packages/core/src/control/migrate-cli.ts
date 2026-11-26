@@ -8,7 +8,7 @@ import {
   confirmToken, estimateImport, importPlan, liveRecordCount, migrateStatus, MigrateFormatError, MigrateRefused, packMigration, parseExport, planImport,
 } from '../migrate/migrate.ts';
 import type { RetrieveConfig } from '../retrieve/config.ts';
-import { compileRoute } from '../service/batch-compile.ts';
+import { compileRoute, localRegistration } from '../service/batch-compile.ts';
 import { callService } from '../service/client.ts';
 import { effectiveCues, loadServiceConfig } from '../service/config.ts';
 import { privacyRetrieveConfig, privacyState } from '../service/privacy.ts';
@@ -36,7 +36,7 @@ function needStore(store: string | undefined, create = false): string {
 /** The compile config the daemon's driver uses (privacy level, zone, route location), for the estimate. */
 function compileConfigFor(db: Db, store: string, env: Record<string, string | undefined>) {
   const cfg = loadServiceConfig(store);
-  const route = compileRoute(cfg.compile, env);
+  const route = compileRoute(cfg.compile, env, localRegistration(db));
   let mode: Pick<RetrieveConfig, 'privacy_mode'>;
   try {
     mode = privacyRetrieveConfig(privacyState(db).level);

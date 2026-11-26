@@ -14,7 +14,7 @@ export const SERVICE_CONFIG_FILE = 'valise.json';
 export interface CompileRouteConfig {
   base_url?: string;
   model?: string;
-  /** Name of the environment variable that holds the key. */
+  /** Name of the environment variable that holds the key. Optional: a local model or gateway may need none. */
   api_key_env?: string;
   timeout_seconds?: number;
   /** Delay before a scheduled (non-forced) batch starts, as in the Hermes route. */
@@ -236,8 +236,8 @@ export function agentOptions(cfg: ServiceConfig, agent: string): ResolvedAgentOp
   return { model_location: loc, empty_time_line: o.empty_time_line ?? false, main_policy: o.main_policy ?? resolvePreset(cfg).values.main_policy };
 }
 
-/** Compile is on only when base_url, model and api_key_env are all set (P1 sheet §3). */
+/** Compile is configured when base_url and model are set; the key variable is optional (C4: keyless local routes). */
 export function compileConfigured(cfg: ServiceConfig): boolean {
   const c = cfg.compile;
-  return !!(c?.base_url && c.model && c.api_key_env);
+  return !!(c?.base_url && c.model);
 }

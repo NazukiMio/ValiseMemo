@@ -49,7 +49,7 @@ Advanced: every value a preset sets can be set in `valise.json` next to the stor
 | Compile model | off until an endpoint, model and key variable are set | Until then new facts stay as raw text and nothing is recalled from them |
 | `compile_min_turns`, idle compile, idle exit | 2 user turns, 120 s, 600 s | Compile waits for a pause; the service exits when idle |
 | Vector recall | off (add an `embedding` block to turn it on) | Without it, recall is lexical only. With it, a local model embeds text and needs a Python with torch |
-| `agents.hermes.model_location` | `cloud` | Private sections are stripped from what a cloud model sees; set `local` only when Hermes' model runs on this machine |
+| `agents.<host>.model_location` | `cloud` | Where the assistant's own model runs. With `cloud`, the memory tools (`memory_view`, `archive_lookup`) leave private content out; the memory injected each turn is the same either way. Set `local` only when the host's model runs on this machine |
 
 `valise --help` lists the everyday commands; `valise help advanced` lists the rest. Known gaps are in [docs/known-limitations.md](docs/known-limitations.md), and what changed is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -153,7 +153,8 @@ valise setup
 ```
 
 - Preset: `warm`, `careful` or `light` (see [Presets](#presets)); Enter keeps `warm`.
-- Compile model: an endpoint URL (HTTPS, or HTTP on loopback), then the `model` and the *name* of the variable that holds the key (`VALISE_COMPILE_API_KEY` above). Press Enter at the URL to set it up later. The key itself never goes into a file. Until a compile model is set, memory is kept as raw text only. The service reads the key from the environment Claude Code was started in.
+- Compile model: an endpoint URL (HTTPS, or HTTP on loopback), then the `model` and the *name* of the variable that holds the key (`VALISE_COMPILE_API_KEY` above). Press Enter at the URL to set it up later. The key itself never goes into a file. A local model that needs no key: press Enter at the key question. Until a compile model is set, memory is kept as raw text only. The service reads the key from the environment Claude Code was started in.
+- Where the compile model runs: setup asks whether the endpoint runs on this machine or one you control. Only a yes registers that exact route (endpoint, model, key variable) as local; otherwise it is treated as a cloud provider, loopback addresses included. Changing any of the three voids the registration. Later: `valise model` shows it, `valise model local` registers the current route (asks first), `valise model cloud` clears it.
 
 **3. Start Claude Code with the plugin:**
 
