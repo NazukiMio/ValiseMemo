@@ -105,6 +105,18 @@ test('Chinese quotes: a quoted value is masked whole; quoted CJK text or punctua
   for (const s of ['密码是：“忘了”', '密码是：「忘了」', '密码是：（不告诉你）', '密码＝“生日”', '密码是：。。。。']) assertKept(s);
 });
 
+test('review round 2: unclosed or mixed quotes, fullwidth letters and digits, ASCII-quoted CJK values are masked', () => {
+  for (const [s, out] of [
+    ['密码：“Abc12345', '密码：[REDACTED:secret-value]'],
+    ['password: “abc12345"', 'password: [REDACTED:secret-value]"'],
+    ['验证码：６６６６６６', '验证码：[REDACTED:secret-value]'],
+    ['密码：Ａｂｃ１２３４５', '密码：[REDACTED:secret-value]'],
+    ['password=abc１２３４５', 'password=[REDACTED:secret-value]'],
+    ['{"password": "张三1990abc"}', '{"password": "[REDACTED:secret-value]"}'],
+  ] as const) assert.equal(redact(s).text, out);
+  assertKept('密码是：“忘了');
+});
+
 test('english natural separator keeps plain words', () => {
   for (const s of ['the token is expired', 'my passphrase is long', 'the secret is out', 'my password is the same as before']) assertKept(s);
 });
@@ -315,5 +327,7 @@ test('C5 review: long runs of whitespace or key prefixes stay fast (no quadratic
   redact('密码' + ' '.repeat(40000) + '是' + ' '.repeat(40000) + 'x');
   redact('password is '.repeat(10000));
   redact('密码：“' + 'a'.repeat(80000));
+  redact('密码：“xx'.repeat(40000));
+  redact(' password: “ab'.repeat(20000));
   assert.ok(Date.now() - t < 500, `${Date.now() - t} ms`);
 });

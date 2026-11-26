@@ -35,7 +35,8 @@
   write-ahead log.
 - Redaction is now minimal: it masks only shapes that are certain (known key prefixes, private keys, JWTs, URL and
   header credentials, `key: value` / `key=value`, also with `是：`, `为：`, `is:` and `＝`, checksummed card and ID numbers). An unquoted
-  value stops at Chinese text, so the words after it stay; Chinese quotes `“”「」『』` are handled like ASCII ones. A
+  value stops at Chinese text and punctuation, so the words after it stay; Chinese quotes `“”「」『』` are handled like
+  ASCII ones, and Chinese-quoted Chinese text (`密码是：“忘了”`) is no value. A
   password written in prose (`我的密码是 …`, `my password is …`), a bare PIN, a seed phrase and a passport number are
   kept as written: the host already has them. A Luhn-valid number after "订单号", "order #" and the like is kept so the
   assistant can still look it up.
