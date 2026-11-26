@@ -58,9 +58,27 @@ function migrate(db: Db): void {
       db.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
     });
   } catch (e) {
-    if (!/duplicate column name|already exists/.test(String((e as Error).message))) throw e;
+    if (!/duplicate column name|already exists/.test(String((e as Error).message)) || !looksRewound(db)) throw e;
     tx(db, () => repairRewoundSchema(db));
   }
+}
+
+/** Evidence of the old race: a ValiseMemo store (its own tables) whose version is behind its schema, not a foreign file. */
+function looksRewound(db: Db): boolean {
+  if (userVersion(db) < 1) return false;
+  const has = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+  return has('clock') && has('flags') && has('records') && has('items');
+}
+
+/** A column definition as a migration wrote it (keeps CHECK and DEFAULT), else rebuilt from the reference table. */
+function columnDefinition(table: string, column: string, info: { type: string; notnull: number; dflt_value: string | null }): string {
+  const re = new RegExp(`ALTER TABLE ${table} ADD COLUMN ${column} ([^;]+);`);
+  for (const m of MIGRATIONS) {
+    const hit = re.exec(m);
+    if (hit) return hit[1]!.trim();
+  }
+  const notNull = info.notnull && info.dflt_value !== null ? ' NOT NULL' : '';
+  return `${info.type}${notNull}${info.dflt_value !== null ? ` DEFAULT ${info.dflt_value}` : ''}`;
 }
 
 /**
@@ -84,8 +102,7 @@ function repairRewoundSchema(db: Db): void {
       const cols = new Set((db.prepare(`PRAGMA table_info("${o.name}")`).all() as { name: string }[]).map((c) => c.name));
       for (const c of ref.prepare(`PRAGMA table_info("${o.name}")`).all() as { name: string; type: string; notnull: number; dflt_value: string | null }[]) {
         if (cols.has(c.name)) continue;
-        const notNull = c.notnull && c.dflt_value !== null ? ' NOT NULL' : '';
-        db.exec(`ALTER TABLE "${o.name}" ADD COLUMN "${c.name}" ${c.type}${notNull}${c.dflt_value !== null ? ` DEFAULT ${c.dflt_value}` : ''}`);
+        db.exec(`ALTER TABLE "${o.name}" ADD COLUMN "${c.name}" ${columnDefinition(o.name, c.name, c)}`);
       }
     }
     for (const o of objects.filter((o) => o.type === 'index' || o.type === 'trigger')) if (!has(o.type, o.name)) db.exec(o.sql);

@@ -2,7 +2,7 @@
 // Every call runs in one SQLite transaction (WAL) and is answered only after it commits, so an acknowledged turn
 // survives a crash or kill. Started on demand by any client; exits after an idle timeout.
 
-import { chmodSync, linkSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import { dirname, join, resolve } from 'node:path';
@@ -20,6 +20,8 @@ import { VectorChannel, type BackfillResult } from '../retrieve/vector.ts';
 const QUEUE_BYPASS = new Set(['hello', 'status', 'mcp.search']);
 
 export const PROTOCOL = 1;
+/** Under the hooks' 2.5 s connect timeout, so a cold start behind a stale lock still answers the first turn. */
+export const LOCK_WAIT_MS = 2000;
 
 export interface DaemonOptions {
   store: string;
@@ -30,7 +32,7 @@ export interface DaemonOptions {
   idleCompileSeconds?: number;
   /** Called when the daemon has closed (tests); the CLI entry exits the process instead. */
   onExit?: () => void;
-  /** How long to wait for a live lock owner's socket before treating it as hung (default 5000 ms). */
+  /** How long to wait for a live lock owner's socket before treating it as hung (default LOCK_WAIT_MS). */
   lockWaitMs?: number;
   /** Test clock: shifts Date.now and marks every audit row. Only test entries pass it; `bin/valised.mjs` never does. */
   clockOffsetSeconds?: number;
@@ -43,13 +45,34 @@ export interface RunningDaemon {
   close(): Promise<void>;
 }
 
+/** A live process of this user. A pid we may not signal (EPERM) belongs to another user, so it is not our daemon. */
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  } catch {
+    return false;
   }
+}
+
+function readLock(lock: string): { text: string; pid: number } | null {
+  try {
+    const text = readFileSync(lock, 'utf8');
+    let pid = 0;
+    try {
+      pid = Number(JSON.parse(text).pid) || 0;
+    } catch {
+      // Unreadable: only a lock from before the atomic write.
+    }
+    return { text, pid };
+  } catch {
+    return null;
+  }
+}
+
+/** True when the lock file still names this process. Cleanup touches the lock and socket only then. */
+function ownsLock(lock: string): boolean {
+  return readLock(lock)?.pid === process.pid;
 }
 
 function probe(socketPath: string): Promise<boolean> {
@@ -77,31 +100,48 @@ function createLock(lock: string, body: string): boolean {
 
 /**
  * Takes the per-store lock. Returns false if another live daemon owns the store. A lock whose pid is alive but whose
- * socket is not up yet belongs to a daemon that is still starting: wait for it (up to `waitMs`) instead of taking the
- * lock over, so two cold starts never run as two daemons. Only a dead pid, or one that never answers, is stale.
+ * socket is not up yet belongs to a daemon that is still starting: wait for it (up to `waitMs`). A stale lock (dead
+ * pid, or a live one that never answers) is moved aside atomically, so of several starters only one takes it over;
+ * a fresh lock moved by mistake is put back. The socket file is removed only by the new lock owner.
  */
 async function acquireLock(store: string, socketPath: string, waitMs: number): Promise<boolean> {
   const lock = lockPathFor(store);
   const body = JSON.stringify({ pid: process.pid, socket: socketPath });
-  for (let i = 0; i < 3; i++) {
-    if (createLock(lock, body)) return true;
-    if (await probe(socketPath)) return false;
-    let pid = 0;
-    try {
-      pid = Number(JSON.parse(readFileSync(lock, 'utf8')).pid);
-    } catch {
-      // Unreadable: only a lock from before the atomic write; treat it as stale.
+  for (let i = 0; i < 8; i++) {
+    if (createLock(lock, body)) {
+      if (await probe(socketPath)) {
+        rmSync(lock, { force: true }); // a daemon answers without a lock: leave it the store
+        return false;
+      }
+      if (process.platform !== 'win32') rmSync(socketPath, { force: true });
+      return true;
     }
-    if (pid && pid !== process.pid && alive(pid)) {
+    if (await probe(socketPath)) return false;
+    const seen = readLock(lock);
+    if (!seen) continue;
+    if (seen.pid && seen.pid !== process.pid && alive(seen.pid)) {
       const deadline = Date.now() + waitMs;
-      while (Date.now() < deadline && alive(pid)) {
+      while (Date.now() < deadline && alive(seen.pid)) {
         if (await probe(socketPath)) return false;
         await new Promise((r) => setTimeout(r, 50));
       }
       if (await probe(socketPath)) return false;
     }
-    rmSync(lock, { force: true });
-    if (process.platform !== 'win32') rmSync(socketPath, { force: true });
+    const aside = `${lock}.${process.pid}.stale`;
+    try {
+      renameSync(lock, aside);
+    } catch {
+      continue; // another starter moved or replaced it first
+    }
+    const moved = readFileSync(aside, 'utf8');
+    if (moved !== seen.text) {
+      try {
+        linkSync(aside, lock); // it was a fresh lock: put it back
+      } catch {
+        // a newer lock exists already
+      }
+    }
+    rmSync(aside, { force: true });
   }
   return false;
 }
@@ -120,7 +160,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
   const env = opts.env ?? process.env;
   const socketPath = socketPathFor(opts.store);
   if (process.platform !== 'win32') ensureSocketDir(dirname(socketPath));
-  if (!(await acquireLock(opts.store, socketPath, opts.lockWaitMs ?? 5000))) return null;
+  if (!(await acquireLock(opts.store, socketPath, opts.lockWaitMs ?? LOCK_WAIT_MS))) return null;
 
   const clockOffset = applyClockOffset(opts.clockOffsetSeconds);
   let cfg: ServiceConfig = loadServiceConfig(opts.store);
@@ -286,6 +326,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
   });
 
   let closing: Promise<void> | null = null;
+  let listening = false;
   const close = (): Promise<void> => {
     closing ??= (async () => {
       clearInterval(idleTimer);
@@ -293,11 +334,18 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
       closingVectors = true;
       driver.shutdown();
       await sidecar?.stop();
-      await new Promise<void>((r) => server.close(() => r()));
+      // Only our own lock and socket. A daemon that lost its lock (taken over while it hung) must not close its server:
+      // closing a Unix socket server unlinks its path, which by now is the new owner's socket. It stops listening when
+      // the process exits instead.
+      const owner = ownsLock(lockPathFor(opts.store));
+      if (owner || !listening) await new Promise<void>((r) => server.close(() => r()));
+      else server.unref();
       for (const s of sockets) s.destroy();
       if (db.isOpen) db.close();
-      rmSync(lockPathFor(opts.store), { force: true });
-      if (process.platform !== 'win32') rmSync(socketPath, { force: true });
+      if (owner) {
+        if (listening && process.platform !== 'win32') rmSync(socketPath, { force: true });
+        rmSync(lockPathFor(opts.store), { force: true });
+      }
       opts.onExit?.();
     })();
     return closing;
@@ -316,6 +364,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
       server.once('error', reject);
       server.listen(socketPath, () => resolve());
     });
+    listening = true;
   } catch (e) {
     await close();
     throw e;

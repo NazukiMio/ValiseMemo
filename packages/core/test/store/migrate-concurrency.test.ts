@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { getFlag, openStore } from '../../src/store/db.ts';
 import { MIGRATIONS } from '../../src/store/schema.ts';
 
@@ -51,5 +52,28 @@ test('a store rewound by the old race is repaired on open: latest version, dropp
   assert.equal((healed.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, MIGRATIONS.length);
   assert.equal(healed.prepare("SELECT count(*) n FROM pragma_table_info('item_evidence') WHERE name = 'quote'").get()!.n, 1);
   assert.ok(getFlag(healed, 'schema_repaired_from_rewind'));
+  healed.close();
+});
+
+test('a foreign SQLite file is not "repaired" into a store; a repair keeps the CHECK of a re-added column', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'valise-mig-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const foreign = join(dir, 'foreign.db');
+  const f = new DatabaseSync(foreign);
+  f.exec('CREATE TABLE items (id INTEGER, note TEXT); CREATE TABLE clock (x)');
+  f.close();
+  assert.throws(() => openStore(foreign), /already exists|duplicate column/);
+  const after = new DatabaseSync(foreign);
+  assert.equal((after.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 0, 'left as it was');
+  after.close();
+
+  const path = join(dir, 'rewound-category.db');
+  const db = openStore(path);
+  db.exec('ALTER TABLE items DROP COLUMN category');
+  db.exec('PRAGMA user_version = 3');
+  db.close();
+  const healed = openStore(path);
+  const sql = (healed.prepare("SELECT sql FROM sqlite_master WHERE name = 'items'").get() as { sql: string }).sql;
+  assert.match(sql, /"?category"? TEXT CHECK \(category IS NULL OR category IN/);
   healed.close();
 });
