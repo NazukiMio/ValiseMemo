@@ -1,31 +1,25 @@
 # Compile prompts
 
-Each compile task uses an English template in [packages/prompts/](../../packages/prompts/) and a fixed
-set of examples in `<task>.examples.json`. The [prompt renderer](../../packages/core/src/compile/prompts.ts)
-splits the template at `---USER---`, fills `{{name}}` placeholders and renders the examples into the system
-prompt. See [the compile lifecycle design](../05_lifecycle.md#54-睡眠编译).
+The service makes up to three kinds of model call per compile batch, all through the route in `valise.json`
+(`compile`; see [05 §5.4](../05_lifecycle.md#54-睡眠编译)):
 
-The offline tests replay replies from `eval/replay/compile-fixtures/<task>/<hash>.json`. Each filename
-uses the hash of the rendered request, calculated by
-[`requestHash`](../../packages/core/src/compile/model.ts). Changes to a template or its examples change
-that task's rendered requests and hashes. The M2-min-1 replies were written by hand for an invented
-conversation.
+| Call | Prompt | Code |
+|---|---|---|
+| Batch compile: records and current items in, items, versions and an optional profile out | `SYSTEM` in [compile/experience.ts](../../packages/core/src/compile/experience.ts); its hash is `EXPERIENCE_PROMPT_HASH` | `compile/experience.ts`, driven by [service/batch-compile.ts](../../packages/core/src/service/batch-compile.ts) |
+| Cue pass ("applies when" cues for open items; `compile.cues`) | [packages/prompts/cue.md](../../packages/prompts/cue.md) | [compile/cues.ts](../../packages/core/src/compile/cues.ts) |
+| Use pass (which injected memories the answer used; `compile.use`) | [packages/prompts/use.md](../../packages/prompts/use.md) | [compile/use.ts](../../packages/core/src/compile/use.ts) |
 
-## Recording and dumps for synthetic stores
+The v1 per-task templates, their example files and the replay fixtures were retired on 2026-11-26 (moved to the
+git-ignored `Deprecated/`).
 
-`RecordingClient` writes model replies when `VALISE_RECORD_DIR` is set. `ReplayClient` writes missed
-requests when a dump directory is configured. The tests read that directory from `VALISE_DUMP_DIR`.
-Each operation writes user content to plain files outside ValiseMemo's forgetting mechanism and
-requires `VALISE_RECORD_SYNTHETIC=1`. Use only invented test data and follow the private data rules
-in [CLAUDE.md](../../CLAUDE.md). Files use mode `0600`. Newly created directories use mode `0700`,
-and existing directories keep their mode.
+## Tests
 
-To author a reply for a synthetic test, run the tests with request dumping enabled.
+Tests never call a model. They script the replies: `stubFetch` in
+[batch-compile.test.ts](../../packages/core/test/service/batch-compile.test.ts) returns fixed HTTP responses, and
+the compile tests in `packages/core/test/compile/` pass fixed reply objects. A prompt change shows up as a changed
+`EXPERIENCE_PROMPT_HASH` ([experience-labels.test.ts](../../packages/core/test/compile/experience-labels.test.ts)
+pins it), so update that test on purpose.
 
-```bash
-VALISE_RECORD_SYNTHETIC=1 VALISE_DUMP_DIR=/tmp/dump npm test
-```
-
-Read `/tmp/dump/<task>/<hash>.request.json` and write the corresponding reply as `{ "reply": … }`
-in `eval/replay/compile-fixtures/<task>/<hash>.json`. To record a new reply from the model against an
-invented conversation, use the recording option in the synthetic smoke protocol (private lab repo: `eval/smoke/run.md`).
+Recorded replies from a real model are not in the repo: recording needs an approved route and costs money
+(playbook F9, human approval). Until one is recorded, the compile path is covered only by scripted replies. Use
+only invented conversations, and follow the private data rules in [CLAUDE.md](../../CLAUDE.md).

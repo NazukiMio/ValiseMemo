@@ -30,7 +30,7 @@ ValiseMemo 是**个人助理 / 伴侣 / 全天候 Agent** 的长期记忆层：�
 
 | 宿主类型 | 例子 | 关系 |
 |---|---|---|
-| 干净的通用 harness | Pi（首个实验宿主）、DeepSeek 系 harness | **开发与早期实验的首选**。Pi 通过 TypeScript 扩展在同一进程内嵌入核心库，清理掉预装内容后干扰最少 |
+| 干净的通用 harness | Pi（首个实验宿主，2026-11-26 退役）、DeepSeek 系 harness | **开发与早期实验的首选**（Pi 扩展已移入不入库的 `Deprecated/`，当前宿主为 Claude Code 与 Hermes）。Pi 通过 TypeScript 扩展在同一进程内嵌入核心库，清理掉预装内容后干扰最少 |
 | 已有记忆方案的助理 harness | Hermes Agent、OpenClaw | 后期以 provider 插件接入，与原生记忆共存；原生文件继续由宿主管理 |
 | 自建 harness | 未来 | 以 SDK 嵌入，接管上下文拼装，拿到全部能力 |
 | 编码 harness | Claude Code 等 | 不推荐、不做专门适配；可以用，不拦截 |

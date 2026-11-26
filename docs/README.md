@@ -33,7 +33,7 @@ ValiseMemo 是一套给**个人助理 / 伴侣型 Agent** 用的长期记忆层�
 - [同类方案对照](appendix/prior_art.md)：Hermes Agent、OpenClaw 的做法与常见问题
 - [测试素材导出提示词](appendix/export_prompt.md)：从现有 Hermes 助理导出病例数据的提示词，以及导出结果的定位
 - [v0 → v1 变更记录](appendix/v0_to_v1.md)：改了什么、为什么改
-- [编译提示维护](development/compile-prompts.md)：运行时提示、固定示例和合成回放样本的维护边界
+- [编译提示维护](development/compile-prompts.md)：三类整理调用的提示词在哪里，测试如何用固定回复代替模型
 
 ## 术语表
 

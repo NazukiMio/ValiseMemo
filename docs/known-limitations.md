@@ -22,6 +22,6 @@ This is a beta for one owner running one agent. These are the gaps we know about
 
 ## Not in this beta
 
-- A LICENSE file.
+- The full AGPL-3.0 text: `LICENSE` is a notice that names AGPL-3.0-only and points to the text; add the full text before publishing.
 - Published packages: install is from a git checkout.
 - Windows: untested (the code has a named-pipe path, but nothing was run there).
