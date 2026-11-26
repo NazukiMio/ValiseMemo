@@ -85,7 +85,7 @@ export function routeProblem(cfg: CompileRouteConfig | undefined, env: Record<st
 }
 
 /**
- * Same acceptance rules as Hermes `_compile_route`; null means compile stays off. Never returns a key to print.
+ * The compile route the service uses (daemon, migrate and doctor share it); null means compile stays off. Never returns a key to print.
  * C4: the key variable is optional (a local model or a local gateway that holds the provider keys needs none; then no
  * Authorization header is sent). The route is `cloud` unless the user registered exactly this route as local: the
  * address alone never decides it, since a loopback gateway can forward to a cloud provider.

@@ -41,23 +41,24 @@ for the first call, which starts the daemon).
 sqlite3 "$VALISE_STORE" "select role, content from records order by ts, tick"
 ```
 Expect: the password and the `sk-ant-` key read `[REDACTED:…]`; `157392号文件` is kept verbatim (false-positive guard).
-Known gap, not a failure today: e-mail, phone and space-separated secrets (`我的密码 Hunter2pass`) are not masked live.
+Known gap, not a failure today: e-mail and phone numbers are not masked live. Since C5 a spaced secret
+(`我的密码 Hunter2pass`) and a PIN after its key are masked.
 
 **F3 Status and transparency.** `npx valise --db "$VALISE_STORE" status`, then `inspect injections --limit 5`.
 Expect: exit 0; `compile: off` with the reason; `preset: warm (default)`; `mode: degraded` lists compile off and lexical-only recall; the injection
 list shows the turn from F1 and why each line was chosen.
 
-**F4 Forget with preview.**
+**F4 Delete with preview.**
 ```sh
 R=$(sqlite3 "$VALISE_STORE" "select record_id from records where role='user' and content like '%花生%'")
-npx valise --db "$VALISE_STORE" forget record "$R" </dev/null; echo "exit=$?"
-npx valise --db "$VALISE_STORE" forget record "$R" --yes; echo "exit=$?"
+npx valise --db "$VALISE_STORE" delete record "$R" </dev/null; echo "exit=$?"
+npx valise --db "$VALISE_STORE" delete record "$R" --yes; echo "exit=$?"
 sqlite3 "$VALISE_STORE" "select role, content from records"; sqlite3 "$VALISE_STORE" .dump | grep -c 花生
 ```
 Do not pipe `valise` into `tail` or `head` when you need its exit code: the shell reports the last command's.
-Expect: without `--yes` it prints the preview, `Aborted. Nothing was deleted.`, exit 1. With `--yes`: `Forgotten.`, exit 0,
-the user record is gone. Known issue (audit M3, open): the assistant's echo record still holds 花生, and the output says
-`residueMayRemain: false`. Report the grep count.
+Expect: without `--yes` it prints the preview, `Aborted. Nothing was deleted.`, exit 1. With `--yes`: `Deleted for good.`,
+exit 0; the user record and the assistant's echo of that turn are gone; grep count 0 (fixed in C5, was audit M3).
+The forget notebook (keepsake) is covered by `test/control/notebook.test.ts`.
 
 **F5 Presets and privacy as the user sees it.** `npx valise --db "$VALISE_STORE" privacy show`, then `privacy explain`,
 `preset careful`, `privacy show` again, `preset warm`, and `npx valise --help`.

@@ -26,6 +26,16 @@
   `valise model local`, logged). An unregistered route is treated as cloud, loopback addresses included; changing the
   endpoint, model or key variable voids the registration. A local model may have no key (`api_key_env` empty): no
   `Authorization` header is sent. `valise status` and `doctor` say which applies and why.
+- **Forget and delete are separate.** With `warm` (forget mode `keepsake`), `valise forget item` and the assistant's
+  `memory_forget` move a memory into a notebook only you can open: hidden from the assistant, the compiler and search,
+  and `valise notebook restore` brings it back exactly. `valise delete item|record|range` and `notebook delete` remove
+  for good after a preview, and now also remove the assistant's reply in each deleted turn (it echoed the content).
+  With `careful` and `light` (`simple`), forget deletes for good and asks first. `valise forget record|range` are now
+  `valise delete record|range`. The forget output says `walResidue` (was `residueMayRemain`): it only ever meant the
+  write-ahead log.
+- Redaction before write also catches a password or key after a plain space (`我的密码 Hunter2pass`), a PIN of 4 to 8
+  digits after its key (`取款密码 1234`) and a wallet seed phrase. A Luhn-valid number after "订单号", "order #" and the
+  like is kept so the assistant can still look it up.
 - The service socket for a long store path now lives in `~/.valisememo/run/` (0700). A socket directory that is a
   symlink, belongs to another user, or (for the shared directories) is open to others is refused, and a client never
   talks to a socket another user owns.

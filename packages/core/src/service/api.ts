@@ -33,7 +33,9 @@ import {
   correctExperience, experienceCorrectionDirectives, forgetExperience, lookupExperience, rememberExperience, type ExperienceAccess,
 } from '../control/experience.ts';
 import { executeForget, previewForget } from '../control/forget.ts';
-import { physicalForgetConfirmed } from '../capture/experience.ts';
+import { DELETE_ASKED, forgetRequested, physicalForgetConfirmed } from '../capture/experience.ts';
+import { forgetToNotebook } from '../control/notebook.ts';
+import { resolvePreset } from './presets.ts';
 import { agentOptions, BUDGETS, resolveBudgets, type Budgets, type ServiceConfig } from './config.ts';
 import { sessionHandle } from './handle.ts';
 import { resolveEmbedding } from '../retrieve/embedding.ts';
@@ -411,6 +413,7 @@ export class MemoryService {
       ...(prev && { previousUserRecordId: prev.record_id }),
       archiveSessionIds: archive.map((r) => r.session_id),
       config: this.retrieveConfig(s.agent),
+      forgetMode: resolvePreset(this.cfg).values.forget_mode,
     };
   }
 
@@ -881,6 +884,20 @@ export class MemoryService {
       if (!item || !evaluate(MAIN, 'memory:Forget', item, { surface: 'forget-preview' }).allow) {
         this.#mcpAudit('mcp_forget', s, binding, { status: 'not_found' });
         return { status: 'not_found', binding };
+      }
+      // C5: in keepsake mode a forget without "delete" words goes to the user's notebook at once (reversible); only the
+      // user's own latest message can ask for it. Delete words, or simple mode, take the preview-and-confirm path below.
+      if (!confirmationId && resolvePreset(this.cfg).values.forget_mode === 'keepsake' && !DELETE_ASKED.test(record.content)) {
+        if (!forgetRequested(record.content, record.content)) {
+          this.#mcpAudit('mcp_forget', s, binding, { status: 'clarify', item_id: itemId });
+          return { status: 'clarify', binding, next: 'Forget only when the user asks for it in their latest message.' };
+        }
+        forgetToNotebook(this.db, itemId);
+        this.#mcpAudit('mcp_forget', s, binding, { status: 'notebook', item_id: itemId });
+        return {
+          status: 'forgotten', binding, kept_in_notebook: true,
+          next: 'Tell the user it is forgotten: kept in their notebook, which only they can open (valise notebook). To remove it for good they can say "delete" it.',
+        };
       }
       const target = { type: 'item' as const, itemId };
       const preview = previewForget(this.db, target);

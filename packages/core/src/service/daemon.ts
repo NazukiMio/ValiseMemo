@@ -101,8 +101,11 @@ function createLock(lock: string, body: string): boolean {
 /**
  * Takes the per-store lock. Returns false if another live daemon owns the store. A lock whose pid is alive but whose
  * socket is not up yet belongs to a daemon that is still starting: wait for it (up to `waitMs`). A stale lock (dead
- * pid, or a live one that never answers) is moved aside atomically, so of several starters only one takes it over;
- * a fresh lock moved by mistake is put back. The socket file is removed only by the new lock owner.
+ * pid, or a live one that never answers) is moved aside with a rename; a fresh lock moved by mistake is put back.
+ * The takeover is not strictly exclusive: while a mistaken move is undone, a third starter can create a lock too
+ * (review of C2, measured 2 of 10 runs with six starters). The second owner then fails to listen (EADDRINUSE) and
+ * exits, so one daemon serves; it may run without a lock file and leave its socket file behind, which the next cold
+ * start clears. The socket file is removed only by a lock owner.
  */
 async function acquireLock(store: string, socketPath: string, waitMs: number): Promise<boolean> {
   const lock = lockPathFor(store);

@@ -115,7 +115,7 @@ describe('M-fix-11 item 5: forget says host copies are not touched', () => {
     createItem(db, { partition: 'user', kind: 'plan', gist: '用户在准备惊喜', source_type: 'user_stated', evidence: [r.record_id] });
     db.close();
     let out = '';
-    const code = await runCli(['--db', path, 'forget', 'record', r.record_id, '--yes'], { out: (t) => void (out += t), err: (t) => void (out += t), confirm: async () => true, env: {} });
+    const code = await runCli(['--db', path, 'delete', 'record', r.record_id, '--yes'], { out: (t) => void (out += t), err: (t) => void (out += t), confirm: async () => true, env: {} });
     assert.equal(code, 0);
     const lines = out.split('\n').filter((l) => /copies kept by the host/i.test(l));
     assert.equal(lines.length, 2, out);

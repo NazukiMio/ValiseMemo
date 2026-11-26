@@ -94,7 +94,9 @@ test('digits-only values of 6+ chars after a natural separator are credentials',
   assertRedacted('我的密码是 123456', 'secret-phrase', '123456');
   assertRedacted('验证码是 482913', 'secret-phrase', '482913');
   assertKept('验证码是 6 位数');
-  assertKept('密码是 12345 吗'); // 5 digits: below the length floor
+  // C5: 4 to 8 digits right after a password key are a PIN now (was kept as below the 6-char floor).
+  assertRedacted('密码是 12345 吗', 'pin', '12345');
+  assertKept('密码是 123 吗'); // 3 digits: below the PIN floor
 });
 
 // ---- English separators ----
@@ -279,4 +281,45 @@ test('injection rendered text and snapshot content are redacted', () => {
   const content = (db.prepare('SELECT content FROM profile_snapshots WHERE snapshot_id = ?').get(snap) as { content: string }).content;
   assert.ok(!rendered.includes('QQQQ'), rendered);
   assert.ok(!content.includes('Tr0ub4dor'), content);
+});
+
+// ---- C5: spaced secrets, PINs, seed phrases, order numbers (keep/redact pairs) ----
+
+test('C5 spaced secret: a strong key, a space (or none after a Chinese key), a credential-looking value', () => {
+  assertRedacted('我的密码 Hunter2pass', 'secret-spaced', 'Hunter2pass');
+  assertRedacted('我的密码Hunter2pass，别告诉别人', 'secret-spaced', 'Hunter2pass');
+  assertRedacted('wifi password Kx9#mm2q', 'secret-spaced', 'Kx9#mm2q');
+  assertRedacted('密钥 AbCdEf123456', 'secret-spaced', 'AbCdEf123456');
+  assertKept('密码 是什么来着');
+  assertKept('我在用 password manager 管密码');
+  assertKept('token ERC20 的合约地址');
+  assertKept('auth OAuth2 的流程');
+  assertKept('password reset 链接过期了');
+});
+
+test('C5 PIN: 4 to 8 digits right after a PIN or password key', () => {
+  assertRedacted('银行卡取款密码 1234', 'pin', '1234');
+  assertRedacted('银行卡密码是1234', 'pin', '1234');
+  assertRedacted('PIN: 0420', 'pin', '0420');
+  assertRedacted('验证码 6612', 'pin', '6612');
+  assertKept('帮我去查一下157392号文件');
+  assertKept('密码长度 8 位以上');
+  assertKept('pin 2 items to the top');
+  assertKept('房间号 1234，明天见');
+});
+
+test('C5 seed phrase: its key and 12 to 24 lowercase words', () => {
+  const words = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
+  assertRedacted(`助记词：${words}`, 'seed-phrase', 'abandon');
+  assertRedacted(`my seed phrase is ${words}`, 'seed-phrase', 'absurd');
+  assertKept('助记词要抄在纸上，不要截图');
+  assertKept('mnemonic is not set yet, see the docs for more about how wallets store them');
+});
+
+test('C5 card number: an order or file number that passes Luhn is kept; a card word still redacts', () => {
+  assertKept('订单号 4111111111111111 还没发货');
+  assertKept('运单号：4111111111111111');
+  assertKept('order #4111111111111111 is late');
+  assertRedacted('卡号 4111111111111111', 'card-number', '4111');
+  assertRedacted('4111111111111111', 'card-number');
 });

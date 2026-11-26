@@ -43,9 +43,11 @@ function policyText(policy: string, careTokens: number): string {
   return 'only when your message is shown to be about yourself (old behaviour, for tests)';
 }
 
-/** Where the compile route runs, as the compile and cue passes see it (not the assistant's model). */
-/** Where the configured route sends text, independent of whether this shell holds the key (the service reads it). */
-function compileWhere(cfg: ServiceConfig, _env: Record<string, string | undefined>, registered: string | null = null): 'local' | 'cloud' | null {
+/**
+ * Where the configured compile route sends text (not the assistant's model), independent of whether this shell holds the
+ * key: the service reads the key in its own environment.
+ */
+function compileWhere(cfg: ServiceConfig, registered: string | null = null): 'local' | 'cloud' | null {
   if (!compileConfigured(cfg)) return null;
   const k = cfg.compile?.api_key_env;
   try {
@@ -60,7 +62,7 @@ export function privacyLines(cfg: ServiceConfig, preset: ResolvedPreset, env: Re
   const v = preset.values;
   const src = (k: keyof typeof v) => (preset.overridden.includes(k) ? 'valise.json' : `preset ${preset.name}`);
   const care = v.main_policy !== 'care' ? 'off (no care area under this policy)' : v.care_tokens > 0 ? `${v.care_tokens} tokens` : 'off (0 tokens)';
-  const where = compileWhere(cfg, env, registered);
+  const where = compileWhere(cfg, registered);
   const hosts = Object.entries(cfg.agents ?? {}).filter(([, o]) => o?.main_policy).map(([agent]) => agent);
   return [
     `preset:        ${preset.name}${preset.defaulted ? ' (default)' : ''}`,
@@ -75,10 +77,10 @@ export function privacyLines(cfg: ServiceConfig, preset: ResolvedPreset, env: Re
   ];
 }
 
-/** Until the notebook exists, both modes delete; keepsake starts keeping a copy once it does. */
+/** What "forget" does in each mode (C5). "delete" always removes for good after a preview. */
 const FORGET_TEXT: Record<string, string> = {
-  keepsake: 'forget deletes for good today; a notebook copy only you can open comes with the forget/delete split',
-  simple: 'forget deletes for good',
+  keepsake: 'forget moves a memory to your notebook: hidden from the assistant, the compiler and search, and only you can open it (valise notebook; restore brings it back). Saying "delete" removes it for good',
+  simple: 'forget deletes for good, after showing what goes and asking you',
 };
 
 export function privacyShowService(store: string, io: ServiceIo): number {
@@ -100,7 +102,7 @@ const CATEGORY_EXAMPLE: Record<string, string> = {
 export function privacyExplain(store: string, io: ServiceIo): number {
   const cfg = loadServiceConfig(store);
   const v = resolvePreset(cfg).values;
-  const where = compileWhere(cfg, io.env, localRegistrationAt(store));
+  const where = compileWhere(cfg, localRegistrationAt(store));
   const local = where === 'local';
   for (const c of ['health', 'trauma', 'money', 'intimacy', 'others']) {
     const priv = c !== 'others';
@@ -251,7 +253,7 @@ function compileStatus(db: Db, store: string, cfg: ServiceConfig, io: ServiceIo)
   const keySet = c.api_key_env ? !!io.env[c.api_key_env]?.trim() : false;
   const registered = localRegistration(db);
   const where = !configured ? '' : registered === routeFingerprint(c) ? '  location local (registered)' : registered ? '  location cloud (local registration void: the route changed)' : '  location cloud';
-  io.out(`compile:  ${configured ? 'configured' : 'off'}  host ${host}  model ${c.model ?? '-'}  key variable ${c.api_key_env ?? (configured ? 'none (keyless)' : '-')}` +
+  io.out(`compile:  ${configured ? 'configured' : 'off'}  host ${host}  model ${c.model ?? '-'}  key variable ${typeof c.api_key_env === 'string' && c.api_key_env ? c.api_key_env : c.api_key_env != null && c.api_key_env !== '' ? 'invalid' : configured ? 'none (keyless)' : '-'}` +
     `${c.api_key_env ? (keySet ? ' (set in this shell)' : ' (not set in this shell; the daemon needs it in its environment)') : ''}${where}\n`);
   const state = parseState(getFlag(db, COMPILE_STATE_FLAG));
   const pending = pendingExperienceUserTurns(db, {});
@@ -396,8 +398,8 @@ export async function modelCommand(store: string, sub: string | undefined, yes: 
       // keep the raw value
     }
     io.out(`Registering ${c!.model} at ${host} as a LOCAL model means private memories and their "applies when" cues are\n` +
-      'sent to it. Say yes only if the model itself runs on\n' +
-      'this machine or one you control, not if this address is a gateway or proxy to a cloud provider.\n');
+      'sent to it. Say yes only if the model itself runs on this machine or one you control, not if this address is a\n' +
+      'gateway or proxy to a cloud provider.\n');
     if (!yes && !(await io.confirm(`Does ${host} run the model on a machine you control? [y/N] `))) {
       io.out('Not registered. The model stays treated as cloud.\n');
       return 1;

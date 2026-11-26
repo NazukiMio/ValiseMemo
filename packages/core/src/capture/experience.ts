@@ -19,6 +19,8 @@ const NEGATIVE_CORRECTION = /不是|不(?:在|是)那|不再|没有|记(?:错|�
 const REMEMBER_COMMAND = /^\s*(?:(?:请|麻烦|你|帮我|替我)\s*)*(?:(?:长期|以后|今后|一直(?:都)?)\s*)?(?:记住|记下|记得留着|记在记忆里|(?:please\s+)?remember\b(?:\s+(?:that|to)\b)?|(?:please\s+)?save (?:this|the following))\s*[，,:：\s]*([^。！？!?\n]+)[。！!]?\s*$/iu;
 const REMEMBER_OWN_TASK = /^(?:只|仅)(?:在|当)我(?:自己)?(?:问起|询问|主动提起|提到)(?:我)?(?:自己(?:的事)?|本人的事)(?:时|的时候)(?:才|再)?(?:用|提|使用|提起|引用)[，,:：\s]+/u;
 const PHYSICAL_FORGET = /物理删除|永久删除|彻底删除|删除(?:原始|原文|原始记录)|删掉(?:原始|原文)|删掉.{0,8}(?:原始记录|原始对话|聊天原文)|\b(?:permanently (?:delete|erase)|(?:delete|erase) (?:the )?(?:original|raw) (?:record|conversation))\b/iu;
+/** C5: the user's message asks to delete (删掉, delete, remove), not only to forget: the Claude Code forget tool then previews a deletion. */
+export const DELETE_ASKED = /删(?:掉|除)|清除|抹掉|\b(?:delete|remove|erase)\b/iu;
 const PHYSICAL_CONFIRM = /^\s*(?:我\s*)?(?:确认|同意)[，,:：\s]*(?:按(?:上面|刚才)(?:的)?(?:预览|范围))?(?:永久|物理|彻底)?删除(?:这些(?:原始)?记录)?[。！!\s]*$|^\s*(?:I )?confirm (?:permanent |physical )?deletion[.!\s]*$/iu;
 const UNCERTAIN = /可能|也许|不确定|说不准|还没决定|大概|或许|是不是|\b(?:maybe|perhaps|might|not sure|undecided|possibly)\b/iu;
 

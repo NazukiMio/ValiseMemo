@@ -36,9 +36,9 @@ You choose one preset at setup (`valise setup`) and can switch any time with `va
 
 | Preset | What it does | Cost |
 | --- | --- | --- |
-| `warm` (default) | Health, boundaries and standing instructions you confirmed stay in view, as many as a 150-token care area holds; other private things come up when your message touches them. Forget is to keep a copy in a notebook only you can open (coming with the forget/delete split; today forget deletes) | A private memory can show up when it was not needed; two extra model calls per compile batch |
-| `careful` | Private things stay out of view until your message touches them. Forget deletes for good | An unspoken constraint (an allergy, a condition) is not used until you bring it up; "touches" means shared words unless vector recall is on |
-| `light` | One model call per compile batch, a shorter profile (500 tokens) and turn block (1000), a smaller care area (100). Forget deletes for good | Related requests find fewer memories; usefulness ranking does not learn |
+| `warm` (default) | Health, boundaries and standing instructions you confirmed stay in view, as many as a 150-token care area holds; other private things come up when your message touches them. Forget keeps the memory in a notebook only you can open (`valise notebook`); delete removes it for good | A private memory can show up when it was not needed; two extra model calls per compile batch |
+| `careful` | Private things stay out of view until your message touches them. Forget deletes for good (it asks first) | An unspoken constraint (an allergy, a condition) is not used until you bring it up; "touches" means shared words unless vector recall is on |
+| `light` | One model call per compile batch, a shorter profile (500 tokens) and turn block (1000), a smaller care area (100). Forget deletes for good (it asks first) | Related requests find fewer memories; usefulness ranking does not learn |
 
 In every preset health, money, intimacy and trauma are stored private (the compile model decides the category and sometimes gets it wrong). Memories go into the assistant's context, and so to its model provider, and your conversation goes to the compile model you configure; subagents and other people never get private memories.
 
@@ -162,7 +162,7 @@ valise setup
 claude --plugin-dir "$PWD/packages/claude-code"
 ```
 
-The plugin adds memory at session start and before each prompt, adds standing constraints before a tool runs (it never blocks or changes a tool call), records the assistant's replies, and compiles in the background when a session ends. It also gives the assistant three tools: `memory_search`, `memory_remember` (only when you ask it to remember something) and `memory_forget` (it shows a preview and waits for you to reply "确认删除" or "I confirm deletion").
+The plugin adds memory at session start and before each prompt, adds standing constraints before a tool runs (it never blocks or changes a tool call), records the assistant's replies, and compiles in the background when a session ends. It also gives the assistant three tools: `memory_search`, `memory_remember` (only when you ask it to remember something) and `memory_forget` (only when you ask it to forget: with `warm` the memory goes to your notebook at once; when you say delete, or with `careful` and `light`, it shows a preview and waits for you to reply "确认删除" or "I confirm deletion").
 
 **4. Check it:**
 
@@ -202,10 +202,12 @@ This is a beta. The gaps you should know about before trusting it with personal 
 ```sh
 npx valise --db "$VALISE_DB" inspect items
 npx valise --db "$VALISE_DB" inspect injections --limit 5
-npx valise --db "$VALISE_DB" forget item ITEM_ID
+npx valise --db "$VALISE_DB" forget item ITEM_ID      # warm: into your notebook; careful/light: delete
+npx valise --db "$VALISE_DB" notebook                 # what you forgot; notebook restore ID brings it back
+npx valise --db "$VALISE_DB" delete item ITEM_ID      # for good, with the assistant's reply in that turn
 ```
 
-`forget` shows what it will remove and asks before it acts. It reaches only the ValiseMemo store. Host transcripts and exports are managed through the host's own storage. For Hermes, the store is `valisememo/memory.db` inside the profile, unless `valisememo.store` names another path. `npx valise --help` lists every command.
+Forget and delete are different. With `warm`, forgetting hides a memory from the assistant, the compiler and search, but keeps it in a notebook only you can open; `valise notebook restore` brings it back exactly as it was. `delete` (and `notebook delete`) removes it for good: it shows what will go, asks first, and also removes the source messages and the assistant's replies in those turns. It reaches only the ValiseMemo store. Host transcripts and exports are managed through the host's own storage. For Hermes, the store is `valisememo/memory.db` inside the profile, unless `valisememo.store` names another path. `npx valise --help` lists every command.
 
 Your choice of compile provider and privacy settings decides where model requests go. Read the privacy design before you use personal data with a cloud provider.
 

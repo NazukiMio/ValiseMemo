@@ -40,15 +40,15 @@ export interface ForgetResult {
   sweepHits: SweepHit[];
   /** Units not used by the sweep because a surviving record still holds them (M-fix-13). */
   sweepUnitsSupported: number;
-  /** True if the WAL could not be truncated yet (reader open, or called inside an outer transaction). */
-  residueMayRemain: boolean;
+  /** True if the write-ahead log could not be truncated yet (reader open, or inside an outer transaction): an old copy may remain in the WAL file. Says nothing about other records. */
+  walResidue: boolean;
 }
 
 export interface ExpireResult {
   records: number;
   evidenceDetached: number;
   injectionsDropped: number;
-  residueMayRemain: boolean;
+  walResidue: boolean;
 }
 
 export interface ForgetOptions {
@@ -93,13 +93,13 @@ export function expireRecords(db: Db, beforeTs: number, actor: Actor = 'compiler
     const evidenceDetached = countIn(db, 'SELECT count(*) n FROM item_evidence WHERE record_id IN', recordIds);
     const { injectionsDropped } = dropRawCopies(db, recordIds, new Set(), 'expire');
     if (recordIds.length) db.exec("INSERT INTO records_fts(records_fts) VALUES ('optimize')");
-    const res = { records: recordIds.length, evidenceDetached, injectionsDropped, residueMayRemain: false };
+    const res = { records: recordIds.length, evidenceDetached, injectionsDropped, walResidue: false };
     audit(db, actor, 'expire', 'records', undefined, { records: res.records, evidence_detached: evidenceDetached });
     return res;
   });
 }
 
-function withTruncate<T extends { residueMayRemain: boolean }>(db: Db, fn: () => T): T {
+function withTruncate<T extends { walResidue: boolean }>(db: Db, fn: () => T): T {
   const nested = db.isTransaction;
   const res = tx(db, () => {
     const r = fn();
@@ -111,9 +111,9 @@ function withTruncate<T extends { residueMayRemain: boolean }>(db: Db, fn: () =>
     // Checkpointing inside a transaction fails; do it once the outermost tx() commits.
     setFlag(db, WAL_PENDING, '1');
     afterCommit(db, () => void truncateWal(db));
-    res.residueMayRemain = true;
+    res.walResidue = true;
   } else {
-    res.residueMayRemain = !truncateWal(db);
+    res.walResidue = !truncateWal(db);
   }
   return res;
 }
@@ -141,7 +141,7 @@ type QueueReason = 'forget' | 'forget_locked';
 type MatchesText = (text: string) => boolean;
 
 function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Actor, opts: ForgetOptions, range?: [number, number]): ForgetResult {
-  const recordIds = existing(db, 'records', 'record_id', recordIdsIn);
+  const recordIds = withEchoes(db, existing(db, 'records', 'record_id', recordIdsIn));
   const recSet = new Set(recordIds);
 
   // Context links (words the model copied without citing) are not evidence: an item left with only those is
@@ -271,11 +271,21 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
     itemsQueuedBySweep: sweepHits.length,
     sweepHits,
     sweepUnitsSupported: unitsSupported,
-    residueMayRemain: false,
+    walResidue: false,
   };
-  const { residueMayRemain: _r, sweepHits: _h, ...counts } = res;
+  const { walResidue: _r, sweepHits: _h, ...counts } = res;
   audit(db, actor, 'forget', 'records', undefined, counts);
   return res;
+}
+
+/**
+ * C5 (audit M3): deleting a user message also deletes the assistant reply and tool output of the same turn (same
+ * session and tick), since they echo it ("好的，以后避开花生"). Logical forget masks the same echoes (experience-forget.ts).
+ */
+function withEchoes(db: Db, recordIds: string[]): string[] {
+  const echoes = selectIn<{ record_id: string }>(db, `SELECT e.record_id FROM records e JOIN records u ON u.session_id = e.session_id AND u.tick = e.tick
+    WHERE (e.source = 'assistant' OR e.source LIKE 'tool:%') AND u.source = 'user' AND u.record_id IN`, recordIds);
+  return [...new Set([...recordIds, ...echoes.map((r) => r.record_id)])];
 }
 
 function scrubRetiredAuditText(db: Db, matchesText: MatchesText): void {

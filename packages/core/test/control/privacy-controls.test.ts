@@ -133,7 +133,7 @@ describe('M-priv-2 valise approve', () => {
     await cli(s.path, ['tier', s.mira, 'open']);
     await cli(s.path, ['approve', s.pill]);
     const recs = open(s.path).prepare('SELECT record_id FROM item_evidence WHERE item_id IN (?, ?)').all(s.mira, s.pill) as { record_id: string }[];
-    assert.equal((await cli(s.path, ['forget', 'record', ...recs.map((r) => r.record_id), '--yes'])).code, 0);
+    assert.equal((await cli(s.path, ['delete', 'record', ...recs.map((r) => r.record_id), '--yes'])).code, 0);
     let hits = 0;
     for (const f of [s.path, `${s.path}-wal`, `${s.path}-shm`]) if (existsSync(f)) for (const m of ['Hobart', '焦虑']) hits += readFileSync(f).includes(Buffer.from(m)) ? 1 : 0;
     assert.equal(hits, 0);

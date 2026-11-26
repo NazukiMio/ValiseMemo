@@ -37,19 +37,19 @@ export interface PresetInfo {
 export const PRESETS: Record<PresetName, PresetInfo> = {
   warm: {
     name: 'warm',
-    summary: 'Default. Remembers what matters about you and uses it: confirmed health, boundaries and standing instructions stay in view (as many as a 150-token care area holds); other private things come up when your message touches them. Forget will keep a notebook copy only you can open (today it deletes).',
+    summary: 'Default. Remembers what matters about you and uses it: confirmed health, boundaries and standing instructions stay in view (as many as a 150-token care area holds); other private things come up when your message touches them. Forget keeps it in a notebook only you can open; delete removes it for good.',
     tradeoff: 'Most helpful. A private memory can now and then show up when it was not needed; two extra model calls per compile batch.',
     values: { main_policy: 'care', care_tokens: 150, cues: true, use: true, profile_tokens: 800, turn_tokens: 1500, forget_mode: 'keepsake' },
   },
   careful: {
     name: 'careful',
-    summary: 'Private things stay out of view until your message touches them; nothing private is always shown. Forget deletes for good.',
+    summary: 'Private things stay out of view until your message touches them; nothing private is always shown. Forget deletes for good (it asks first).',
     tradeoff: 'An unspoken constraint (an allergy, a condition) is not used until you bring it up, and "touches" means shared words unless vector recall is on, so other wording can miss it.',
     values: { main_policy: 'topic', care_tokens: 0, cues: true, use: true, profile_tokens: 800, turn_tokens: 1500, forget_mode: 'simple' },
   },
   light: {
     name: 'light',
-    summary: 'Fewer model calls and a smaller context: one compile call per batch, a shorter profile and turn block. Forget deletes for good.',
+    summary: 'Fewer model calls and a smaller context: one compile call per batch, a shorter profile and turn block. Forget deletes for good (it asks first).',
     tradeoff: 'Related requests find fewer memories (no cues) and usefulness ranking does not learn (no use pass); less private care.',
     values: { main_policy: 'care', care_tokens: 100, cues: false, use: false, profile_tokens: 500, turn_tokens: 1000, forget_mode: 'simple' },
   },

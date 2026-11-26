@@ -1,7 +1,7 @@
 // C4: a compile route counts as local only when the user registers exactly that route; any change voids it; keyless
 // local routes work. Invented content only.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -38,7 +38,7 @@ test('model local: refused without a yes; registered with one (audited); any rou
 
   const no = await cli(['--db', store, 'model', 'local'], { confirm: false });
   assert.equal(no.code, 1);
-  assert.match(no.out, /not if this address is a gateway or proxy to a cloud provider/);
+  assert.match(no.out, /not if this address is a\s+gateway or proxy to a cloud provider/);
   assert.match(no.out, /Not registered/);
 
   const yes = await cli(['--db', store, 'model', 'local'], { confirm: true });
@@ -76,4 +76,29 @@ test('doctor: a keyless route passes as cloud until registered; a missing key va
   writeFileSync(join(dir, 'valise.json'), JSON.stringify({ compile: { base_url: 'https://compile.example.test/v1', model: 'm', api_key_env: 'LOC_TEST_KEY' } }));
   const bad = formatDoctor(await runDoctor({ store, env: {}, skipDaemon: true } as never));
   assert.match(bad, /FAIL\s+compile route\s+the key variable LOC_TEST_KEY is not set here[^\n]*\n\s+fix: export LOC_TEST_KEY/);
+});
+
+test('C4 regression: a new endpoint never inherits the old key variable; the same endpoint keeps it unless "-"', async (t) => {
+  const { dir, store } = temp(t);
+  const cfgPath = join(dir, 'valise.json');
+  writeFileSync(cfgPath, JSON.stringify({ compile: { base_url: 'https://compile.example.test/v1', model: 'm', api_key_env: 'OLD_KEY' } }));
+  const moved = await cli(['--db', store, 'setup'], { answers: ['', 'http://127.0.0.1:11434/v1', 'qwen', '', 'n'], env: { OLD_KEY: 'k' } });
+  assert.equal(moved.code, 0, moved.err);
+  assert.match(moved.out, /Enter for none/);
+  assert.equal(JSON.parse(readFileSync(cfgPath, 'utf8')).compile.api_key_env, undefined);
+  writeFileSync(cfgPath, JSON.stringify({ compile: { base_url: 'https://compile.example.test/v1', model: 'm', api_key_env: 'OLD_KEY' } }));
+  const same = await cli(['--db', store, 'setup'], { answers: ['', 'https://compile.example.test/v1', 'm', '', 'n'] });
+  assert.match(same.out, /Enter keeps OLD_KEY, - for none/);
+  assert.equal(JSON.parse(readFileSync(cfgPath, 'utf8')).compile.api_key_env, 'OLD_KEY');
+  await cli(['--db', store, 'setup'], { answers: ['', 'https://compile.example.test/v1', 'm', '-', 'n'] });
+  assert.equal(JSON.parse(readFileSync(cfgPath, 'utf8')).compile.api_key_env, undefined);
+});
+
+test('C4 regression: privacy show names the compile model even when this shell lacks the key (the service reads it)', async (t) => {
+  const { dir, store } = temp(t);
+  writeFileSync(join(dir, 'valise.json'), JSON.stringify({ compile: { base_url: 'https://compile.example.test/v1', model: 'm', api_key_env: 'SVC_KEY' } }));
+  const r = await cli(['--db', store, 'privacy', 'show'], { env: {} });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /where memories go: [^\n]*and the compile model/);
+  assert.doesNotMatch((await cli(['--db', store, 'privacy', 'explain'], { env: {} })).out, /no compile model/);
 });

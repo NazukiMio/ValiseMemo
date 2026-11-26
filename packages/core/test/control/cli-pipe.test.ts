@@ -28,7 +28,7 @@ test('a closed pipe keeps the command exit code: an aborted forget still exits 1
   const { db, path, session } = freshStore();
   const rec = userSays(db, session, '我对花生过敏');
   db.close();
-  const child = spawn(process.execPath, ['--experimental-sqlite', '--no-warnings', BIN, '--db', path, 'forget', 'record', rec.record_id], {
+  const child = spawn(process.execPath, ['--experimental-sqlite', '--no-warnings', BIN, '--db', path, 'delete', 'record', rec.record_id], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.once('data', () => child.stdout.destroy());

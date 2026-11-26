@@ -19,7 +19,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'memory_forget',
-    description: 'Delete a memory the user asks to forget. The first call returns a preview and a confirmation_id; show the preview, and call again with confirmation_id only after the user confirms in a new message.',
+    description: 'Forget a memory only when the user asks you to in their message. By default it goes at once to the user\'s notebook, which only they can open. When the user asks to delete it for good (or forgetting deletes in their settings), the first call returns a preview and a confirmation_id: show the preview, and call again with confirmation_id only after the user confirms in a new message.',
     inputSchema: {
       type: 'object',
       properties: { item_id: { type: 'string', description: 'A #handle from <memory> or memory_search, or an item id.' }, confirmation_id: { type: 'string' } },

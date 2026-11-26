@@ -96,7 +96,7 @@ describe('M-fix-10 sweep: end to end and edge cases', () => {
     const r = forgetRecords(db, [ex.record_id]);
     assert.equal(r.itemsQueuedBySweep, 1);
     assert.equal(gistOf(db, it!.item_id), TOMB);
-    assert.equal(r.residueMayRemain, false);
+    assert.equal(r.walResidue, false);
     assert.equal(diskHits(path, '小雨'), 0);
   });
 
@@ -248,7 +248,7 @@ describe('M-fix-10 sweep: CLI', () => {
     const s = copyCase('我前任叫小雨', '用户提到小雨');
     s.db.close();
     let out = '';
-    const code = await runCli(['--db', s.path, 'forget', 'record', s.secret.record_id, '--yes'], {
+    const code = await runCli(['--db', s.path, 'delete', 'record', s.secret.record_id, '--yes'], {
       out: (t) => void (out += t),
       err: (t) => void (out += t),
       confirm: async () => true,

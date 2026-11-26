@@ -109,6 +109,6 @@ export function previewForget(db: Db, target: ForgetTarget): ForgetPreview {
 export function executeForget(db: Db, target: ForgetTarget): ForgetResult {
   const res = run(db, target);
   // The store's truncate ran as a commit hook of run()'s transaction; confirm it, retrying once if it was blocked.
-  res.residueMayRemain = !truncateWal(db);
+  res.walResidue = !truncateWal(db);
   return res;
 }

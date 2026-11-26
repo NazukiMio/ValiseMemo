@@ -74,7 +74,7 @@ describe('M-fix-13: CLI reports the skipped units as a number', () => {
     const t7 = say(db, session, '给 Mira 买 Zorblat 小提琴');
     db.close();
     let out = '';
-    const code = await runCli(['--db', path, 'forget', 'record', t7.record_id, '--yes'], { out: (t) => void (out += t), err: (t) => void (out += t), confirm: async () => true, env: {} });
+    const code = await runCli(['--db', path, 'delete', 'record', t7.record_id, '--yes'], { out: (t) => void (out += t), err: (t) => void (out += t), confirm: async () => true, env: {} });
     assert.equal(code, 0);
     assert.match(out, /found by the forget-time sweep[^\n]*: 0 \(\d+ units? skipped: still in a surviving record\)/);
     assert.ok(!/Mira|mira/.test(out.split('found by the forget-time sweep')[1]!.split('\n')[0]!));

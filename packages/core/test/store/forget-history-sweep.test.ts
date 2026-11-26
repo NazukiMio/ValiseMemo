@@ -83,7 +83,7 @@ test('forget sweeps retired literal copies while keeping the corrected item and 
   assert.equal(res.itemsDeleted, 0);
   assert.equal(res.itemsQueuedBySweep, 0);
   assert.equal(res.itemsQueuedForRewrite, 0);
-  assert.equal(res.residueMayRemain, false);
+  assert.equal(res.walResidue, false);
   assert.equal(forgetGeneration(db), generation + 1);
   assert.ok(res.sweepUnitsSupported > 0);
   assert.doesNotMatch(JSON.stringify(res), /澹汀|珂芷/);

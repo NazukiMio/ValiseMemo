@@ -39,6 +39,11 @@ const KEY_NAMES = String.raw`(?:${KEY_EN}|密码|口令|密钥|验证码)`;
 
 const CJK = String.raw`\u3400-\u9fff\uf900-\ufaff`;
 
+// Keys strong enough for a value with no separator after them (secret-spaced, pin).
+const SPACED_KEY_EN =
+  String.raw`(?<![A-Za-z0-9])(?:(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|passwd|password|passphrase)|(?:[A-Za-z0-9]+[_-])+pwd)(?![A-Za-z0-9])`;
+const SPACED_KEY_CJK = String.raw`(?:密码|口令|密钥|验证码)`;
+
 // A natural-language value ends at whitespace, CJK characters, CJK/fullwidth punctuation, quotes or ,;
 const VALUE_CHAR = String.raw`[^\s\u3000-\u303f${CJK}\uff00-\uffef"'\x60,;]`;
 const QUOTE_OPEN = `"'\\x60“「`;
@@ -114,6 +119,29 @@ const RULES: Rule[] = [
       const value = quoted ?? bare ?? '';
       return looksLikeCredential(value) ? `${prefix}${open}${tag}` : undefined;
     },
+  },
+  {
+    // C5: a strong key name, then only whitespace (none needed after a Chinese key), then a value that looks like a
+    // credential: "我的密码 Hunter2pass", "密码Hunter2pass", "password Hunter2pass". Bare token / auth / secret / pass
+    // are left out here: "token ERC20" and "auth OAuth2" are ordinary text.
+    name: 'secret-spaced',
+    re: new RegExp(String.raw`((?:${SPACED_KEY_EN}[ \t]+|${SPACED_KEY_CJK}[ \t]*))(${VALUE_CHAR}+?)(?=[.!?]*(?:\s|[^\x00-\x7f]|["'\x60,;]|$))`, 'gi'),
+    apply: (g, _ctx, tag) => {
+      const [, prefix = '', value = ''] = g;
+      return looksLikeCredential(value) ? `${prefix}${tag}` : undefined;
+    },
+  },
+  {
+    // C5: a PIN or a short numeric password, 4 to 8 digits, right after its key ("取款密码 1234", "PIN: 0420").
+    name: 'pin',
+    re: new RegExp(String.raw`((?:(?<![A-Za-z])pin(?:\s*code)?(?![A-Za-z])|PIN码|${SPACED_KEY_CJK})\s*(?:[:=：]|is|是|为)?\s*)(\d{4,8})(?![\d.])`, 'gi'),
+    keepPrefix: true,
+  },
+  {
+    // C5: a wallet seed phrase: its key, then 12 to 24 lowercase words.
+    name: 'seed-phrase',
+    re: /((?:seed phrase|recovery phrase|mnemonic|助记词|恢复短语|种子短语)\s*(?:(?:is|are|是|为)\s*)?[:：=]?\s*)((?:[a-z]{3,8}[ \t]+){11,23}[a-z]{3,8})(?![a-z])/gi,
+    keepPrefix: true,
   },
   {
     name: 'cn-id',
@@ -227,12 +255,15 @@ function looksLikeCredential(v: string): boolean {
 }
 
 const CARD_CONTEXT = /(?:card|visa|master ?card|amex|credit|debit|卡号|银行卡|信用卡|储蓄卡|借记卡)/i;
+// C5: an order, tracking or file number that happens to pass Luhn is kept so the assistant can still look it up.
+const NOT_CARD_CONTEXT = /(?:order|tracking|invoice|ticket|ref(?:erence)?|no\.|#|订单|单号|运单|快递|编号|工单|发票|文件)\s*[:：#]?\s*$/i;
 
 /** Luhn plus either a context word nearby, or issuer prefix 3/4/5/6 with length 15/16/19. */
 function cardNumber(raw: string, ctx: MatchContext): boolean {
   const d = raw.replace(/[ -]/g, '');
   if (!luhn(d)) return false;
   if (CARD_CONTEXT.test(ctx.before)) return true;
+  if (NOT_CARD_CONTEXT.test(ctx.before)) return false;
   return /^[3-6]/.test(d) && (d.length === 15 || d.length === 16 || d.length === 19);
 }
 

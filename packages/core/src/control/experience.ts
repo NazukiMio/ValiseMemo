@@ -25,6 +25,8 @@ import { MAIN } from '../iam/builtin.ts';
 /** Trusted host context. Never use model/tool arguments to populate these fields. */
 export interface ExperienceAccess {
   authorized: boolean;
+  /** C5, from the resolved preset: simple turns every forget into the delete flow (preview, then "确认删除"). */
+  forgetMode?: 'keepsake' | 'simple';
   session_id: string;
   record_id: string;
   handles?: HandleMap;
@@ -503,8 +505,9 @@ export function forgetExperience(db: Db, access: ExperienceAccess, input: Experi
     const target = targetText(input.target);
     if (!target || !forgetRequested(live.record.content, evidence)) return { status: 'clarify' };
     if (input.mode !== undefined && input.mode !== 'logical' && input.mode !== 'preview') return { status: 'clarify' };
-    const physical = physicalForgetRequested(live.record.content, live.record.content);
-    if ((physical || input.mode === 'preview') && !physicalForgetRequested(live.record.content, evidence)) return { status: 'clarify' };
+    const deleteWords = physicalForgetRequested(live.record.content, live.record.content);
+    if ((deleteWords || input.mode === 'preview') && !physicalForgetRequested(live.record.content, evidence)) return { status: 'clarify' };
+    const physical = deleteWords || access.forgetMode === 'simple';
     const rows = db.prepare('SELECT * FROM items').all() as unknown as ItemRow[];
     // The owner's erase request can select a private memory without returning its private value to their model.
     const permitted = rows.filter((item) => live.scopes.has(item.scope) && (physical || !isExperienceForgotten(db, item.item_id)));
@@ -530,6 +533,6 @@ export function forgetExperience(db: Db, access: ExperienceAccess, input: Experi
     }
     return { status: 'forgotten', mode: 'logical', result: applyLogicalForget(db, lineage, sources) };
   });
-  if (outcome.status === 'forgotten' && outcome.mode === 'physical') outcome.result.residueMayRemain = !truncateWal(db);
+  if (outcome.status === 'forgotten' && outcome.mode === 'physical') outcome.result.walResidue = !truncateWal(db);
   return outcome;
 }

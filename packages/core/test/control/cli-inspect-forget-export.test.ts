@@ -184,7 +184,7 @@ test('inspect injections, one injection, profile and queue', async () => {
   db.prepare('INSERT INTO item_evidence (item_id, record_id, relation) VALUES (?, ?, ?)').run(s.ids.L!, extra, 'supports');
   db.prepare('INSERT INTO item_evidence (item_id, record_id, relation) VALUES (?, ?, ?)').run(s.ids.D!, extra, 'supports');
   db.close();
-  await cli(s.path, ['forget', 'record', s.ids.r4!, '--yes']);
+  await cli(s.path, ['delete', 'record', s.ids.r4!, '--yes']);
   const q = await cli(s.path, ['inspect', 'queue']);
   assert.equal(q.code, 0);
   const lines = q.out.split('\n');
@@ -205,24 +205,24 @@ test('inspect injections, one injection, profile and queue', async () => {
 test('forget needs confirmation: declined or no answer leaves the store untouched', async () => {
   const s = seed();
   const before = counts(s.path);
-  const no = await cli(s.path, ['forget', 'item', s.ids.A!], false);
+  const no = await cli(s.path, ['delete', 'item', s.ids.A!], false);
   assert.equal(no.code, 1);
   assert.equal(no.asked.length, 1);
   assert.match(no.out, /Aborted/);
-  assert.ok(no.out.includes('This will forget item'), 'what will be deleted is printed before asking');
+  assert.ok(no.out.includes('This will delete item'), 'what will be deleted is printed before asking');
   assert.deepEqual(counts(s.path), before);
   assert.ok(has(s.path, M.rec1), 'text still on disk after a declined forget');
 
-  const yes = await cli(s.path, ['forget', 'item', s.ids.A!], true);
+  const yes = await cli(s.path, ['delete', 'item', s.ids.A!], true);
   assert.equal(yes.code, 0);
   assert.equal(yes.asked.length, 1);
-  assert.match(yes.out, /Forgotten\./);
+  assert.match(yes.out, /Deleted for good\./);
   assert.notDeepEqual(counts(s.path), before);
 });
 
 test('--yes skips the question', async () => {
   const s = seed();
-  const r = await cli(s.path, ['forget', 'item', s.ids.A!, '--yes']);
+  const r = await cli(s.path, ['delete', 'item', s.ids.A!, '--yes']);
   assert.equal(r.code, 0);
   assert.equal(r.asked.length, 0);
 });
@@ -234,9 +234,9 @@ const ALL_RAW_MARKERS = [M.rec1, M.inj, M.snap, M.fb, M.stg, M.gist];
 test('forget item: no marker left in DB, WAL or SHM (measured by byte search)', async () => {
   const s = seed();
   for (const m of ALL_RAW_MARKERS) assert.ok(has(s.path, m), `marker present before: ${m}`);
-  const r = await cli(s.path, ['forget', 'item', s.ids.A!, '--yes']);
+  const r = await cli(s.path, ['delete', 'item', s.ids.A!, '--yes']);
   assert.equal(r.code, 0);
-  assert.match(r.out, /residueMayRemain: false/);
+  assert.match(r.out, /walResidue: false/);
   assert.match(r.out, /feedback dropped: 1/, 'feedback linked to the dropped injection goes too (04 §4.13)');
   for (const m of ALL_RAW_MARKERS) assert.ok(!has(s.path, m), `marker gone: ${m}`);
   // untouched data is still there
@@ -247,14 +247,14 @@ test('forget item: no marker left in DB, WAL or SHM (measured by byte search)', 
   assert.ok((await cli(s.path, ['inspect', 'injection', s.ids.injKeep!])).code === 0, 'unrelated injection stays');
 });
 
-test('a reader holding the WAL open blocks the truncate: residueMayRemain is reported, and a later run clears it', async () => {
+test('a reader holding the WAL open blocks the truncate: walResidue is reported, and a later run clears it', async () => {
   const s = seed();
   const reader = new DatabaseSync(s.path);
   reader.exec('BEGIN');
   reader.prepare('SELECT count(*) FROM records').get(); // read transaction pins the WAL
-  const r = await cli(s.path, ['forget', 'item', s.ids.A!, '--yes']);
+  const r = await cli(s.path, ['delete', 'item', s.ids.A!, '--yes']);
   assert.equal(r.code, 0);
-  assert.match(r.out, /residueMayRemain: true/);
+  assert.match(r.out, /walResidue: true/);
   assert.match(r.out, /WARNING: the write-ahead log could not be truncated/);
   reader.exec('COMMIT');
   reader.close();
@@ -267,7 +267,7 @@ test('forget range: removes records, items and feedback in the range, and leaves
   const s = seed();
   // range covers r1 (1000), r2 (2000) and the feedback at 1500; not r3 (3000) or r4 (5000)
   for (const m of [...ALL_RAW_MARKERS, M.rec2]) assert.ok(has(s.path, m));
-  const r = await cli(s.path, ['forget', 'range', '--from', '900', '--to', '2500', '--yes']);
+  const r = await cli(s.path, ['delete', 'range', '--from', '900', '--to', '2500', '--yes']);
   assert.equal(r.code, 0);
   for (const m of [...ALL_RAW_MARKERS, M.rec2]) assert.ok(!has(s.path, m), `marker gone: ${m}`);
   assert.ok(has(s.path, M.rec3), 'record outside the range is kept');
@@ -285,20 +285,20 @@ test('forget range: removes records, items and feedback in the range, and leaves
 test('forget range accepts dates and an open end', async () => {
   const s = seed();
   // seeded records are at 1970-01-01 (epoch seconds up to 5000), so this date range has them all
-  const r = await cli(s.path, ['forget', 'range', '--from', '1970-01-01', '--yes']);
+  const r = await cli(s.path, ['delete', 'range', '--from', '1970-01-01', '--yes']);
   assert.equal(r.code, 0);
   assert.equal(counts(s.path).records, 0);
   // YYYY-MM-DD is local midnight in the given zone (M-fix-6 F14); UTC here keeps this test zone-independent.
   assert.equal(parseTime('2026-11-18', 'time', 'UTC'), Date.parse('2026-11-18T00:00:00Z') / 1000);
   assert.equal(parseTime('1234'), 1234);
-  assert.equal((await cli(s.path, ['forget', 'range', '--from', 'garbage', '--yes'])).code, 1);
-  assert.equal((await cli(s.path, ['forget', 'range', '--yes'])).code, 1);
-  assert.equal((await cli(s.path, ['forget', 'range', '--from', '10', '--to', '5', '--yes'])).code, 1);
+  assert.equal((await cli(s.path, ['delete', 'range', '--from', 'garbage', '--yes'])).code, 1);
+  assert.equal((await cli(s.path, ['delete', 'range', '--yes'])).code, 1);
+  assert.equal((await cli(s.path, ['delete', 'range', '--from', '10', '--to', '5', '--yes'])).code, 1);
 });
 
 test('forget record by id, several at once', async () => {
   const s = seed();
-  const r = await cli(s.path, ['forget', 'record', s.ids.r1!, s.ids.r2!, 'rec_unknown', '--yes']);
+  const r = await cli(s.path, ['delete', 'record', s.ids.r1!, s.ids.r2!, 'rec_unknown', '--yes']);
   assert.equal(r.code, 0);
   assert.match(r.err, /record not found: rec_unknown/);
   assert.ok(!has(s.path, M.rec1) && !has(s.path, M.rec2));
@@ -310,9 +310,9 @@ test('forget record by id, several at once', async () => {
 test('forget with nothing to match exits 2 and changes nothing', async () => {
   const s = seed();
   const before = counts(s.path);
-  assert.equal((await cli(s.path, ['forget', 'item', 'item_nope', '--yes'])).code, 2);
-  assert.equal((await cli(s.path, ['forget', 'record', 'rec_nope', '--yes'])).code, 2);
-  const empty = await cli(s.path, ['forget', 'range', '--from', '700000', '--to', '800000', '--yes']);
+  assert.equal((await cli(s.path, ['delete', 'item', 'item_nope', '--yes'])).code, 2);
+  assert.equal((await cli(s.path, ['delete', 'record', 'rec_nope', '--yes'])).code, 2);
+  const empty = await cli(s.path, ['delete', 'range', '--from', '700000', '--to', '800000', '--yes']);
   assert.equal(empty.code, 2);
   assert.match(empty.out, /Nothing matched/);
   assert.deepEqual(counts(s.path), before);
@@ -320,21 +320,21 @@ test('forget with nothing to match exits 2 and changes nothing', async () => {
 
 test('forget of a parent warns about children whose evidence expired', async () => {
   const s = seed();
-  const r = await cli(s.path, ['forget', 'item', s.ids.B!], false);
+  const r = await cli(s.path, ['delete', 'item', s.ids.B!], false);
   assert.match(r.out, /WARNING: 1 item\(s\) with expired evidence/);
   assert.ok(r.out.includes('深夜也别打扰'));
   assert.equal(r.code, 1);
   // forgetting E itself (the expired item) does not warn about itself
-  const own = await cli(s.path, ['forget', 'item', s.ids.E!], false);
+  const own = await cli(s.path, ['delete', 'item', s.ids.E!], false);
   assert.doesNotMatch(own.out, /WARNING/);
 });
 
 test('forget warns before deleting a locked item (user may delete it) and shows forget_locked queue entries', async () => {
   const s = seed();
-  const r = await cli(s.path, ['forget', 'item', s.ids.L!], false);
+  const r = await cli(s.path, ['delete', 'item', s.ids.L!], false);
   assert.match(r.out, /WARNING: 1 locked item\(s\) will be deleted/);
   assert.equal(r.code, 1);
-  const done = await cli(s.path, ['forget', 'item', s.ids.L!, '--yes']);
+  const done = await cli(s.path, ['delete', 'item', s.ids.L!, '--yes']);
   assert.equal(done.code, 0);
   assert.ok(!(await cli(s.path, ['inspect', 'items'])).out.includes(s.ids.L!));
 });
@@ -353,7 +353,7 @@ test('preview equals the real result and leaves the store byte-for-byte equivale
     assert.equal(JSON.stringify(dump(dbA)), exportBefore, 'preview changed nothing');
     assert.equal(dbA.isTransaction, false);
     const real = executeForget(dbB, target);
-    assert.deepEqual({ ...preview.result, residueMayRemain: false }, { ...real, residueMayRemain: false });
+    assert.deepEqual({ ...preview.result, walResidue: false }, { ...real, walResidue: false });
     assert.equal(preview.deleted.length, real.itemsDeleted);
     assert.equal(preview.queuedForRewrite.length, real.itemsQueuedForRewrite);
     assert.ok(has(a.path, M.rec1), 'preview did not delete anything on disk');
@@ -419,21 +419,21 @@ function spawn(path: string, args: string[], input: string) {
 
 test('spawned executable: stdin answers drive the confirmation; closed stdin aborts', () => {
   const s = seed();
-  const closed = spawn(s.path, ['forget', 'item', s.ids.A!], '');
+  const closed = spawn(s.path, ['delete', 'item', s.ids.A!], '');
   assert.equal(closed.status, 1);
   assert.match(closed.stdout, /Aborted/);
   assert.ok(has(s.path, M.rec1));
 
-  const n = spawn(s.path, ['forget', 'item', s.ids.A!], 'n\n');
+  const n = spawn(s.path, ['delete', 'item', s.ids.A!], 'n\n');
   assert.equal(n.status, 1);
   assert.ok(has(s.path, M.rec1));
 
-  const y = spawn(s.path, ['forget', 'item', s.ids.A!], 'y\n');
+  const y = spawn(s.path, ['delete', 'item', s.ids.A!], 'y\n');
   assert.equal(y.status, 0, y.stderr);
-  assert.match(y.stdout, /Forgotten\./);
+  assert.match(y.stdout, /Deleted for good\./);
   for (const m of ALL_RAW_MARKERS) assert.ok(!has(s.path, m), `marker gone after spawned forget: ${m}`);
 
-  const nothing = spawn(s.path, ['forget', 'item', s.ids.A!, '--yes'], '');
+  const nothing = spawn(s.path, ['delete', 'item', s.ids.A!, '--yes'], '');
   assert.equal(nothing.status, 2);
   const list = spawn(s.path, ['inspect', 'items'], '');
   assert.equal(list.status, 0);

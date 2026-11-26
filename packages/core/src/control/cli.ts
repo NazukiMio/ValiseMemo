@@ -10,6 +10,10 @@ import { approveItem, getItem, updateItem, type Visibility } from '../store/item
 import { localParts } from '../retrieve/time.ts';
 import { validateTimezone } from '../retrieve/config.ts';
 import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
+import { forgetToNotebook, notebookDeleteTargets, notebookEntries, notebookLineage, restoreFromNotebook } from './notebook.ts';
+import { loadServiceConfig } from '../service/config.ts';
+import { resolvePreset } from '../service/presets.ts';
+import { isExperienceForgotten } from '../store/experience.ts';
 import { modelCommand, presetCommand, privacyExplain, privacySet, privacyShowService, serviceSetup, serviceStatus } from './service-cli.ts';
 import { iamCli, IamUsageError } from './iam-cli.ts';
 import { migrateCli, intakeCli, MigrateUsageError } from './migrate-cli.ts';
@@ -39,9 +43,9 @@ Everyday:
   status                         is it running, what is set, what is degraded
   preset [warm|careful|light]    show the presets, or switch (logged)
   privacy show | explain         what the current settings do; where each kind of memory goes
-  inspect items [--text T]       what it remembers about you
-  inspect injections [--limit N] what it showed the assistant, turn by turn
-  forget item <item_id> [--yes]  forget one memory (shows what goes first)
+  inspect items|injections       what it remembers about you; what it showed the assistant, turn by turn
+  forget item <item_id>          forget one memory (preset warm: into your notebook; else deleted)
+  notebook [restore|delete] ...  what you forgot: list, bring back, or delete for good
   doctor                         can this machine run it? (exit 1 on a failure)
 
 More commands: valise help advanced
@@ -59,8 +63,10 @@ export const ADVANCED_USAGE = `Advanced (valise [--db <path>] [--tz <zone>] <com
   tier <item_id> open|private|sealed [--dry-run]     change where a memory may show up (06 §6.2)
   approve <item_id> [--tier open|private|sealed]     confirm a candidate held for your approval
   approve --all-pending [--yes]                      confirm every pending candidate, after a list
-  forget record <record_id>... [--yes]
-  forget range [--from TIME] [--to TIME] [--yes]     (from inclusive, to exclusive)
+  delete item <item_id> [--yes]                      delete a memory and its records for good (always asks first)
+  delete record <record_id>... [--yes]
+  delete range [--from TIME] [--to TIME] [--yes]     (from inclusive, to exclusive)
+  notebook restore <item_id> | notebook delete <item_id>|--all [--yes]
   export [<dir>]                                     (no dir: JSON to stdout)
   doctor [--profile <hermes profile dir>]            also check a Hermes profile
   migrate pack --agent A --messages F [--cron F] [--memory PATH]... [--failures F] --out DIR
@@ -146,6 +152,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
         tier: { type: 'string' },
         'dry-run': { type: 'boolean' },
         'all-pending': { type: 'boolean' },
+        all: { type: 'boolean' },
         surface: { type: 'string' },
         topical: { type: 'boolean' },
         'owner-proof': { type: 'string' },
@@ -178,7 +185,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
       io.out(sub === 'advanced' ? ADVANCED_USAGE : USAGE);
       return EXIT_OK;
     }
-    if (!['model', 'preset', 'inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'doctor', 'setup', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
+    if (!['model', 'preset', 'inspect', 'forget', 'delete', 'notebook', 'export', 'tier', 'approve', 'privacy', 'status', 'doctor', 'setup', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
     const storeArg = values.db ?? io.env.VALISE_DB ?? io.env.VALISE_STORE;
     if (cmd === 'migrate' || cmd === 'intake') {
       try {
@@ -225,7 +232,14 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
     }
     if (cmd === 'tier') return tier(db, io, sub, rest, values);
     if (cmd === 'approve') return await approve(db, io, sub, rest, values);
-    if (cmd === 'forget') {
+    if (cmd === 'notebook') return await notebook(db, io, sub, rest, values);
+    if (cmd === 'forget' && sub !== 'item') {
+      throw new UsageError(sub === 'record' || sub === 'range' ? `forget ${sub} deletes for good, so it is now: valise delete ${sub}` : sub ? `unknown forget target: ${sub}` : 'forget needs a target: forget item <item_id>');
+    }
+    if (cmd === 'forget' && resolvePreset(loadServiceConfig(path)).values.forget_mode === 'keepsake') {
+      return toNotebook(db, io, need(rest[0], 'item_id'), rest);
+    }
+    if (cmd === 'forget' || cmd === 'delete') {
       const tz = values.tz ?? io.env.VALISE_TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
       try {
         validateTimezone(tz);
@@ -255,7 +269,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
 
 type Flags = {
   partition?: string; kind?: string; status?: string; text?: string; limit?: string; session?: string;
-  from?: string; to?: string; yes?: boolean; visibility?: string; tier?: string; 'dry-run'?: boolean; 'all-pending'?: boolean;
+  from?: string; to?: string; yes?: boolean; visibility?: string; tier?: string; 'dry-run'?: boolean; 'all-pending'?: boolean; all?: boolean;
 };
 
 // ---- privacy (M-priv-2, 06 §6.2): tier, approve, privacy show ----
@@ -434,7 +448,47 @@ function itemLine(it: ItemSummary): string {
   return `${it.item_id}  ${it.partition}/${it.kind}  ${it.status}  imp ${it.importance}${flags.length ? `  [${flags.join(', ')}]` : ''}  ${it.gist}`;
 }
 
-// ---- forget ----
+// ---- forget (keepsake mode) and the notebook ----
+
+function toNotebook(db: Db, io: CliIo, id: string, rest: string[]): number {
+  if (rest.length > 1) throw new UsageError('forget item takes one id');
+  if (!showItem(db, id)) return nothing(io, `Item not found: ${id}`);
+  if (isExperienceForgotten(db, id)) return nothing(io, `Already in the notebook: ${id}`);
+  io.out('Into your notebook (hidden from the assistant, the compiler and search; only you can see it):\n');
+  for (const it of notebookLineage(db, id)) io.out(`  - ${it.item_id}  ${it.kind}  ${it.gist}\n`);
+  const r = forgetToNotebook(db, id)!;
+  io.out(`Forgotten: ${r.items} item(s) hidden, their words hidden in ${r.records} record(s).\n`);
+  io.out(`Bring it back: valise notebook restore ${id}   Delete for good: valise notebook delete ${id}\n`);
+  return EXIT_OK;
+}
+
+async function notebook(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: Flags): Promise<number> {
+  switch (sub ?? 'list') {
+    case 'list': {
+      const entries = notebookEntries(db);
+      if (!entries.length) return nothing(io, 'The notebook is empty.');
+      for (const e of entries) io.out(`${e.item_id}  ${e.kind}${e.visibility !== 'open' ? ` [${e.visibility}]` : ''}  ${e.gist}\n`);
+      return EXIT_OK;
+    }
+    case 'restore': {
+      const id = need(rest[0], 'item_id');
+      const r = restoreFromNotebook(db, id);
+      if (!r) return nothing(io, `Not in the notebook: ${id}`);
+      io.out(`Restored ${r.items} item(s); the assistant can use them again.\n`);
+      return EXIT_OK;
+    }
+    case 'delete': {
+      if (f.all ? rest.length : rest.length !== 1) throw new UsageError('notebook delete takes one item_id, or --all');
+      const ids = notebookDeleteTargets(db, f.all ? 'all' : rest[0]!);
+      if (!ids.length) return nothing(io, f.all ? 'The notebook is empty.' : `Not in the notebook: ${rest[0]}`);
+      return await purgeConfirmed(db, io, { type: 'items', itemIds: ids }, `${ids.length} notebook item(s) and the records they came from`, f);
+    }
+    default:
+      throw new UsageError(`unknown notebook command: ${sub}`);
+  }
+}
+
+// ---- delete (and forget in simple mode): physical, cannot be undone ----
 
 async function forget(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: Flags, tz: string): Promise<number> {
   let target: ForgetTarget;
@@ -449,7 +503,7 @@ async function forget(db: Db, io: CliIo, sub: string | undefined, rest: string[]
       break;
     }
     case 'record': {
-      if (!rest.length) throw new UsageError('forget record needs at least one record_id');
+      if (!rest.length) throw new UsageError('delete record needs at least one record_id');
       const known = rest.filter((id) => db.prepare('SELECT 1 FROM records WHERE record_id = ?').get(id));
       for (const id of rest) if (!known.includes(id)) io.err(`warning: record not found: ${id}\n`);
       if (!known.length) return nothing(io, 'No such records.');
@@ -458,8 +512,8 @@ async function forget(db: Db, io: CliIo, sub: string | undefined, rest: string[]
       break;
     }
     case 'range': {
-      if (rest.length) throw new UsageError('forget range takes --from / --to, not positional arguments');
-      if (f.from === undefined && f.to === undefined) throw new UsageError('forget range needs --from and/or --to');
+      if (rest.length) throw new UsageError('delete range takes --from / --to, not positional arguments');
+      if (f.from === undefined && f.to === undefined) throw new UsageError('delete range needs --from and/or --to');
       const fromTs = f.from === undefined ? 0 : parseTime(f.from, '--from', tz);
       const toTs = f.to === undefined ? nowTs() + 1 : parseTime(f.to, '--to', tz);
       if (toTs <= fromTs) throw new UsageError('--to must be after --from');
@@ -468,15 +522,19 @@ async function forget(db: Db, io: CliIo, sub: string | undefined, rest: string[]
       break;
     }
     default:
-      throw new UsageError(sub ? `unknown forget target: ${sub}` : 'forget needs a target');
+      throw new UsageError(sub ? `unknown delete target: ${sub}` : 'delete needs a target: item, record or range');
   }
 
+  return await purgeConfirmed(db, io, target, what, f);
+}
+
+async function purgeConfirmed(db: Db, io: CliIo, target: ForgetTarget, what: string, f: Flags): Promise<number> {
   const p = previewForget(db, target);
-  if (!p.matched) return nothing(io, 'Nothing matched; nothing to forget.');
+  if (!p.matched) return nothing(io, 'Nothing matched; nothing to delete.');
   printPreview(io, what, p);
 
   if (!f.yes) {
-    const ok = await io.confirm('Forget this permanently? This cannot be undone. [y/N] ');
+    const ok = await io.confirm('Delete this for good? This cannot be undone. [y/N] ');
     if (!ok) {
       io.out('Aborted. Nothing was deleted.\n');
       return EXIT_ERROR;
@@ -489,8 +547,8 @@ async function forget(db: Db, io: CliIo, sub: string | undefined, rest: string[]
 
 function printPreview(io: CliIo, what: string, p: ForgetPreview): void {
   const r = p.result;
-  io.out(`This will forget ${what}:\n`);
-  io.out(`  raw records deleted: ${r.records}\n`);
+  io.out(`This will delete ${what} for good:\n`);
+  io.out(`  raw records deleted (with the assistant replies of those turns): ${r.records}\n`);
   io.out(`  items deleted: ${r.itemsDeleted}\n`);
   for (const b of p.deleted) io.out(`    - ${briefLine(b)}\n`);
   io.out(`  items kept and queued for rewrite: ${r.itemsQueuedForRewrite}\n`);
@@ -512,14 +570,14 @@ function printPreview(io: CliIo, what: string, p: ForgetPreview): void {
 }
 
 function printResult(io: CliIo, r: ForgetResult): void {
-  io.out('Forgotten.\n');
+  io.out('Deleted for good.\n');
   io.out(
     `  records: ${r.records}   items deleted: ${r.itemsDeleted}   queued for rewrite: ${r.itemsQueuedForRewrite}   queued for you: ${r.itemsQueuedForUser}\n` +
       `  snapshots dropped: ${r.snapshotsDropped}   injections dropped: ${r.injectionsDropped}   feedback dropped: ${r.feedbackDropped}\n`,
   );
   printSweep(io, r);
-  io.out(`  residueMayRemain: ${r.residueMayRemain}\n`);
-  if (r.residueMayRemain) {
+  io.out(`  walResidue: ${r.walResidue}   (an old copy in the write-ahead log file; other records are listed above)\n`);
+  if (r.walResidue) {
     io.out('WARNING: the write-ahead log could not be truncated (another process has the store open). Close other readers and run any command again, or this removal may still be recoverable from the WAL file.\n');
   }
 }

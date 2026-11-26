@@ -282,3 +282,13 @@ test('remembered private facts and private injections protect uncited assistant 
   assert.equal(local.records.find((row) => row.record_id === injectedEcho.record_id)?.private_source, true);
   assert.ok(!local.records.some((row) => row.record_id === tool.record_id));
 });
+
+test('C5 simple forget mode: a plain forget request takes the delete flow (preview, then "确认删除")', () => {
+  const { db, session } = freshStore();
+  const source = say(db, session, '排练地址是琥珀小楼。');
+  const address = fact(db, source, '排练地址是琥珀小楼', ['排练地址']);
+  const ask = say(db, session, '请忘掉排练地址这条记忆。', BASE + 1);
+  const r = forgetExperience(db, asOwner(ask, { forgetMode: 'simple' }), { target: '排练地址', evidence: ask.content });
+  assert.equal(r.status, 'confirm_required');
+  assert.ok(getItem(db, address.item_id), 'nothing goes before the confirmation');
+});

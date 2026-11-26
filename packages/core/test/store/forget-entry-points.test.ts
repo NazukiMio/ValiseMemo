@@ -178,7 +178,7 @@ test('M6: forgetRange deletes feedback and scrubs audit text in the range; outsi
 
 // ---- M4: WAL truncation, concurrent readers, outer transactions ----
 
-test('M4: a concurrent reader blocks truncation; residueMayRemain is reported and truncateWal clears it later', () => {
+test('M4: a concurrent reader blocks truncation; walResidue is reported and truncateWal clears it later', () => {
   const { db, path, session } = freshStore();
   const MARK = 'READERMARK3141';
   filler(db, session);
@@ -187,7 +187,7 @@ test('M4: a concurrent reader blocks truncation; residueMayRemain is reported an
   reader.exec('BEGIN');
   reader.prepare('SELECT count(*) FROM records').get();
   const res = forgetRecords(db, [r.record_id]);
-  assert.equal(res.residueMayRemain, true);
+  assert.equal(res.walResidue, true);
   assert.equal(getFlag(db, 'wal_truncate_pending'), '1');
   reader.exec('COMMIT');
   reader.close();
@@ -203,7 +203,7 @@ test('M4: forget inside an outer tx() defers truncation until the outer commit',
   const r = userSays(db, session, `secret ${MARK} story`);
   db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   const res = tx(db, () => forgetRecords(db, [r.record_id]));
-  assert.equal(res.residueMayRemain, true);
+  assert.equal(res.walResidue, true);
   assert.ok(!onDisk(path).includes(MARK), 'after-commit hook should have truncated the WAL');
   assert.equal(getFlag(db, 'wal_truncate_pending'), undefined);
 });
@@ -268,7 +268,7 @@ for (const entry of ['forgetRecords', 'forgetRange', 'forgetItem', 'expireRecord
       : entry === 'forgetRange' ? forgetRange(db, 500, 1500)
       : entry === 'forgetItem' ? forgetItem(db, s.it.item_id)
       : expireRecords(db, 1500);
-    assert.equal(res.residueMayRemain, false);
+    assert.equal(res.walResidue, false);
     // no checkpoint here: the entry point itself must leave nothing behind
     assert.equal(diskHits(path, RAW), 0, `${RAW} still on disk after ${entry}`);
     if (entry === 'expireRecords') {
