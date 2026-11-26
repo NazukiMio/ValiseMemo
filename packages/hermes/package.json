@@ -1,6 +1,7 @@
 {
   "name": "@valisememo/hermes",
   "version": "0.1.0-beta.1",
+  "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "description": "Hermes plugin for ValiseMemo. Link this directory as <profile>/plugins/valisememo (see `valise hermes init`).",

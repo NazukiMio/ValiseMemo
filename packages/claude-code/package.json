@@ -1,6 +1,7 @@
 {
   "name": "@valisememo/claude-code",
   "version": "0.1.0-beta.1",
+  "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "description": "Claude Code plugin for ValiseMemo: hooks and a stdio MCP server, thin clients of the valised daemon.",

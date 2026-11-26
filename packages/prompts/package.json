@@ -1,8 +1,9 @@
 {
   "name": "@valisememo/prompts",
   "version": "0.1.0-beta.1",
+  "license": "AGPL-3.0-only",
   "private": true,
-  "description": "Compile prompt templates and examples, read by @valisememo/core.",
+  "description": "Compile prompt templates (cue, use), read by @valisememo/core.",
   "exports": { "./*": "./*" },
-  "files": ["*.md", "*.examples.json"]
+  "files": ["*.md"]
 }

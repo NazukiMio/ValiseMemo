@@ -13,7 +13,7 @@ export interface AuditRow {
 
 /**
  * Extra fields written into every audit row's `after`, for a test hook that must be visible in the log
- * (the service daemon sets `test_clock_offset_seconds` when VALISE_TEST_CLOCK_OFFSET_SECONDS is non-zero).
+ * (the service daemon sets `test_clock_offset_seconds` when a test entry starts it with a non-zero clock offset).
  */
 let annotation: Record<string, unknown> | null = null;
 

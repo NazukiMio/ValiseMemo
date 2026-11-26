@@ -1,7 +1,0 @@
-{
-  "reply": {"candidates": [
-    {"partition": "user", "kind": "preference", "gist": "用户周六一般去攀岩", "detail": null, "condition": null, "importance": 2, "evidence": ["r3"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "sensitive": false},
-    {"partition": "user", "kind": "fact", "gist": "用户在巴塞罗那做UI设计", "detail": "换了工作", "condition": null, "importance": 3, "evidence": ["r5"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "sensitive": false},
-    {"partition": "user", "kind": "preference", "gist": "下雨的周六用户去健身房", "detail": null, "condition": "下雨的周六", "importance": 2, "evidence": ["r7"], "source": "user_stated", "negative": false, "assistant_action_claim": false, "sensitive": false}
-  ]}
-}

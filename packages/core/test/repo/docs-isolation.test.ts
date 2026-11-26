@@ -20,14 +20,14 @@ function walk(dir: string, keep: (path: string) => boolean): string[] {
   return out;
 }
 
-/** Product source: core src and bin, the Hermes plugin (TS and Python), the Pi extension. Tests excluded. */
+/** Product source: core src and bin, the Hermes plugin (TS and Python), the Claude Code plugin. Tests excluded. */
 function productFiles(): string[] {
   const code = (p: string) => /\.(ts|mjs|js|py)$/.test(p) && !/\.test\.(ts|mjs)$/.test(p);
   return [
     ...walk(join(PACKAGES, 'core', 'src'), code),
     ...walk(join(PACKAGES, 'core', 'bin'), code),
     ...walk(join(PACKAGES, 'hermes'), code),
-    ...walk(join(PACKAGES, 'pi'), code),
+    ...walk(join(PACKAGES, 'claude-code'), code),
   ];
 }
 

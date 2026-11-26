@@ -1,5 +1,0 @@
-[
-  {"candidate": "[preference] 用户喜欢喝美式咖啡", "existing": "[m1] [preference] 用户爱喝美式", "reply": {"relation": "duplicate", "target": "m1", "gist": null, "detail": null, "condition": null}},
-  {"candidate": "[fact] 用户搬到了柏林", "existing": "[m1] [fact] 用户住在慕尼黑", "reply": {"relation": "time_update", "target": "m1", "gist": "用户住在柏林", "detail": null, "condition": null}},
-  {"candidate": "[preference] 用户出差时喝茶", "existing": "[m1] [preference] 用户爱喝美式", "reply": {"relation": "exception", "target": "m1", "gist": "出差时用户喝茶", "detail": null, "condition": "出差时"}}
-]

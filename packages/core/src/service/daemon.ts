@@ -20,7 +20,6 @@ import { VectorChannel, type BackfillResult } from '../retrieve/vector.ts';
 const QUEUE_BYPASS = new Set(['hello', 'status', 'mcp.search']);
 
 export const PROTOCOL = 1;
-export const CLOCK_OFFSET_ENV = 'VALISE_TEST_CLOCK_OFFSET_SECONDS';
 
 export interface DaemonOptions {
   store: string;
@@ -31,6 +30,8 @@ export interface DaemonOptions {
   idleCompileSeconds?: number;
   /** Called when the daemon has closed (tests); the CLI entry exits the process instead. */
   onExit?: () => void;
+  /** Test clock: shifts Date.now and marks every audit row. Only test entries pass it; `bin/valised.mjs` never does. */
+  clockOffsetSeconds?: number;
 }
 
 export interface RunningDaemon {
@@ -83,8 +84,8 @@ async function acquireLock(store: string, socketPath: string): Promise<boolean> 
 }
 
 /** The test clock hook: shifts Date.now for the whole daemon and marks every audit row. */
-export function applyClockOffset(env: Record<string, string | undefined>): number {
-  const offset = Number(env[CLOCK_OFFSET_ENV] ?? 0);
+export function applyClockOffset(seconds: number | undefined): number {
+  const offset = Number(seconds ?? 0);
   if (!Number.isFinite(offset) || offset === 0) return 0;
   const real = Date.now.bind(Date);
   Date.now = () => real() + offset * 1000;
@@ -101,7 +102,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
   }
   if (!(await acquireLock(opts.store, socketPath))) return null;
 
-  const clockOffset = applyClockOffset(env);
+  const clockOffset = applyClockOffset(opts.clockOffsetSeconds);
   let cfg: ServiceConfig = loadServiceConfig(opts.store);
   const db: Db = openStore(opts.store);
   const idleCompileMs = (opts.idleCompileSeconds ?? cfg.idle_compile_seconds ?? SERVICE_DEFAULTS.idle_compile_seconds) * 1000;

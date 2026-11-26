@@ -148,10 +148,23 @@ test('session.close starts the batch compile in the daemon without waiting; the 
   c.close();
 });
 
-test('the test clock offset shifts the daemon clock, shows in status and marks every audit row', async (t) => {
+const CLOCK_ENTRY = new URL('../support/valised-clock.mjs', import.meta.url).pathname;
+
+test('the production daemon ignores the old test clock variable', async (t) => {
   const { store } = tempStore(t);
   const child = spawn(process.execPath, ['--experimental-sqlite', '--no-warnings', DAEMON_ENTRY, '--store', store], {
     stdio: 'ignore', env: { ...process.env, VALISE_TEST_CLOCK_OFFSET_SECONDS: '86400' },
+  });
+  t.after(() => child.kill());
+  await waitFor(() => existsSync(socketPathFor(store)));
+  const st = await callService<{ clock_offset_seconds: number }>(store, 'status', {}, { spawn: false });
+  assert.equal(st.clock_offset_seconds, 0);
+});
+
+test('the test clock offset shifts the daemon clock, shows in status and marks every audit row', async (t) => {
+  const { store } = tempStore(t);
+  const child = spawn(process.execPath, ['--experimental-sqlite', '--no-warnings', CLOCK_ENTRY, '--store', store, '--clock-offset', '86400'], {
+    stdio: 'ignore',
   });
   t.after(() => child.kill());
   await waitFor(() => existsSync(socketPathFor(store)));

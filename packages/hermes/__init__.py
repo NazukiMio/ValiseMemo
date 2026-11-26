@@ -261,7 +261,7 @@ def _store_path(config):
 def _daemon_env(store, node):
     """A small environment for the daemon: no host secrets except the compile key named in valise.json."""
     env = {"PATH": os.pathsep.join(dict.fromkeys([str(Path(node).parent), os.defpath])), "HOME": os.environ.get("HOME", "")}
-    for name in ("TMPDIR", "LANG", "VALISE_CLOCK_OFFSET_SECONDS"):
+    for name in ("TMPDIR", "LANG"):
         if os.environ.get(name):
             env[name] = os.environ[name]
     try:

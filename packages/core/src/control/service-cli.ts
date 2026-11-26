@@ -13,7 +13,6 @@ import { socketPathFor } from '../service/paths.ts';
 import {
   PRIVACY_TABLE, PrivacyLevelUnavailable, privacyState, setPrivacyLevel, ensurePrivacyDefault, type PrivacyLevelName,
 } from '../service/privacy.ts';
-import { CLOCK_OFFSET_ENV } from '../service/daemon.ts';
 
 export interface ServiceIo {
   out(text: string): void;
@@ -53,7 +52,7 @@ export async function serviceStatus(store: string, io: ServiceIo): Promise<numbe
       ? `daemon:   running  pid ${daemon.pid}  up ${daemon.uptime_seconds}s  ${daemon.calls} calls  socket ${daemon.socket}\n`
       : `daemon:   not running (it starts on the first call; socket ${socketPathFor(store)})\n`);
     if (daemon?.clock_offset_seconds) {
-      io.out(`WARNING:  test clock offset active (${CLOCK_OFFSET_ENV}=${daemon.clock_offset_seconds}); timestamps are shifted. Never use this outside tests.\n`);
+      io.out(`WARNING:  test clock offset active (${daemon.clock_offset_seconds} s, started from a test entry); timestamps are shifted. Never use this outside tests.\n`);
     }
     compileStatus(db, store, cfg, io);
     if (compileConfigured(cfg) && cuesEnabled(cfg.compile)) {

@@ -6,7 +6,7 @@ ValiseMemo 是给个人助理和伴侣型 Agent 使用的长期记忆层。它�
 
 ## 安装
 
-需要 Node.js 24 或以上、npm，以及一个宿主（Claude Code、Hermes 或 Pi）。Hermes 需要已装好的 Hermes（它自己的 Python 环境）和一个用来整理记忆的模型端点。包没有发布到仓库，宿主直接从这份检出里加载，装好后请不要移动它。
+需要 Node.js 24 或以上、npm，以及一个宿主（Claude Code 或 Hermes）。Hermes 需要已装好的 Hermes（它自己的 Python 环境）和一个用来整理记忆的模型端点。包没有发布到仓库，宿主直接从这份检出里加载，装好后请不要移动它。
 
 ```sh
 git clone <本仓库地址> ValiseMemo
@@ -108,16 +108,6 @@ valise doctor --db "$VALISE_STORE" && valise status
 
 密钥只通过环境变量传递，服务读的是启动 Claude Code 那个环境。服务失败时 Claude Code 照常继续，不带记忆，不会阻塞回合。
 
-## 在 Pi 中使用
-
-Pi 用与 Claude Code 相同的 `valised` 服务和库。先按上面的方式设好库、`valise` 命令和整理模型，再加载扩展：
-
-```sh
-pi -e "$PWD/packages/pi/index.ts"
-```
-
-扩展读取 `VALISE_STORE`（或 `VALISE_DB`），把画像加进 Pi 的系统提示，把每轮记忆放在最后一条消息里，并记录助理回复和工具结果；整理由服务用 `valise.json` 里的整理模型在后台做，不用 Pi 自己的模型。
-
 ## 从当前代理迁移
 
 当前使用的代理可以把自己的历史交给新的 ValiseMemo 库。把 `packages/core/skills/migrate/SKILL.md` 里的技能交给它（`valise migrate skill-path` 会打印路径）。代理导出对话、记忆文件和已知的记忆失误，再用 `valise migrate pack` 打包。打包按固定规则脱敏：邮箱、IP、电话、账号、用户名、密钥和令牌。这一步不调用模型。
@@ -155,7 +145,7 @@ npx valise --db "$VALISE_DB" inspect injections --limit 5
 npx valise --db "$VALISE_DB" forget item "ITEM_ID"
 ```
 
-遗忘操作覆盖 ValiseMemo 的原生存储。Pi 的对话转录、手动导出和其他独立副本有各自的管理路径。
+遗忘操作覆盖 ValiseMemo 的原生存储。宿主的对话转录、手动导出和其他独立副本有各自的管理路径。
 
 ## 目录和评测
 
@@ -167,3 +157,7 @@ npx valise --db "$VALISE_DB" forget item "ITEM_ID"
 | [`docs/`](../) | 人类使用说明、设计与测试报告 |
 
 [测试报告](../testing/report.md)可以回查题目、判分、计量和删除结果。结构化证据索引（见私有实验仓库 `eval/results/index.json`）按运行保存数据，[归档说明](../testing/evidence.md)记录后续追加方式。
+
+## 许可
+
+ValiseMemo 以 [GNU Affero 通用公共许可证 3.0（仅此版本）](../../LICENSE)（`AGPL-3.0-only`）发布。如果你修改后通过网络向他人提供服务，需要向他们提供源代码。

@@ -7,7 +7,7 @@ You can inspect what it knows and what it injected, and forget any of it.
 ## Requirements
 
 - Node.js 24 or later, with npm.
-- A host agent: [Claude Code](#use-with-claude-code), [Hermes](#use-with-hermes) or [Pi](#use-with-pi).
+- A host agent: [Claude Code](#use-with-claude-code) or [Hermes](#use-with-hermes).
 - For Hermes: an existing Hermes install (its own Python environment), and a model endpoint for compiling memory.
 
 ## Install
@@ -28,7 +28,6 @@ The packages are not published to a registry. Hosts load them from this checkout
 | `packages/core` | Memory runtime, the `valise` command and the `valised` service daemon |
 | `packages/prompts` | Compile prompt templates |
 | `packages/hermes` | Hermes plugin |
-| `packages/pi` | Pi extension |
 | `packages/claude-code` | Claude Code plugin (hooks and an MCP server) |
 
 ## Defaults
@@ -178,16 +177,6 @@ valise inspect injections                # what was injected each turn, and why
 
 If the service is down or fails, Claude Code carries on without memory; nothing blocks your turn. Hook timings (no content) are in `hook-timing.ndjson` next to the store.
 
-## Use with Pi
-
-Pi uses the same `valised` service and store as Claude Code. Set up the store, the `valise` command and the compile model as in steps 1 and 2 of [Use with Claude Code](#use-with-claude-code), then load the extension (Pi `@earendil-works/pi-coding-agent` 1.5.2):
-
-```sh
-pi -e "$PWD/packages/pi/index.ts"
-```
-
-The extension reads `VALISE_STORE` (or `VALISE_DB`; default `~/.valisememo/pi-lab.db`). It adds the profile to Pi's system prompt and the turn's memory as the last message, records the assistant's replies and tool results, and leaves compile to the service, which uses the compile model in `valise.json` (not Pi's own model) and runs in the background after a session ends. `/memory last` or `/memory turn <n>` shows what was injected. If the service is down, Pi carries on without memory.
-
 ## Migrate from your current agent
 
 Your current agent can hand its history to a new ValiseMemo store. Give it the skill at `packages/core/skills/migrate/SKILL.md` (`npx valise migrate skill-path` prints the path). The agent dumps its conversations, memory files and known memory failures, then packs them with `valise migrate pack`, which redacts by fixed rules (e-mail, IP, phone, account ids, handles, keys and tokens). Nothing in this step calls a model.
@@ -236,3 +225,7 @@ See [AGENTS.md](AGENTS.md) for conventions.
 ## Design docs
 
 The design notes in [`docs/`](docs/README.md) are in Chinese and written for people. Code never reads them, and no package ships them.
+
+## License
+
+ValiseMemo is free software under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`). If you run a modified version for other people over a network, you must offer them its source.
