@@ -1,6 +1,7 @@
 import { PROFILE_DIRTY } from '../compile/profile.ts';
 import { audit } from '../store/audit.ts';
 import { type Db, setFlag, tx } from '../store/db.ts';
+import { ECHOES_SQL } from '../store/forget.ts';
 import { invalidateExperienceProfiles, isExperienceForgotten } from '../store/experience.ts';
 import { getItem, type ItemRow } from '../store/items.ts';
 import { applyLogicalForget, experienceLineage, lineageSources, maskSources } from './experience-forget.ts';
@@ -44,21 +45,15 @@ export function restoreFromNotebook(db: Db, itemId: string): { items: number } |
   return tx(db, () => {
     if (!isExperienceForgotten(db, itemId)) return null;
     const ids = experienceLineage(db, itemId).map((i) => i.item_id).filter((id) => isExperienceForgotten(db, id));
-    const turnKey = (s: { session_id: string; tick: number }) => `${s.session_id}\u0000${s.tick}`;
-    const turns = new Set(lineageSources(db, ids).map(turnKey));
+    const sources = lineageSources(db, ids).map((s) => s.record_id);
+    const echoes = db.prepare(`${ECHOES_SQL("e.source = 'assistant' OR e.source LIKE 'tool:%'")} (?)`);
+    const touched = new Set([...sources, ...sources.flatMap((id) => (echoes.all(id) as { record_id: string }[]).map((e) => e.record_id))]);
     db.prepare('DELETE FROM experience_forgotten_items WHERE item_id IN (SELECT value FROM json_each(?))').run(JSON.stringify(ids));
-    // Spans are per record, not per item: clear every mask in the touched turns, then mask again what is still forgotten.
-    const unmask = db.prepare(`DELETE FROM experience_forgotten_spans WHERE record_id IN
-      (SELECT record_id FROM records WHERE session_id = ? AND tick = ?)`);
-    for (const t of turns) {
-      const [session, tick] = t.split('\u0000');
-      unmask.run(session!, Number(tick));
-    }
+    // Spans are per record, not per item: clear the masks in the touched records, then mask again what is still
+    // forgotten (masking is idempotent, so the rest of the notebook is simply masked again in full).
+    db.prepare('DELETE FROM experience_forgotten_spans WHERE record_id IN (SELECT value FROM json_each(?))').run(JSON.stringify([...touched]));
     const rest = db.prepare('SELECT i.* FROM experience_forgotten_items f JOIN items i USING (item_id)').all() as unknown as ItemRow[];
-    if (rest.length) {
-      const sources = lineageSources(db, rest.map((i) => i.item_id)).filter((s) => turns.has(turnKey(s)));
-      maskSources(db, rest, sources);
-    }
+    if (rest.length) maskSources(db, rest, lineageSources(db, rest.map((i) => i.item_id)));
     invalidateExperienceProfiles(db);
     setFlag(db, PROFILE_DIRTY, '1');
     audit(db, 'user', 'notebook_restore', 'items', undefined, { items: ids.length });

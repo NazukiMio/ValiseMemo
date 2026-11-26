@@ -92,7 +92,9 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const taskQuery = ownerTask?.authorized && input.ownerTaskRewrite !== false ? ownerTask.topic : input.query;
   const frame = hybrid && hybridTopicFrame(taskQuery);
   const query = frame?.query ?? taskQuery;
-  const blocked = experience ? experienceForbiddenIds(db, true) : new Set<string>();
+  // Notebook items (logically forgotten, C5) are hidden on every recall path; the experience path also drops items
+  // with sensitive evidence (cloud).
+  const blocked = experienceForbiddenIds(db, !!experience);
   if (experience && experience.authorized !== true) return { trigger: input.trigger, now, entries: [], tokens: 0, droppedForBudget: [] };
   const excluded = new Set(input.exclude ?? []);
   const scopes = [...new Set(input.scopes ?? [])];

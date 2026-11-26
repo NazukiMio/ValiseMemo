@@ -279,12 +279,21 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
 }
 
 /**
- * C5 (audit M3): deleting a user message also deletes the assistant reply and tool output of the same turn (same
- * session and tick), since they echo it ("好的，以后避开花生"). Logical forget masks the same echoes (experience-forget.ts).
+ * The records that answer a record in its own session: written after it and before the session's next user message.
+ * Not by tick: the tick is global, so another session's message can move it between a prompt and its reply.
+ */
+export const ECHOES_SQL = (sources: string) => `SELECT e.record_id, e.content FROM records u JOIN records e
+  ON e.session_id = u.session_id AND e.rowid > u.rowid AND (${sources})
+  WHERE NOT EXISTS (SELECT 1 FROM records n WHERE n.session_id = u.session_id AND n.source = 'user' AND n.rowid > u.rowid AND n.rowid < e.rowid)
+  AND u.record_id IN`;
+
+/**
+ * C5 (audit M3): deleting a user message also deletes the assistant's reply to it, which echoes it ("好的，以后避开花生").
+ * Tool output of the turn stays: it can hold unrelated data. Logical forget masks spans in both (experience-forget.ts).
  */
 function withEchoes(db: Db, recordIds: string[]): string[] {
-  const echoes = selectIn<{ record_id: string }>(db, `SELECT e.record_id FROM records e JOIN records u ON u.session_id = e.session_id AND u.tick = e.tick
-    WHERE (e.source = 'assistant' OR e.source LIKE 'tool:%') AND u.source = 'user' AND u.record_id IN`, recordIds);
+  const users = selectIn<{ record_id: string }>(db, "SELECT record_id FROM records WHERE source = 'user' AND record_id IN", recordIds).map((r) => r.record_id);
+  const echoes = selectIn<{ record_id: string }>(db, ECHOES_SQL("e.source = 'assistant'"), users);
   return [...new Set([...recordIds, ...echoes.map((r) => r.record_id)])];
 }
 

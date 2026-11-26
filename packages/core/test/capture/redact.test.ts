@@ -323,3 +323,25 @@ test('C5 card number: an order or file number that passes Luhn is kept; a card w
   assertRedacted('卡号 4111111111111111', 'card-number', '4111');
   assertRedacted('4111111111111111', 'card-number');
 });
+
+test('C5 review: card numbers after "#", "No.", "编号" or a card word are still masked; order and tracking numbers are kept', () => {
+  assertRedacted('付款卡 #4532015112830366', 'card-number', '4532015112830366');
+  assertRedacted('卡片编号 4532015112830366', 'card-number', '4532015112830366');
+  assertRedacted('No. 4532015112830366', 'card-number', '4532015112830366');
+  assertRedacted('工单 5555555555554444', 'card-number', '5555555555554444');
+  assertKept('运单号：4111111111111111');
+});
+
+test('C5 review: a path, a variable name, an algorithm or a count after a key is not a secret', () => {
+  for (const s of ['帮我生成一个 RSA 密钥 2048 位', '密码 2024 年改过一次', '用密钥 ~/.ssh/id_ed25519 登录', '密钥 ./secrets/prod.pem',
+    'set api_key OPENAI_API_KEY', '用户密码SHA256哈希后存储']) assertKept(s);
+  assert.equal(redact('密码:Hunter2pass').text, '密码:[REDACTED:secret-value]', 'the separator stays');
+});
+
+test('C5 review: long runs of whitespace or key prefixes stay fast (no quadratic backtracking)', () => {
+  const t = Date.now();
+  redact('pin' + ' '.repeat(40000) + 'x');
+  redact('密码' + '\t'.repeat(40000) + 'x');
+  redact('a_'.repeat(20000) + 'password x');
+  assert.ok(Date.now() - t < 500, `${Date.now() - t} ms`);
+});

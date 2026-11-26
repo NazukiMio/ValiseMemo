@@ -34,15 +34,17 @@ const PLACEHOLDER_VALUE = /^(?:\$\(|\$\{|\$[A-Z_]|<|%s|\{|sha256\(|md5\(|\[REDAC
 // but must end the identifier (TOKEN_COUNT, max_tokens, passport, author are not keys).
 // Bare `pwd` is left out: it is a shell command and `pwd: /path` is common in tool output; X_PWD= is a key.
 const KEY_EN =
-  String.raw`(?<![A-Za-z0-9])(?:(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|secret|token|passwd|password|passphrase|pass|authorization|auth)|(?:[A-Za-z0-9]+[_-])+pwd)(?![A-Za-z0-9])`;
+  String.raw`(?<![A-Za-z0-9])(?:(?:[A-Za-z0-9]+[_-]){0,4}(?:api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|secret|token|passwd|password|passphrase|pass|authorization|auth)|(?:[A-Za-z0-9]+[_-]){1,4}pwd)(?![A-Za-z0-9])`;
 const KEY_NAMES = String.raw`(?:${KEY_EN}|密码|口令|密钥|验证码)`;
 
 const CJK = String.raw`\u3400-\u9fff\uf900-\ufaff`;
 
 // Keys strong enough for a value with no separator after them (secret-spaced, pin).
 const SPACED_KEY_EN =
-  String.raw`(?<![A-Za-z0-9])(?:(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|passwd|password|passphrase)|(?:[A-Za-z0-9]+[_-])+pwd)(?![A-Za-z0-9])`;
+  String.raw`(?<![A-Za-z0-9])(?:(?:[A-Za-z0-9]+[_-]){0,4}(?:api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|passwd|password|passphrase)|(?:[A-Za-z0-9]+[_-]){1,4}pwd)(?![A-Za-z0-9])`;
 const SPACED_KEY_CJK = String.raw`(?:密码|口令|密钥|验证码)`;
+// After a spaced key these name where a secret is, not the secret: a path, an environment variable, an algorithm.
+const NOT_A_SECRET = /^(?:[~./]|[A-Z][A-Z0-9]*_[A-Z0-9_]+$|(?:sha|md|rsa|aes|ed|des|hmac)[-_]?\d+$)/i;
 
 // A natural-language value ends at whitespace, CJK characters, CJK/fullwidth punctuation, quotes or ,;
 const VALUE_CHAR = String.raw`[^\s\u3000-\u303f${CJK}\uff00-\uffef"'\x60,;]`;
@@ -125,16 +127,16 @@ const RULES: Rule[] = [
     // credential: "我的密码 Hunter2pass", "密码Hunter2pass", "password Hunter2pass". Bare token / auth / secret / pass
     // are left out here: "token ERC20" and "auth OAuth2" are ordinary text.
     name: 'secret-spaced',
-    re: new RegExp(String.raw`((?:${SPACED_KEY_EN}[ \t]+|${SPACED_KEY_CJK}[ \t]*))(${VALUE_CHAR}+?)(?=[.!?]*(?:\s|[^\x00-\x7f]|["'\x60,;]|$))`, 'gi'),
+    re: new RegExp(String.raw`((?:${SPACED_KEY_EN}[ \t]{1,8}|${SPACED_KEY_CJK}[ \t]{0,8}))(?![:=：])(${VALUE_CHAR}+?)(?=[.!?]*(?:\s|[^\x00-\x7f]|["'\x60,;]|$))`, 'gi'),
     apply: (g, _ctx, tag) => {
       const [, prefix = '', value = ''] = g;
-      return looksLikeCredential(value) ? `${prefix}${tag}` : undefined;
+      return looksLikeCredential(value) && !NOT_A_SECRET.test(value) ? `${prefix}${tag}` : undefined;
     },
   },
   {
     // C5: a PIN or a short numeric password, 4 to 8 digits, right after its key ("取款密码 1234", "PIN: 0420").
     name: 'pin',
-    re: new RegExp(String.raw`((?:(?<![A-Za-z])pin(?:\s*code)?(?![A-Za-z])|PIN码|${SPACED_KEY_CJK})\s*(?:[:=：]|is|是|为)?\s*)(\d{4,8})(?![\d.])`, 'gi'),
+    re: new RegExp(String.raw`((?:(?<![A-Za-z])pin(?:\s*code)?(?![A-Za-z])|PIN码|${SPACED_KEY_CJK})[ \t]{0,8}(?:[:=：]|is|是|为)?[ \t]{0,8})(\d{4,8})(?![\d.])(?![ \t]*(?:位|年|月|日|号|次|个|bits?\b|years?\b|times\b))`, 'gi'),
     keepPrefix: true,
   },
   {
@@ -254,9 +256,10 @@ function looksLikeCredential(v: string): boolean {
   return (letter && digit) || symbol || mixedCase || digitsOnly;
 }
 
-const CARD_CONTEXT = /(?:card|visa|master ?card|amex|credit|debit|卡号|银行卡|信用卡|储蓄卡|借记卡)/i;
-// C5: an order, tracking or file number that happens to pass Luhn is kept so the assistant can still look it up.
-const NOT_CARD_CONTEXT = /(?:order|tracking|invoice|ticket|ref(?:erence)?|no\.|#|订单|单号|运单|快递|编号|工单|发票|文件)\s*[:：#]?\s*$/i;
+const CARD_CONTEXT = /(?:card|visa|master ?card|amex|credit|debit|卡)/i;
+// C5: a number right after an order or tracking label passes Luhn by chance (1 in 10); it is kept so the assistant
+// can still look it up. Only these labels: "#", "No." and "编号" also precede real card numbers.
+const NOT_CARD_CONTEXT = /(?:order|tracking|订单|运单|快递)[^\d]{0,4}$/i;
 
 /** Luhn plus either a context word nearby, or issuer prefix 3/4/5/6 with length 15/16/19. */
 function cardNumber(raw: string, ctx: MatchContext): boolean {

@@ -1,6 +1,6 @@
 import {
   correctionDuration, detectExperienceRemember, exactQuote, experienceControl, EXPERIENCE_PARTITION,
-  forgetRequested, markExperienceControl, negativeCorrectionRequested, physicalForgetConfirmed, physicalForgetRequested, shortCorrectionRequested,
+  forgetRequested, markExperienceControl, negativeCorrectionRequested, physicalForgetConfirmed, physicalForgetRequested, shortCorrectionRequested, DELETE_ASKED,
 } from '../capture/experience.ts';
 import { redact } from '../capture/redact.ts';
 import { detectDirective } from '../capture/directives.ts';
@@ -505,8 +505,10 @@ export function forgetExperience(db: Db, access: ExperienceAccess, input: Experi
     const target = targetText(input.target);
     if (!target || !forgetRequested(live.record.content, evidence)) return { status: 'clarify' };
     if (input.mode !== undefined && input.mode !== 'logical' && input.mode !== 'preview') return { status: 'clarify' };
-    const deleteWords = physicalForgetRequested(live.record.content, live.record.content);
-    if ((deleteWords || input.mode === 'preview') && !physicalForgetRequested(live.record.content, evidence)) return { status: 'clarify' };
+    // C5: "删除" / "删掉" / "delete" in a forget request means delete for good, as on Claude Code (preview, then "确认删除").
+    const deleteIn = (text: string) => physicalForgetRequested(live.record.content, text) || DELETE_ASKED.test(text);
+    const deleteWords = deleteIn(live.record.content);
+    if ((deleteWords || input.mode === 'preview') && !deleteIn(evidence)) return { status: 'clarify' };
     const physical = deleteWords || access.forgetMode === 'simple';
     const rows = db.prepare('SELECT * FROM items').all() as unknown as ItemRow[];
     // The owner's erase request can select a private memory without returning its private value to their model.

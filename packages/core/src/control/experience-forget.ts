@@ -5,6 +5,7 @@ import { audit } from '../store/audit.ts';
 import { type Db, setFlag } from '../store/db.ts';
 import { invalidateExperienceInjections, invalidateExperienceProfiles } from '../store/experience.ts';
 import { aliasesOf, type ItemRow } from '../store/items.ts';
+import { ECHOES_SQL } from '../store/forget.ts';
 
 /** Bidirectional version chain. A request to forget the subject also hides its old values. */
 export function experienceLineage(db: Db, itemId: string): ItemRow[] {
@@ -73,8 +74,7 @@ export function maskSources(db: Db, lineage: ItemRow[], sources: ExperienceLinea
   const byItem = new Map(lineage.map((row) => [row.item_id, row]));
   const insertSpan = db.prepare('INSERT OR IGNORE INTO experience_forgotten_spans (record_id, start, end) VALUES (?, ?, ?)');
   const masked = new Set<string>();
-  const echoes = db.prepare(`SELECT record_id, content FROM records WHERE session_id = ? AND tick = ?
-    AND (source = 'assistant' OR source LIKE 'tool:%')`);
+  const echoes = db.prepare(`${ECHOES_SQL("e.source = 'assistant' OR e.source LIKE 'tool:%'")} (?)`);
   const mask = (recordId: string, spans: ExperienceSpan[]) => {
     for (const span of spans) {
       if (span.start < span.end && insertSpan.run(recordId, span.start, span.end).changes) masked.add(recordId);
@@ -84,7 +84,7 @@ export function maskSources(db: Db, lineage: ItemRow[], sources: ExperienceLinea
     const item = byItem.get(source.item_id);
     if (!item) continue;
     mask(source.record_id, sourceSpans(source, item));
-    for (const echo of echoes.all(source.session_id, source.tick) as { record_id: string; content: string }[]) {
+    for (const echo of echoes.all(source.record_id) as { record_id: string; content: string }[]) {
       mask(echo.record_id, sourceSpans({ ...echo, quote: null }, item, false));
     }
   }

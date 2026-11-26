@@ -122,3 +122,58 @@ test('Claude Code memory_forget: keepsake hides at once when the user asked to f
   svc.turnUser({ session_id: s.session_id, text: '把乌龙茶这条记忆删掉', now: NOW + 4 });
   assert.equal((svc.forget('claude-code', 99, tea.item_id) as { status: string }).status, 'confirm_required');
 });
+
+// ---- C5 review fixes ----
+
+test('notebook items are not found by memory_search', () => {
+  const { db } = freshStore();
+  const { cat } = seed(db);
+  const svc = new MemoryService(db, {}, { batchRecommended: () => {}, assistantTurn: () => {} });
+  const s = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'srch', now: NOW });
+  svc.bind('claude-code', 77, 'srch');
+  const find = () => JSON.stringify((svc.search('claude-code', 77, '年糕 橘猫', NOW + 1) as { results?: unknown[] }).results ?? []);
+  assert.match(find(), /橘猫/, 'found before');
+  svc.turnUser({ session_id: s.session_id, text: '请忘掉关于年糕的事', now: NOW + 2 });
+  assert.equal((svc.forget('claude-code', 77, cat.item_id) as { status: string }).status, 'forgotten');
+  assert.doesNotMatch(find(), /橘猫/, 'hidden from search while in the notebook');
+});
+
+test('Claude Code keepsake forget only hides the memory the user named, and says which one', () => {
+  const { db } = freshStore();
+  const { cat, tea } = seed(db);
+  const svc = new MemoryService(db, {}, { batchRecommended: () => {}, assistantTurn: () => {} });
+  const s = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'nm', now: NOW });
+  svc.bind('claude-code', 88, 'nm');
+  svc.turnUser({ session_id: s.session_id, text: '请忘掉关于年糕的事', now: NOW + 1 });
+  assert.equal((svc.forget('claude-code', 88, tea.item_id) as { status: string }).status, 'clarify', 'tea was not named');
+  const r = svc.forget('claude-code', 88, cat.item_id) as { status: string; forgot?: string };
+  assert.equal(r.status, 'forgotten');
+  assert.match(r.forgot ?? '', /年糕/);
+});
+
+test('delete removes the reply in its own session even when another session spoke in between (tick is global)', async () => {
+  const { db, path } = freshStore();
+  const svc = new MemoryService(db, {}, { batchRecommended: () => {}, assistantTurn: () => {} });
+  const a = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'A', now: NOW });
+  const b = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'B', now: NOW });
+  svc.turnUser({ session_id: a.session_id, text: '以后推荐菜谱请避开花生', now: NOW + 1 });
+  svc.turnUser({ session_id: b.session_id, text: '今天天气怎么样', now: NOW + 2 });
+  svc.turnAssistant({ session_id: a.session_id, text: '好的，以后避开花生。', now: NOW + 3 });
+  svc.turnAssistant({ session_id: b.session_id, text: '今天晴。', now: NOW + 4 });
+  const rec = db.prepare("SELECT record_id FROM records WHERE source = 'user' AND content LIKE '%花生%'").get() as { record_id: string };
+  const r = await cli(path, ['delete', 'record', rec.record_id, '--yes']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(dumpHas(db, '花生'), 0);
+  assert.equal(dumpHas(db, '今天晴'), 1, 'the other session keeps its reply');
+});
+
+test('Claude Code: "把…记忆删掉" takes the delete flow (preview, then confirm)', () => {
+  const { db } = freshStore();
+  const { cat } = seed(db);
+  const svc = new MemoryService(db, {}, { batchRecommended: () => {}, assistantTurn: () => {} });
+  const s = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'del', now: NOW });
+  svc.bind('claude-code', 66, 'del');
+  svc.turnUser({ session_id: s.session_id, text: '请把年糕这条记忆删掉', now: NOW + 1 });
+  assert.equal((svc.forget('claude-code', 66, cat.item_id) as { status: string }).status, 'confirm_required');
+  assert.ok(getItem(db, cat.item_id));
+});

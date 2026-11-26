@@ -8,7 +8,8 @@ import { type Db, getFlag, newId, nowTs, setFlag, tx } from '../store/db.ts';
 import { appendRecord, closeSession, getRecord, openSession, type EndReason, type RecordRow } from '../store/records.ts';
 import { audit } from '../store/audit.ts';
 import { forgetGeneration } from '../store/forget.ts';
-import { getItem, type ItemRow } from '../store/items.ts';
+import { aliasesOf, getItem, type ItemRow } from '../store/items.ts';
+import { contentKeys } from '../compile/content-keys.ts';
 import { logInjection } from '../store/injections.ts';
 import { experienceRecordPrivacy, experienceVisibleRecordText } from '../store/experience.ts';
 import { checkRollover, rollover } from '../capture/rollover.ts';
@@ -892,10 +893,15 @@ export class MemoryService {
           this.#mcpAudit('mcp_forget', s, binding, { status: 'clarify', item_id: itemId });
           return { status: 'clarify', binding, next: 'Forget only when the user asks for it in their latest message.' };
         }
+        if (!namedIn(record.content, item)) {
+          this.#mcpAudit('mcp_forget', s, binding, { status: 'clarify', item_id: itemId });
+          return { status: 'clarify', binding, next: 'The user\'s message does not name this memory. Ask which memory they mean.' };
+        }
         forgetToNotebook(this.db, itemId);
         this.#mcpAudit('mcp_forget', s, binding, { status: 'notebook', item_id: itemId });
         return {
           status: 'forgotten', binding, kept_in_notebook: true,
+          forgot: canRead(MAIN, item, { surface: 'forget-preview' }) ? oneLine(item.gist) : '[private memory]',
           next: 'Tell the user it is forgotten: kept in their notebook, which only they can open (valise notebook). To remove it for good they can say "delete" it.',
         };
       }
@@ -956,4 +962,12 @@ export class MemoryService {
     }
     return out;
   }
+}
+
+/** C5: the user's message names the memory: one of its aliases, or a content word of its gist. */
+function namedIn(text: string, item: ItemRow): boolean {
+  const t = text.toLowerCase();
+  if (aliasesOf(item).some((a) => [...a].length >= 2 && t.includes(a.toLowerCase()))) return true;
+  const gist = contentKeys(item.gist);
+  return [...contentKeys(t)].some((k) => gist.has(k));
 }

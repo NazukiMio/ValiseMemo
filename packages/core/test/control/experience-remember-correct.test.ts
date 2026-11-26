@@ -292,3 +292,15 @@ test('C5 simple forget mode: a plain forget request takes the delete flow (previ
   assert.equal(r.status, 'confirm_required');
   assert.ok(getItem(db, address.item_id), 'nothing goes before the confirmation');
 });
+
+test('C5 review: Hermes in keepsake mode treats "删除…记忆" and "把…记忆删掉" as delete (preview first), like Claude Code', () => {
+  for (const words of ['删除排练地址这条记忆。', '请把排练地址这条记忆删掉。']) {
+    const { db, session } = freshStore();
+    const source = say(db, session, '排练地址是琥珀小楼。');
+    const address = fact(db, source, '排练地址是琥珀小楼', ['排练地址']);
+    const ask = say(db, session, words, BASE + 1);
+    const r = forgetExperience(db, asOwner(ask, { forgetMode: 'keepsake' }), { target: '排练地址', evidence: ask.content });
+    assert.equal(r.status, 'confirm_required', words);
+    assert.ok(getItem(db, address.item_id));
+  }
+});
