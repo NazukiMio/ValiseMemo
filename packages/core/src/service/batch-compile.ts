@@ -78,6 +78,7 @@ export function routeProblem(cfg: CompileRouteConfig | undefined, env: Record<st
   }
   if (url.username || url.password || url.search || url.hash) return 'the endpoint must not carry a user, password, query or fragment';
   if (!(url.protocol === 'https:' || (LOOPBACK.has(url.hostname) && url.protocol === 'http:'))) return 'the endpoint must be https, or http on this machine (127.0.0.1, ::1, localhost)';
+  if (cfg.api_key_env !== undefined && cfg.api_key_env !== '' && typeof cfg.api_key_env !== 'string') return 'api_key_env must be a variable name, or left out for a keyless route';
   if (cfg.api_key_env && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(cfg.api_key_env)) return `api_key_env ${JSON.stringify(cfg.api_key_env)} is not a variable name`;
   if (cfg.api_key_env && !(env[cfg.api_key_env] ?? '').trim()) return `the key variable ${cfg.api_key_env} is not set here (the service needs it in its environment)`;
   return null;

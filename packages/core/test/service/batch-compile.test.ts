@@ -96,7 +96,7 @@ test('retry schedule: up to `attempts` tries, backoff min(60, retry_delay * 2^(n
   assert.deepEqual(delays, [5000, 10000]);
 });
 
-test('compile stays off until base_url, model and api_key_env are all set', () => {
+test('compile stays off until base_url and model are set; a named key variable must hold a key', () => {
   const { db } = freshStore();
   const d = new BatchDriver(db, { route: compileRoute({ base_url: 'https://compile.example.test/v1' }, ENV), retrieveConfig: {}, minTurns: 1 });
   assert.equal(d.enabled, false);

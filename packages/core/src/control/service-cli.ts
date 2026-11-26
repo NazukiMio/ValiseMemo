@@ -44,9 +44,12 @@ function policyText(policy: string, careTokens: number): string {
 }
 
 /** Where the compile route runs, as the compile and cue passes see it (not the assistant's model). */
-function compileWhere(cfg: ServiceConfig, env: Record<string, string | undefined>, registered: string | null = null): 'local' | 'cloud' | null {
+/** Where the configured route sends text, independent of whether this shell holds the key (the service reads it). */
+function compileWhere(cfg: ServiceConfig, _env: Record<string, string | undefined>, registered: string | null = null): 'local' | 'cloud' | null {
+  if (!compileConfigured(cfg)) return null;
+  const k = cfg.compile?.api_key_env;
   try {
-    return compileRoute(cfg.compile, env, registered)?.location ?? null;
+    return compileRoute(cfg.compile, typeof k === 'string' && k ? { [k]: 'set' } : {}, registered)?.location ?? null;
   } catch {
     return null;
   }
@@ -295,10 +298,13 @@ export async function serviceSetup(storeArg: string | undefined, io: ServiceIo):
     'say is kept as raw text only.\n');
   const url = (await io.ask(`  endpoint URL, or Enter to set it up later [${c.base_url ?? ''}]: `)).trim();
   if (url) {
+    // A key variable carries over only for the same endpoint: a new endpoint never inherits the old provider's key.
+    const prevKey = url === c.base_url ? c.api_key_env : undefined;
     c.base_url = url;
     c.model = (await io.ask(`  model [${c.model ?? ''}]: `)).trim() || c.model;
     for (;;) {
-      const name = (await io.ask(`  name of the environment variable that holds the API key (not the key; Enter for none) [${c.api_key_env ?? ''}]: `)).trim() || c.api_key_env;
+      const ans = (await io.ask(`  name of the environment variable that holds the API key (not the key; ${prevKey ? `Enter keeps ${prevKey}, - for none` : 'Enter for none'}): `)).trim();
+      const name = ans === '-' ? undefined : ans || prevKey;
       if (!name || /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
         c.api_key_env = name;
         break;
@@ -390,7 +396,7 @@ export async function modelCommand(store: string, sub: string | undefined, yes: 
       // keep the raw value
     }
     io.out(`Registering ${c!.model} at ${host} as a LOCAL model means private memories and their "applies when" cues are\n` +
-      'sent to it, and with privacy_mode strict it compiles sensitive records too. Say yes only if the model itself runs on\n' +
+      'sent to it. Say yes only if the model itself runs on\n' +
       'this machine or one you control, not if this address is a gateway or proxy to a cloud provider.\n');
     if (!yes && !(await io.confirm(`Does ${host} run the model on a machine you control? [y/N] `))) {
       io.out('Not registered. The model stays treated as cloud.\n');

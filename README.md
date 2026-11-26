@@ -46,7 +46,7 @@ Advanced: every value a preset sets can be set in `valise.json` next to the stor
 
 | Setting | Default | Trade-off |
 | --- | --- | --- |
-| Compile model | off until an endpoint, model and key variable are set | Until then new facts stay as raw text and nothing is recalled from them |
+| Compile model | off until an endpoint and a model are set (a key variable only if the endpoint needs one) | Until then new facts stay as raw text and nothing is recalled from them |
 | `compile_min_turns`, idle compile, idle exit | 2 user turns, 120 s, 600 s | Compile waits for a pause; the service exits when idle |
 | Vector recall | off (add an `embedding` block to turn it on) | Without it, recall is lexical only. With it, a local model embeds text and needs a Python with torch |
 | `agents.<host>.model_location` | `cloud` | Where the assistant's own model runs. With `cloud`, the memory tools (`memory_view`, `archive_lookup`) leave private content out; the memory injected each turn is the same either way. Set `local` only when the host's model runs on this machine |
