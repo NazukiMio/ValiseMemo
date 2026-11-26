@@ -22,4 +22,4 @@ pins it), so update that test on purpose.
 
 Recorded replies from a real model are not in the repo: recording needs an approved route and costs money
 (playbook F9, human approval). Until one is recorded, the compile path is covered only by scripted replies. Use
-only invented conversations, and follow the private data rules in [CLAUDE.md](../../CLAUDE.md).
+only invented conversations, and follow the private data rules in [AGENTS.md](../../AGENTS.md) (Private data).

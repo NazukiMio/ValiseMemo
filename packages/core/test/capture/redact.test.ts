@@ -345,3 +345,16 @@ test('C5 review: long runs of whitespace or key prefixes stay fast (no quadratic
   redact('a_'.repeat(20000) + 'password x');
   assert.ok(Date.now() - t < 500, `${Date.now() - t} ms`);
 });
+
+test('C5 review round 2: a PIN before an ordinary word or on the next line is masked; only a real count or year keeps it', () => {
+  for (const [s, v] of [['取款密码 1234 日常用', '1234'], ['我的 PIN 0420 号码别告诉别人', '0420'], ['取款密码 1234 位置在抽屉', '1234'],
+    ['PIN码\n1234', '1234'], ['PIN:\n0420', '0420']] as const) assertRedacted(s, 'pin', v);
+  assertKept('帮我生成一个 RSA 密钥 2048 位');
+  assertKept('密码 2024 年改过一次');
+});
+
+test('C5 review round 2: only a real path, a key-named variable, an algorithm or a lowercase compound is not a secret', () => {
+  for (const [s, v] of [['password ~Hunter2pass!', 'Hunter2pass'], ['密码 /Xk9#qL', 'Xk9#qL'], ['password .Xk9#qL2', 'Xk9#qL2'],
+    ['密码 HUNTER_2024', 'HUNTER_2024'], ['password MY_SECRET_PW_9', 'MY_SECRET_PW_9']] as const) assertRedacted(s, 'secret-spaced', v);
+  for (const s of ['密码bcrypt12加盐', '密钥 argon2id', 'password pbkdf2', 'the password field-name is x', '用户密码SHA256哈希后存储']) assertKept(s);
+});

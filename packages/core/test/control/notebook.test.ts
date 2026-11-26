@@ -177,3 +177,23 @@ test('Claude Code: "把…记忆删掉" takes the delete flow (preview, then con
   assert.equal((svc.forget('claude-code', 66, cat.item_id) as { status: string }).status, 'confirm_required');
   assert.ok(getItem(db, cat.item_id));
 });
+
+test('Claude Code keepsake forget: a shared function word or a single common word does not name a memory', () => {
+  const cases: [string, string][] = [
+    ['请忘掉我的猫叫什么', '我的牙医预约在周五'],
+    ['please forget the trip to Rome', 'User prefers to drink oolong tea'],
+    ['forget my address is 5 Elm St', 'User is allergic to peanuts'],
+    ['请忘掉我喜欢猫这件事', '用户喜欢喝无糖乌龙茶'],
+  ];
+  for (const [said, gist] of cases) {
+    const { db } = freshStore();
+    const s0 = openSession(db, 'seed', NOW - 100);
+    const r0 = appendRecord(db, { session_id: s0, role: 'user', source: 'user', content: gist, ts: NOW - 100 });
+    const it = createItem(db, { partition: 'user', kind: 'fact', gist, source_type: 'user_stated', status: 'confirmed', importance: 2, evidence: [r0.record_id] });
+    const svc = new MemoryService(db, {}, { batchRecommended: () => {}, assistantTurn: () => {} });
+    const s = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'w', now: NOW });
+    svc.bind('claude-code', 55, 'w');
+    svc.turnUser({ session_id: s.session_id, text: said, now: NOW + 1 });
+    assert.equal((svc.forget('claude-code', 55, it.item_id) as { status: string }).status, 'clarify', `${said} / ${gist}`);
+  }
+});

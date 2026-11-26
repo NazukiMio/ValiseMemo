@@ -284,8 +284,8 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
  */
 export const ECHOES_SQL = (sources: string) => `SELECT e.record_id, e.content FROM records u JOIN records e
   ON e.session_id = u.session_id AND e.rowid > u.rowid AND (${sources})
-  WHERE NOT EXISTS (SELECT 1 FROM records n WHERE n.session_id = u.session_id AND n.source = 'user' AND n.rowid > u.rowid AND n.rowid < e.rowid)
-  AND u.record_id IN`;
+  AND e.rowid < coalesce((SELECT min(n.rowid) FROM records n WHERE n.session_id = u.session_id AND n.source = 'user' AND n.rowid > u.rowid), 9223372036854775807)
+  WHERE u.record_id IN`;
 
 /**
  * C5 (audit M3): deleting a user message also deletes the assistant's reply to it, which echoes it ("好的，以后避开花生").

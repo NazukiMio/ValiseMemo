@@ -44,7 +44,12 @@ const SPACED_KEY_EN =
   String.raw`(?<![A-Za-z0-9])(?:(?:[A-Za-z0-9]+[_-]){0,4}(?:api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|passwd|password|passphrase)|(?:[A-Za-z0-9]+[_-]){1,4}pwd)(?![A-Za-z0-9])`;
 const SPACED_KEY_CJK = String.raw`(?:密码|口令|密钥|验证码)`;
 // After a spaced key these name where a secret is, not the secret: a path, an environment variable, an algorithm.
-const NOT_A_SECRET = /^(?:[~./]|[A-Z][A-Z0-9]*_[A-Z0-9_]+$|(?:sha|md|rsa|aes|ed|des|hmac)[-_]?\d+$)/i;
+const NOT_A_SECRET = new RegExp([
+  String.raw`^(?:~|\.{1,2})?\/[\w.\-/]+$`, // a path: ~/.ssh/id_ed25519, ./secrets/prod.pem, /etc/app.key
+  String.raw`^[A-Z][A-Z0-9_]*_(?:API_KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|PASS)$`, // a variable name: OPENAI_API_KEY
+  String.raw`^[a-z]+(?:[-_][a-z]+)+$`, // a lowercase compound word: field-name
+  String.raw`^(?:[Ss][Hh][Aa]|[Mm][Dd]|[Rr][Ss][Aa]|[Aa][Ee][Ss]|[Ee][Dd]|[Dd][Ee][Ss]|[Hh][Mm][Aa][Cc]|bcrypt|scrypt|pbkdf|argon)[-_]?\d*(?:id|i|d)?$`, // SHA256, argon2id
+].join('|'));
 
 // A natural-language value ends at whitespace, CJK characters, CJK/fullwidth punctuation, quotes or ,;
 const VALUE_CHAR = String.raw`[^\s\u3000-\u303f${CJK}\uff00-\uffef"'\x60,;]`;
@@ -136,7 +141,7 @@ const RULES: Rule[] = [
   {
     // C5: a PIN or a short numeric password, 4 to 8 digits, right after its key ("取款密码 1234", "PIN: 0420").
     name: 'pin',
-    re: new RegExp(String.raw`((?:(?<![A-Za-z])pin(?:\s*code)?(?![A-Za-z])|PIN码|${SPACED_KEY_CJK})[ \t]{0,8}(?:[:=：]|is|是|为)?[ \t]{0,8})(\d{4,8})(?![\d.])(?![ \t]*(?:位|年|月|日|号|次|个|bits?\b|years?\b|times\b))`, 'gi'),
+    re: new RegExp(String.raw`((?:(?<![A-Za-z])pin(?:\s*code)?(?![A-Za-z])|PIN码|${SPACED_KEY_CJK})\s{0,8}(?:[:=：]|is|是|为)?\s{0,8})(\d{4,8})(?![\d.])(?![ \t]*(?:位(?!置)|次(?!要)|个(?!人)|bits?\b|times\b))(?<!(?:19|20)\d\d(?=[ \t]*(?:年|years?\b)))`, 'gi'),
     keepPrefix: true,
   },
   {
