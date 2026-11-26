@@ -153,14 +153,10 @@ test('short values (<4 chars) stay by design', () => {
 
 // ---- numbers: card and ID ----
 
-test('card number with context word', () => {
-  assertRedacted('card 4111 1111 1111 1111 exp 12/29', 'card-number', '4111');
-  assertRedacted('我的卡号 6222 0212 3456 7894', 'card-number', '6222');
-});
-
-test('card number without context needs issuer prefix and length', () => {
-  assertRedacted('4111111111111111', 'card-number');
-  assertRedacted('378282246310005', 'card-number'); // Amex test number, 15 digits
+test('card number with a bank-card word', () => {
+  assertRedacted('credit card 4111 1111 1111 1111 exp 12/29', 'card-number', '4111');
+  assertRedacted('我的银行卡号 6222 0212 3456 7894', 'card-number', '6222');
+  assertRedacted('amex 378282246310005', 'card-number'); // Amex test number, 15 digits
 });
 
 test('ISBN is kept', () => assertKept('ISBN 9787111213826'));
@@ -222,9 +218,9 @@ test('false-positive rates on long numbers', (t) => {
   assert.equal(rates['ms timestamp (13 digits)'], 0);
   assert.equal(rates['snowflake id (19 digits)'], 0);
   assert.ok(rates['uniform 18 digits (cn-id path)'] < 0.001);
-  // Uniform 19/16-digit numbers with a 3-6 prefix pass Luhn ~1/10 of the time: ~4.4% expected, documented in the report.
-  assert.ok(rates['uniform 19 digits'] < 0.06);
-  assert.ok(rates['uniform 16 digits'] < 0.06);
+  // Without a bank-card word no long number is a card (was ~4.4% before the card rule was narrowed).
+  assert.equal(rates['uniform 19 digits'], 0);
+  assert.equal(rates['uniform 16 digits'], 0);
 });
 
 test('true-positive rates on generated valid numbers', (t) => {
@@ -251,7 +247,7 @@ test('true-positive rates on generated valid numbers', (t) => {
     for (let i = 0; i < 17; i++) s += (body.charCodeAt(i) - 48) * w[i]!;
     return body + '10X98765432'[s % 11];
   });
-  const cardRate = rate(cards, (s) => `pay with ${s} please`);
+  const cardRate = rate(cards, (s) => `pay with credit card ${s} please`);
   const idRate = rate(ids, (s) => `证件 ${s}`);
   t.diagnostic(`TP visa 16 digits: ${(cardRate * 100).toFixed(2)}%`);
   t.diagnostic(`TP cn-id: ${(idRate * 100).toFixed(2)}%`);
@@ -299,20 +295,16 @@ test('injection rendered text and snapshot content are redacted', () => {
   assert.ok(!content.includes('Tr0ub4dor'), content);
 });
 
-test('C5 card number: an order or file number that passes Luhn is kept; a card word still redacts', () => {
-  assertKept('订单号 4111111111111111 还没发货');
-  assertKept('运单号：4111111111111111');
-  assertKept('order #4111111111111111 is late');
-  assertRedacted('卡号 4111111111111111', 'card-number', '4111');
-  assertRedacted('4111111111111111', 'card-number');
+test('card number: masked only right after a bank-card word', () => {
+  for (const s of ['银行卡号 4111111111111111', '信用卡：4532015112830366', '我的招商银行信用卡卡号是 5555555555554444',
+    'card number 4111 1111 1111 1111', 'Visa 4111-1111-1111-1111']) assertRedacted(s, 'card-number', '1111');
+  assertKept('信用卡 4111111111111112'); // Luhn miss
 });
 
-test('C5 review: card numbers after "#", "No.", "编号" or a card word are still masked; order and tracking numbers are kept', () => {
-  assertRedacted('付款卡 #4532015112830366', 'card-number', '4532015112830366');
-  assertRedacted('卡片编号 4532015112830366', 'card-number', '4532015112830366');
-  assertRedacted('No. 4532015112830366', 'card-number', '4532015112830366');
-  assertRedacted('工单 5555555555554444', 'card-number', '5555555555554444');
-  assertKept('运单号：4111111111111111');
+test('card number: a Luhn-valid number that is not a bank card is kept (IMEI, tickets, membership and canteen cards)', () => {
+  for (const s of ['售后让我报手机 IMEI，359361464182842，帮我记一下', '报修工单 5405075643285457，师傅明天来', '4111111111111111',
+    '我的健身房会员卡号 4111111111111111，续费时要报', '饭卡丢了，卡上印的号是 4111111111111111', '银行卡寄到了，快件号 4111111111111111',
+    '订单号 4111111111111111 还没发货', '昨天买的那件外套，单子是 4463864260970630092', 'No. 4532015112830366']) assertKept(s);
 });
 
 test('C5 review: a strict separator keeps itself and masks only the value', () => {

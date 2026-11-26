@@ -118,7 +118,8 @@ const RULES: Rule[] = [
   },
 ];
 
-export function redact(input: string): RedactionResult {
+/** `before` is context that precedes the text (a structured-data key such as card_number). */
+export function redact(input: string, before = ''): RedactionResult {
   let text = input;
   const hits: Record<string, number> = {};
   for (const rule of RULES) {
@@ -128,7 +129,7 @@ export function redact(input: string): RedactionResult {
       // replace() passes (match, ...groups, offset, string); none of the rules use named groups.
       const offset = args[args.length - 2] as number;
       const whole = args[args.length - 1] as string;
-      const ctx = { before: whole.slice(Math.max(0, offset - 24), offset) };
+      const ctx = { before: (before + whole.slice(Math.max(0, offset - 24), offset)).slice(-24) };
       if (rule.apply) {
         const out = rule.apply(args.slice(0, -2) as (string | undefined)[], ctx, tag);
         if (out === undefined) return match;
@@ -155,7 +156,7 @@ const CREDENTIAL_FLAG = /^--?(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|
  * Redacts every string (and number) in a JSON-like value (06 §6.2 "records.meta 的深层规则"):
  * - values under a credential-named key are redacted whole, and that key context is inherited by
  *   everything nested inside it;
- * - numbers go through the text rules as strings (card numbers);
+ * - numbers go through the text rules as strings, with their key as context (card_number: 4111…);
  * - in arrays, the element after a credential flag (--password) is redacted whole.
  */
 export function redactDeep(input: unknown): { value: unknown; hits: Record<string, number> } {
@@ -173,7 +174,7 @@ export function redactDeep(input: unknown): { value: unknown; hits: Record<strin
   const walk = (v: unknown, key: string | undefined, credential: boolean): unknown => {
     if (typeof v === 'string' || typeof v === 'number') {
       if (credential) return whole(v, key);
-      const r = redact(String(v));
+      const r = redact(String(v), key ?? '');
       add(r.hits);
       if (typeof v === 'number') return r.text === String(v) ? v : r.text;
       return r.text;
@@ -198,18 +199,15 @@ export function redactDeep(input: unknown): { value: unknown; hits: Record<strin
   return { value: walk(input, undefined, false), hits };
 }
 
-const CARD_CONTEXT = /(?:card|visa|master ?card|amex|credit|debit|卡)/i;
-// C5: a number right after an order or tracking label passes Luhn by chance (1 in 10); it is kept so the assistant
-// can still look it up. Only these labels: "#", "No." and "编号" also precede real card numbers.
-const NOT_CARD_CONTEXT = /(?:order|tracking|订单|运单|快递)[^\d]{0,4}$/i;
+// A Luhn-valid number is not a card by itself: one random number in ten passes, and IMEIs always do. So a card number is
+// masked only right after a bank-card word (at most 6 other characters, no digits, in between). A membership, canteen
+// or transit card ("会员卡号", "饭卡") is not a bank card.
+const CARD_CONTEXT =
+  /(?:银行卡|信用卡|借记卡|储蓄卡|贷记卡|银联|card[ _-]?(?:number|num|no)|credit[ _-]?card|debit[ _-]?card|visa|master[ _-]?card|amex|american express|unionpay)[^\d]{0,6}$/i;
 
-/** Luhn plus either a context word nearby, or issuer prefix 3/4/5/6 with length 15/16/19. */
+/** Luhn plus a bank-card word right before it. */
 function cardNumber(raw: string, ctx: MatchContext): boolean {
-  const d = raw.replace(/[ -]/g, '');
-  if (!luhn(d)) return false;
-  if (CARD_CONTEXT.test(ctx.before)) return true;
-  if (NOT_CARD_CONTEXT.test(ctx.before)) return false;
-  return /^[3-6]/.test(d) && (d.length === 15 || d.length === 16 || d.length === 19);
+  return luhn(raw.replace(/[ -]/g, '')) && CARD_CONTEXT.test(ctx.before);
 }
 
 function luhn(digits: string): boolean {
