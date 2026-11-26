@@ -9,10 +9,10 @@ Service:
   service-info --store <path>         socket, build and daemon entry for a host that reaches valised itself
 `;
 
-// `valise ... | head` closes the pipe early: stop quietly instead of throwing EPIPE.
+// `valise ... | head` closes the pipe early: drop further output instead of throwing EPIPE, and keep the
+// command's own exit code (an aborted forget still exits 1).
 process.stdout.on('error', (e) => {
-  if (e?.code !== 'EPIPE') throw e;
-  process.exit(process.exitCode ?? 0);
+  if (e?.code !== 'EPIPE' && e?.code !== 'ERR_STREAM_DESTROYED') throw e;
 });
 
 const argv = process.argv.slice(2);

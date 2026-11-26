@@ -1,8 +1,8 @@
 // Where a store's daemon listens and locks (docs/09 §9.2). One daemon per store file.
 
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,11 +19,47 @@ export function fallbackSocketDir(): string {
   return join(tmpdir(), `valised-${uid}`);
 }
 
+/**
+ * Where the socket goes, in order: next to the store; `~/.valisememo/run` (inside the user's home, so no other user
+ * can create it first); the per-user temp directory. The first path that fits the platform's socket length wins.
+ * Only HOME and TMPDIR are read, which every host passes to the daemon, so client and daemon agree on the path.
+ */
 export function socketPathFor(store: string): string {
   if (process.platform === 'win32') return `\\\\.\\pipe\\valised-${storeKey(store)}`;
   const near = `${resolve(store)}.sock`;
   if (Buffer.byteLength(near) <= MAX_SOCKET_BYTES) return near;
-  return join(fallbackSocketDir(), `${storeKey(store)}.sock`);
+  const name = `${storeKey(store)}.sock`;
+  const candidates = [join(homedir(), '.valisememo', 'run', name), join(fallbackSocketDir(), name)];
+  return candidates.find((p) => Buffer.byteLength(p) <= MAX_SOCKET_BYTES) ?? candidates[candidates.length - 1]!;
+}
+
+/** Why a socket directory is unsafe to listen in, or null: it must be a real directory, ours, and closed to others. */
+export function socketDirProblem(dir: string): string | null {
+  let st;
+  try {
+    st = lstatSync(dir);
+  } catch {
+    return null; // missing: ensureSocketDir creates it 0700
+  }
+  if (st.isSymbolicLink()) return `${dir} is a symbolic link`;
+  if (!st.isDirectory()) return `${dir} is not a directory`;
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return `${dir} belongs to another user`;
+  return null;
+}
+
+/** A shared fallback directory (not next to the store) must also be closed to group and others. */
+function isSharedDir(dir: string): boolean {
+  return dir === fallbackSocketDir() || dir === join(homedir(), '.valisememo', 'run');
+}
+
+/** Creates the socket directory 0700 if missing; refuses one that another user could have created or can write. */
+export function ensureSocketDir(dir: string): void {
+  const problem = socketDirProblem(dir);
+  if (problem) throw new Error(`unsafe socket directory: ${problem}`);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (isSharedDir(dir) && (lstatSync(dir).mode & 0o077) !== 0) {
+    throw new Error(`unsafe socket directory: ${dir} is open to other users (chmod 700 it)`);
+  }
 }
 
 export function lockPathFor(store: string): string {

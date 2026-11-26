@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -148,6 +148,7 @@ test('session.close starts the batch compile in the daemon without waiting; the 
   c.close();
 });
 
+const VALISE_BIN = new URL('../../bin/valise.mjs', import.meta.url).pathname;
 const CLOCK_ENTRY = new URL('../support/valised-clock.mjs', import.meta.url).pathname;
 
 test('the production daemon ignores the old test clock variable', async (t) => {
@@ -178,4 +179,6 @@ test('the test clock offset shifts the daemon clock, shows in status and marks e
   assert.ok(start - Math.floor(Date.now() / 1000) > 86000, 'session time is a day ahead');
   assert.equal(JSON.parse(audit.after).test_clock_offset_seconds, 86400);
   assert.ok(readFileSync(lockPathFor(store), 'utf8').includes(String(child.pid)));
+  const cli = spawnSync(process.execPath, ['--experimental-sqlite', '--no-warnings', VALISE_BIN, '--db', store, 'status'], { encoding: 'utf8' });
+  assert.match(cli.stdout, /WARNING: +test clock offset active \(86400 s, started from a test entry\)/);
 });

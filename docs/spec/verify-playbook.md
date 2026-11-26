@@ -54,7 +54,7 @@ npx valise --db "$VALISE_STORE" forget record "$R" </dev/null; echo "exit=$?"
 npx valise --db "$VALISE_STORE" forget record "$R" --yes; echo "exit=$?"
 sqlite3 "$VALISE_STORE" "select role, content from records"; sqlite3 "$VALISE_STORE" .dump | grep -c 花生
 ```
-Do not pipe `valise` into `tail` or `head`: the pipe hides its exit code, and an early-closing pipe crashes it with EPIPE.
+Do not pipe `valise` into `tail` or `head` when you need its exit code: the shell reports the last command's.
 Expect: without `--yes` it prints the preview, `Aborted. Nothing was deleted.`, exit 1. With `--yes`: `Forgotten.`, exit 0,
 the user record is gone. Known issue (audit M3, open): the assistant's echo record still holds 花生, and the output says
 `residueMayRemain: false`. Report the grep count.
@@ -78,9 +78,8 @@ console.log(r.map(x=>x.status).join(','))" "$VP/c$i/m.db"; sleep 1
   echo "c$i uv=$(sqlite3 "$VP/c$i/m.db" 'pragma user_version') errors=$(grep -c Error "$VP/c$i/valised.log")"
   npx valise --db "$VP/c$i/m.db" inspect items >/dev/null 2>"$VP/c$i/err"; grep -h . "$VP/c$i/err"; done
 ```
-Expect after the fix: every trial `fulfilled,fulfilled`, the same latest `user_version`, `errors=0`, no `inspect` error.
-Today this fails (BLOCK H1): most trials log migration errors from a second daemon, and some leave the store unopenable
-at `user_version=3` (`duplicate column name`; measured 2026-11-26: 1 of 20 trials, then 2 of 10).
+Expect: every trial `fulfilled,fulfilled`, the latest `user_version`, `errors=0`, no `inspect` error. Fixed in C2
+(measured 2026-11-26: 50/50 clean; before the fix 1 of 20 and 2 of 10 trials left the store unopenable at version 3).
 
 **F8 Hermes (environment-gated).** Only with a Hermes install:
 `<hermes venv>/bin/python -B packages/hermes/verify_installed.py <hermes dir>` (loopback stub model, temp profile).

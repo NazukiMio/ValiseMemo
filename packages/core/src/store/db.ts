@@ -13,24 +13,86 @@ export function openStore(path: string): Db {
     for (const f of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(f)) chmodSync(f, 0o600);
   }
   const db = new DatabaseSync(path);
+  db.exec('PRAGMA busy_timeout = 5000');
+  enableWal(db);
   db.exec(`
-    PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
     PRAGMA secure_delete = ON;
-    PRAGMA busy_timeout = 5000;
   `);
   migrate(db);
   if (getFlag(db, WAL_PENDING)) truncateWal(db);
   return db;
 }
 
+/**
+ * Switching a fresh file to WAL takes a lock without SQLite's busy handler, so a second process opening the same new
+ * store at that moment gets "database is locked" at once. Retry for up to 5 s, as busy_timeout would.
+ */
+function enableWal(db: Db): void {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let waited = 0; ; waited += 20) {
+    try {
+      db.exec('PRAGMA journal_mode = WAL');
+      return;
+    } catch (e) {
+      if (!/locked|busy/i.test(String((e as Error).message)) || waited >= 5000) throw e;
+      Atomics.wait(pause, 0, 0, 20);
+    }
+  }
+}
+
+function userVersion(db: Db): number {
+  return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+}
+
+/**
+ * Brings the schema to the latest version in one write transaction. The version is read again after BEGIN IMMEDIATE,
+ * so two processes opening a fresh store at once cannot both run a migration: the second one waits and finds nothing
+ * to do. A store whose version was rewound before this fix (a second daemon re-ran a table rebuild) is repaired.
+ */
 function migrate(db: Db): void {
-  const row = db.prepare('PRAGMA user_version').get() as { user_version: number };
-  for (let v = row.user_version; v < MIGRATIONS.length; v++) {
+  if (userVersion(db) >= MIGRATIONS.length) return;
+  try {
     tx(db, () => {
-      db.exec(MIGRATIONS[v]!);
-      db.exec(`PRAGMA user_version = ${v + 1}`);
+      for (let v = userVersion(db); v < MIGRATIONS.length; v++) db.exec(MIGRATIONS[v]!);
+      db.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
     });
+  } catch (e) {
+    if (!/duplicate column name|already exists/.test(String((e as Error).message))) throw e;
+    tx(db, () => repairRewoundSchema(db));
+  }
+}
+
+/**
+ * A rewound store holds the latest schema with an old user_version, and a re-run rebuild may have dropped columns that
+ * later migrations added (item_evidence.quote). Adds every table, column and index of the latest schema that is missing,
+ * then sets the latest version. Data in a dropped column is gone; the column comes back empty.
+ */
+function repairRewoundSchema(db: Db): void {
+  const ref = new DatabaseSync(':memory:');
+  try {
+    for (const m of MIGRATIONS) ref.exec(m);
+    const objects = ref.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid").all() as
+      { type: string; name: string; tbl_name: string; sql: string }[];
+    const has = (type: string, name: string) => !!db.prepare('SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?').get(type, name);
+    for (const o of objects.filter((o) => o.type === 'table')) {
+      if (!has('table', o.name)) {
+        db.exec(o.sql);
+        continue;
+      }
+      if (o.name.startsWith('records_fts')) continue;
+      const cols = new Set((db.prepare(`PRAGMA table_info("${o.name}")`).all() as { name: string }[]).map((c) => c.name));
+      for (const c of ref.prepare(`PRAGMA table_info("${o.name}")`).all() as { name: string; type: string; notnull: number; dflt_value: string | null }[]) {
+        if (cols.has(c.name)) continue;
+        const notNull = c.notnull && c.dflt_value !== null ? ' NOT NULL' : '';
+        db.exec(`ALTER TABLE "${o.name}" ADD COLUMN "${c.name}" ${c.type}${notNull}${c.dflt_value !== null ? ` DEFAULT ${c.dflt_value}` : ''}`);
+      }
+    }
+    for (const o of objects.filter((o) => o.type === 'index' || o.type === 'trigger')) if (!has(o.type, o.name)) db.exec(o.sql);
+    db.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
+    setFlag(db, 'schema_repaired_from_rewind', String(Math.floor(Date.now() / 1000)));
+  } finally {
+    ref.close();
   }
 }
 

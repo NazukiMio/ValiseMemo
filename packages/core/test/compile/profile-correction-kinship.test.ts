@@ -119,6 +119,6 @@ describe('M-fix-11 item 5: forget says host copies are not touched', () => {
     assert.equal(code, 0);
     const lines = out.split('\n').filter((l) => /copies kept by the host/i.test(l));
     assert.equal(lines.length, 2, out);
-    assert.match(lines[0]!, /Pi session files/);
+    assert.match(lines[0]!, /host session transcripts/);
   });
 });

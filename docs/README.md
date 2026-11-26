@@ -6,7 +6,7 @@
 
 > 状态（2026-11-24）：**第一版 beta**（版本 `0.1.0-beta.1`）。当前实现以 [09 服务契约（v2）](09_contract.md) 为准：守护进程 `valised`、批量整理、关照区、使用判断都按 09 描述。01–08 是 v1 设计稿（2026-11-17，由 v0 概念稿重写，v0 原文在 [archive/v0-concept/](archive/v0-concept/)）；其中 03、04、05 有部分内容已被 09 取代，冲突时以 09 为准。
 >
-> 接入现状（BETA-1）：Claude Code、Hermes 和 Pi 都走 v2 守护进程 `valised`，只有一条读写和批量整理路径；旧的 `hooks.ts` v1 部分、`compile/compile.ts` 和 Hermes 的 `worker.ts` 已删除。已知限制见 [known-limitations](known-limitations.md)（[中文](zh/known-limitations.md)），变更见项目根的 `CHANGELOG.md`。
+> 接入现状（BETA-1）：Claude Code 和 Hermes 都走 v2 守护进程（Pi 扩展已于 2026-11-26 退役，移入不入库的 `Deprecated/`） `valised`，只有一条读写和批量整理路径；旧的 `hooks.ts` v1 部分、`compile/compile.ts` 和 Hermes 的 `worker.ts` 已删除。已知限制见 [known-limitations](known-limitations.md)（[中文](zh/known-limitations.md)），变更见项目根的 `CHANGELOG.md`。
 
 ValiseMemo 是一套给**个人助理 / 伴侣型 Agent** 用的长期记忆层。它不训练模型，只在 harness 层管三件事：**写什么、存在哪、每轮往上下文里放什么**。
 

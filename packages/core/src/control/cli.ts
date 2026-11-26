@@ -529,7 +529,7 @@ function printSweep(io: CliIo, r: ForgetResult): void {
   for (const h of r.sweepHits) io.out(`    - ${h.item_id}  matched a ${h.unit_len}-char ${h.unit_kind} unit\n`);
   io.out('  Note: only verbatim copies are found. Paraphrased content is not tracked; check with `valise inspect items --text <words>`.\n');
   // docs/06 §6.5: forgetting reaches only this store.
-  io.out('  Note: copies kept by the host (for example Pi session files) are not touched; delete them in the host.\n');
+  io.out('  Note: copies kept by the host (for example host session transcripts) are not touched; delete them in the host.\n');
 }
 
 function briefLine(b: ItemBrief): string {

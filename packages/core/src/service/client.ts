@@ -3,7 +3,7 @@
 // caller turns into "no context".
 
 import { spawn } from 'node:child_process';
-import { openSync, closeSync, mkdirSync, existsSync } from 'node:fs';
+import { openSync, closeSync, mkdirSync, existsSync, lstatSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { dirname } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -26,6 +26,16 @@ function tryConnect(path: string, timeoutMs: number): Promise<Socket | null> {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A socket file that another user owns is never ours to talk to (it could be a planted listener). */
+function foreignSocket(path: string): boolean {
+  if (process.platform === 'win32' || typeof process.getuid !== 'function') return false;
+  try {
+    return lstatSync(path).uid !== process.getuid();
+  } catch {
+    return false;
+  }
+}
 
 export class ServiceClient {
   readonly #sock: Socket;
@@ -109,6 +119,7 @@ export async function connectService(store: string, opts: ConnectOptions = {}): 
   for (;;) {
     const left = deadline - Date.now();
     if (left <= 0) throw new ServiceError('Unavailable', 'daemon did not come up in time');
+    if (foreignSocket(path)) throw new ServiceError('Unavailable', 'the service socket belongs to another user');
     const sock = await tryConnect(path, Math.min(left, 300));
     if (sock) {
       const client = new ServiceClient(sock);

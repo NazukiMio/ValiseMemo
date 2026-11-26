@@ -2,7 +2,7 @@
 // Every call runs in one SQLite transaction (WAL) and is answered only after it commits, so an acknowledged turn
 // survives a crash or kill. Started on demand by any client; exits after an idle timeout.
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync, chmodSync } from 'node:fs';
+import { chmodSync, linkSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import { dirname, join, resolve } from 'node:path';
@@ -11,7 +11,7 @@ import { setAuditAnnotation } from '../store/audit.ts';
 import { MemoryService } from './api.ts';
 import { BatchDriver, compileRoute } from './batch-compile.ts';
 import { cuesEnabled, loadServiceConfig, SERVICE_DEFAULTS, useEnabled, type ServiceConfig } from './config.ts';
-import { lockPathFor, serviceBuildId, socketPathFor } from './paths.ts';
+import { ensureSocketDir, lockPathFor, serviceBuildId, socketPathFor } from './paths.ts';
 import { EmbedSidecar } from './embed-sidecar.ts';
 import { resolveEmbedding } from '../retrieve/embedding.ts';
 import { VectorChannel, type BackfillResult } from '../retrieve/vector.ts';
@@ -30,6 +30,8 @@ export interface DaemonOptions {
   idleCompileSeconds?: number;
   /** Called when the daemon has closed (tests); the CLI entry exits the process instead. */
   onExit?: () => void;
+  /** How long to wait for a live lock owner's socket before treating it as hung (default 5000 ms). */
+  lockWaitMs?: number;
   /** Test clock: shifts Date.now and marks every audit row. Only test entries pass it; `bin/valised.mjs` never does. */
   clockOffsetSeconds?: number;
 }
@@ -58,27 +60,48 @@ function probe(socketPath: string): Promise<boolean> {
   });
 }
 
-/** Takes the per-store lock. Returns false if another live daemon owns the store. */
-async function acquireLock(store: string, socketPath: string): Promise<boolean> {
+/** Writes the lock atomically: a hard link of a complete temp file, so no reader ever sees a half-written lock. */
+function createLock(lock: string, body: string): boolean {
+  const tmp = `${lock}.${process.pid}.tmp`;
+  writeFileSync(tmp, body, { mode: 0o600 });
+  try {
+    linkSync(tmp, lock);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw e;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+/**
+ * Takes the per-store lock. Returns false if another live daemon owns the store. A lock whose pid is alive but whose
+ * socket is not up yet belongs to a daemon that is still starting: wait for it (up to `waitMs`) instead of taking the
+ * lock over, so two cold starts never run as two daemons. Only a dead pid, or one that never answers, is stale.
+ */
+async function acquireLock(store: string, socketPath: string, waitMs: number): Promise<boolean> {
   const lock = lockPathFor(store);
-  for (let i = 0; i < 2; i++) {
+  const body = JSON.stringify({ pid: process.pid, socket: socketPath });
+  for (let i = 0; i < 3; i++) {
+    if (createLock(lock, body)) return true;
+    if (await probe(socketPath)) return false;
+    let pid = 0;
     try {
-      const fd = openSync(lock, 'wx', 0o600);
-      writeSync(fd, JSON.stringify({ pid: process.pid, socket: socketPath }));
-      closeSync(fd);
-      return true;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      let pid = 0;
-      try {
-        pid = Number(JSON.parse(readFileSync(lock, 'utf8')).pid);
-      } catch {
-        // A half-written lock: treat as stale.
-      }
-      if (pid && pid !== process.pid && alive(pid) && (await probe(socketPath))) return false;
-      rmSync(lock, { force: true });
-      if (process.platform !== 'win32') rmSync(socketPath, { force: true });
+      pid = Number(JSON.parse(readFileSync(lock, 'utf8')).pid);
+    } catch {
+      // Unreadable: only a lock from before the atomic write; treat it as stale.
     }
+    if (pid && pid !== process.pid && alive(pid)) {
+      const deadline = Date.now() + waitMs;
+      while (Date.now() < deadline && alive(pid)) {
+        if (await probe(socketPath)) return false;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      if (await probe(socketPath)) return false;
+    }
+    rmSync(lock, { force: true });
+    if (process.platform !== 'win32') rmSync(socketPath, { force: true });
   }
   return false;
 }
@@ -96,11 +119,8 @@ export function applyClockOffset(seconds: number | undefined): number {
 export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | null> {
   const env = opts.env ?? process.env;
   const socketPath = socketPathFor(opts.store);
-  if (process.platform !== 'win32') {
-    const dir = dirname(socketPath);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-  if (!(await acquireLock(opts.store, socketPath))) return null;
+  if (process.platform !== 'win32') ensureSocketDir(dirname(socketPath));
+  if (!(await acquireLock(opts.store, socketPath, opts.lockWaitMs ?? 5000))) return null;
 
   const clockOffset = applyClockOffset(opts.clockOffsetSeconds);
   let cfg: ServiceConfig = loadServiceConfig(opts.store);
@@ -289,10 +309,19 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
   }, Math.max(50, Math.min(5000, idleExitMs / 4)));
   idleTimer.unref();
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(socketPath, () => resolve());
-  });
+  // umask 077 while the socket is created, so it is never reachable by others, not even before the chmod.
+  const umask = process.platform !== 'win32' ? process.umask(0o077) : null;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(socketPath, () => resolve());
+    });
+  } catch (e) {
+    await close();
+    throw e;
+  } finally {
+    if (umask !== null) process.umask(umask);
+  }
   if (process.platform !== 'win32') chmodSync(socketPath, 0o600);
   // A store with sessions closed but not compiled (the last daemon died first): catch up once.
   driver.schedule({});

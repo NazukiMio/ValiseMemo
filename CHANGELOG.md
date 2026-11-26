@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased (branch improve-2026-11-26)
+
+- License: AGPL-3.0-only.
+- The Pi extension is retired: no longer a workspace, tested or documented. Claude Code and Hermes remain.
+- The retired v1 compile prompts, examples and fixtures are removed.
+- The test clock (`VALISE_TEST_CLOCK_OFFSET_SECONDS`) no longer works on the installed daemon; it is a test-only entry now.
+- `valise ... | head` no longer crashes with EPIPE, and keeps the command's exit code.
+- Two hosts starting the service at the same moment get one service: the store lock is written atomically and a
+  starting owner is waited for, not taken over. Schema migrations run in one transaction. A store left half-migrated by
+  the old race (it would not open: `duplicate column name`) is repaired the next time it opens.
+- The service socket for a long store path now lives in `~/.valisememo/run/` (0700). A socket directory that is a
+  symlink, belongs to another user, or (for the shared directories) is open to others is refused, and a client never
+  talks to a socket another user owns.
+
 ## 0.1.0-beta.1
 
 The first beta. One owner, one agent at a time, installed from a git checkout. Known gaps are in [docs/known-limitations.md](docs/known-limitations.md).

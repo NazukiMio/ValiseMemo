@@ -152,7 +152,7 @@ npx valise --db "$VALISE_DB" forget item "ITEM_ID"
 | 目录 | 用途 |
 | --- | --- |
 | [`packages/core/`](../../packages/core/) 和 [`packages/prompts/`](../../packages/prompts/) | 记忆主体、核心单测、运行时编译模板和示例 |
-| [`packages/claude-code/`](../../packages/claude-code/)、[`packages/hermes/`](../../packages/hermes/)、[`packages/pi/`](../../packages/pi/) | 各 harness 的接入插件 |
+| [`packages/claude-code/`](../../packages/claude-code/)、[`packages/hermes/`](../../packages/hermes/) | 各 harness 的接入插件 |
 | `eval/`（在私有实验仓库，不在本仓库） | 测试架、合成用例和结构化实测证据 |
 | [`docs/`](../) | 人类使用说明、设计与测试报告 |
 
