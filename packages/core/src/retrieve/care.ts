@@ -4,7 +4,8 @@
 //     sensitive evidence for a cloud route (experienceForbiddenIds(db, true));
 //   - and main's policy allows it on the `care` surface (iam/builtin.ts main-care: private, subject user, and
 //     category health or trauma, or kind boundary or directive; sealed never);
-//   - ranked by the resident profile's order; whole lines until header, note and lines fit 150 tokens.
+//   - ranked by the resident profile's order within two alternating groups (C3, see `balanced`); whole lines while
+//     header, note and lines fit the budget (`budgets.care_tokens`, preset warm 150).
 // The area is frozen into the session profile with the profile items, so its items are never repeated in turn recall.
 
 import type { Db } from '../store/db.ts';
@@ -37,6 +38,22 @@ export interface CareSelection {
 
 const line = (i: ItemRow) => `- ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`;
 
+/**
+ * C3: alternate "who you are" items (health, trauma) with "how to act" items (boundaries, directives), each in the
+ * profile's order, so a run of instructions cannot crowd out a condition such as depression (lab M-label-1 / LBL-1:
+ * the depression item was in the care area in no arm). A line that does not fit is skipped, not the rest of the area.
+ */
+function balanced(rows: ItemRow[]): ItemRow[] {
+  const act = rows.filter((i) => i.kind === 'boundary' || i.kind === 'directive');
+  const who = rows.filter((i) => !act.includes(i));
+  const out: ItemRow[] = [];
+  for (let k = 0; k < Math.max(act.length, who.length); k++) {
+    if (who[k]) out.push(who[k]!);
+    if (act[k]) out.push(act[k]!);
+  }
+  return out;
+}
+
 export function selectCare(db: Db, principal: Principal, now: number, budget = CARE_BUDGET): CareSelection {
   const forbidden = experienceForbiddenIds(db, true);
   const rows = (db.prepare(`SELECT * FROM items WHERE status = 'confirmed' AND suppressed = 0 AND parent_id IS NULL
@@ -47,9 +64,9 @@ export function selectCare(db: Db, principal: Principal, now: number, budget = C
       canRead(principal, i, { surface: 'care' }));
   const items: ItemRow[] = [];
   const lines: string[] = [];
-  for (const i of rows) {
+  for (const i of balanced(rows)) {
     const l = line(i);
-    if (estimateTokens([CARE_HEADER, CARE_NOTE, ...lines, l].join('\n')) > budget) break;
+    if (estimateTokens([CARE_HEADER, CARE_NOTE, ...lines, l].join('\n')) > budget) continue;
     lines.push(l);
     items.push(i);
   }

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { listInjections } from '../../src/control/inspect.ts';
 import { estimateTokens } from '../../src/retrieve/tokens.ts';
 import { fitBlock, MemoryService } from '../../src/service/api.ts';
-import { PrivacyLevelUnavailable, privacyState, setPrivacyLevel } from '../../src/service/privacy.ts';
+import { privacyState } from '../../src/service/privacy.ts';
 import { openStore, type Db } from '../../src/store/db.ts';
 import { createItem, getItem, type ItemRow } from '../../src/store/items.ts';
 import { appendRecord, openSession } from '../../src/store/records.ts';
@@ -202,18 +202,12 @@ test('session.close ends the logical session, recommends a compile, and a later 
   assert.doesNotThrow(() => svc.turnUser({ session_id: again.session_id, text: 'resumed', now: NOW + 5 }));
 });
 
-test('privacy: default standard is audited and unconfirmed; open and strict are refused; set standard confirms', () => {
+test('privacy: the internal storage level defaults to standard and is audited once (presets replace the user setting)', () => {
   const { db } = freshStore();
   service(db);
+  service(db);
   assert.deepEqual(privacyState(db), { level: 'standard', confirmed: false, defaulted: false });
-  assert.ok(db.prepare("SELECT 1 FROM audit_log WHERE action = 'privacy_default'").get());
-  assert.throws(() => setPrivacyLevel(db, 'open'), PrivacyLevelUnavailable);
-  assert.throws(() => setPrivacyLevel(db, 'strict'), PrivacyLevelUnavailable);
-  assert.throws(() => setPrivacyLevel(db, 'loose'), /unknown privacy level/);
-  assert.deepEqual(setPrivacyLevel(db, 'standard'), { level: 'standard', confirmed: true, defaulted: false });
-  const row = db.prepare("SELECT before, after FROM audit_log WHERE action = 'privacy_set'").get() as { before: string; after: string };
-  assert.deepEqual(JSON.parse(row.after), { level: 'standard', confirmed: true });
-  assert.deepEqual(JSON.parse(row.before), { level: 'standard', confirmed: false });
+  assert.equal((db.prepare("SELECT count(*) n FROM audit_log WHERE action = 'privacy_default'").get() as { n: number }).n, 1);
 });
 
 test('MCP binding: pid mapping first, most-recent fallback marked in the result and the audit row', () => {

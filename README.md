@@ -30,25 +30,28 @@ The packages are not published to a registry. Hosts load them from this checkout
 | `packages/hermes` | Hermes plugin |
 | `packages/claude-code` | Claude Code plugin (hooks and an MCP server) |
 
-## Defaults
+## Presets
 
-These are the defaults in this release. Each can be changed in `valise.json` (next to the store) or with `valise privacy set`; nothing else is hidden.
+You choose one preset at setup (`valise setup`) and can switch any time with `valise preset <name>`; every switch is logged. A preset sets how private memories are used, the care area, the extra model calls, the budgets and what `forget` does. `valise privacy show` prints what the current settings do, and `valise privacy explain` shows where each kind of memory goes.
+
+| Preset | What it does | Cost |
+| --- | --- | --- |
+| `warm` (default) | Health, boundaries and standing instructions you confirmed are always in view (a 150-token care area); other private things come up when the topic is related. Forget keeps a copy in a notebook only you can open | A private memory can show up when it was not needed; two extra model calls per compile batch |
+| `careful` | Private things stay out of view until the conversation touches their topic. Forget deletes for good | An unspoken constraint (an allergy, a condition) is not used until you bring the topic up |
+| `light` | One model call per compile batch, a shorter profile (500 tokens) and turn block (1000), a smaller care area (100). Forget deletes for good | Related requests find fewer memories; usefulness ranking does not learn |
+
+In every preset health, money, intimacy and trauma are stored private (the compile model decides the category and sometimes gets it wrong), subagents and other people never get private memories, and your conversation goes to the compile model you configure.
+
+Advanced: every value a preset sets can be set in `valise.json` next to the store (`privacy.main_policy`, `compile.cues`, `compile.use`, `budgets.*`, `forget.mode`); an explicit key wins over the preset, and `valise status` lists such overrides. Other settings with their defaults:
 
 | Setting | Default | Trade-off |
 | --- | --- | --- |
-| Compile model | off until `compile.base_url`, `compile.model` and `compile.api_key_env` are set | Until then new facts stay as raw text and nothing is recalled from them. A model call per batch is the cost of memory |
-| `privacy_mode` (level `standard`) | `balanced` | Health, money, intimacy and trauma are stored private, the rest open. The compile model decides the category and sometimes gets it wrong |
-| `privacy.main_policy` | `care` | Private memories appear when the topic is related, and a small care area always shows confirmed health, trauma, boundary and directive items. Most helpful; a private item can show up when the turn did not need it |
-| `compile.use` | `true` | One extra model call per batch checks which memories an answer actually used. Set `false` to skip it; usefulness ranking then stops learning |
-| `compile.cues` | `true` | One extra call per batch writes "applies when" cues for open items, so related requests find them. Private items get no cues on a cloud route, so they are found by their own text only. Set `false` to skip |
-| Care area budget | 150 tokens | A bigger area covers more private items on every turn, a smaller one leaves more out |
-| Profile budget | 800 tokens | The resident profile at session start |
-| Turn budget | 1500 tokens (standing instructions take up to 300 of it) | Recall and notes per turn |
+| Compile model | off until an endpoint, model and key variable are set | Until then new facts stay as raw text and nothing is recalled from them |
 | `compile_min_turns`, idle compile, idle exit | 2 user turns, 120 s, 600 s | Compile waits for a pause; the service exits when idle |
 | Vector recall | off (add an `embedding` block to turn it on) | Without it, recall is lexical only. With it, a local model embeds text and needs a Python with torch |
 | `agents.hermes.model_location` | `cloud` | Private sections are stripped from what a cloud model sees; set `local` only when Hermes' model runs on this machine |
 
-`docs/09_contract.md` §9.8 (Chinese) describes the three privacy switches in full. Known gaps are in [docs/known-limitations.md](docs/known-limitations.md), and what changed is in [CHANGELOG.md](CHANGELOG.md).
+`valise --help` lists the everyday commands; `valise help advanced` lists the rest. Known gaps are in [docs/known-limitations.md](docs/known-limitations.md), and what changed is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Use with Hermes
 
@@ -76,7 +79,7 @@ This writes:
 - `node`: optional.
 - `calendar_read_tool`: optional.
 
-**3. Set the compile model and privacy level** in the profile's store, as for Claude Code:
+**3. Choose a preset and set the compile model** in the profile's store, as for Claude Code:
 
 ```sh
 npx valise --db "$VALISE_PROFILE/valisememo/memory.db" setup
@@ -103,7 +106,7 @@ npx valise --db "$VALISE_PROFILE/valisememo/memory.db" status
 ```
 
 - `doctor --profile` checks the machine, `valise.json`, the compile key variable (by name), the embedding setup, the plugin link, the bound entries, the mode, and whether the store is held in shadow. Fix every `FAIL` before you start Hermes.
-- `status` shows the store, the compile route, the privacy level, and a `host: hermes` line with the bound entry points, the mode, sessions and turns.
+- `status` shows the store, the compile route, the preset, and a `host: hermes` line with the bound entry points, the mode, sessions and turns.
 - `verify_installed.py` runs the installed Hermes against a loopback stub model with a temporary profile. It makes no real model calls.
 
 Start Hermes with `HERMES_HOME` set to this profile, as Hermes' own documentation describes, for example `HERMES_HOME="$VALISE_PROFILE" hermes gateway run` or `HERMES_HOME="$VALISE_PROFILE" hermes`. Tell it one harmless preference in Telegram, then ask about it in a new CLI session.
@@ -143,22 +146,14 @@ Then, from this checkout:
 npm link -w packages/core                # installs `valise` and `valised` on your PATH
 ```
 
-**2. Set the compile model and your privacy level.** Run this in a terminal and answer the questions:
+**2. Choose a preset and set the compile model.** Run this in a terminal and answer the questions:
 
 ```sh
 valise setup
 ```
 
-- Compile model: `base_url` (HTTPS, or HTTP on loopback), `model`, and the *name* of the variable that holds the key (`VALISE_COMPILE_API_KEY` above). The key itself never goes into a file. Compile stays off until all three are set; memory is then kept as raw text only. The service reads the key from the environment Claude Code was started in.
-- Privacy level, shown with each level's trade-off:
-
-  | Level | Private memories are injected | Sensitive raw text to a cloud compile model |
-  | --- | --- | --- |
-  | `open` | when the topic is related | yes — *not available yet* |
-  | `standard` (default) | only when you bring the topic up yourself | yes |
-  | `strict` | only when the agent searches and you confirm | no — *not available yet* |
-
-  You can change it later with `valise privacy set <level>`; every change is logged. `forget` works the same at every level.
+- Preset: `warm`, `careful` or `light` (see [Presets](#presets)); Enter keeps `warm`.
+- Compile model: an endpoint URL (HTTPS, or HTTP on loopback), then the `model` and the *name* of the variable that holds the key (`VALISE_COMPILE_API_KEY` above). Press Enter at the URL to set it up later. The key itself never goes into a file. Until a compile model is set, memory is kept as raw text only. The service reads the key from the environment Claude Code was started in.
 
 **3. Start Claude Code with the plugin:**
 
@@ -171,7 +166,7 @@ The plugin adds memory at session start and before each prompt, adds standing co
 **4. Check it:**
 
 ```sh
-valise status                            # service, store, compile model, privacy level, degraded mode
+valise status                            # service, store, compile model, preset, degraded mode
 valise inspect injections                # what was injected each turn, and why
 ```
 

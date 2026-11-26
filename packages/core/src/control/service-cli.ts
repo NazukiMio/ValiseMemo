@@ -8,11 +8,12 @@ import { pendingExperienceUserTurns } from '../compile/experience.ts';
 import { CUE_STATE_FLAG } from '../compile/cues.ts';
 import { COMPILE_STATE_FLAG, compileRoute } from '../service/batch-compile.ts';
 import { callService } from '../service/client.ts';
-import { budgetStatusLines, compileConfigured, cuesEnabled, loadServiceConfig, saveServiceConfig, serviceConfigPath, type ServiceConfig } from '../service/config.ts';
+import { budgetStatusLines, compileConfigured, effectiveCues, loadServiceConfig, saveServiceConfig, serviceConfigPath, type ServiceConfig } from '../service/config.ts';
 import { socketPathFor } from '../service/paths.ts';
-import {
-  PRIVACY_TABLE, PrivacyLevelUnavailable, privacyState, setPrivacyLevel, ensurePrivacyDefault, type PrivacyLevelName,
-} from '../service/privacy.ts';
+import { audit } from '../store/audit.ts';
+import { tx } from '../store/db.ts';
+import { isPresetName, PRESET_NAMES, PRESETS, resolvePreset, type PresetName, type ResolvedPreset } from '../service/presets.ts';
+import { agentOptions } from '../service/config.ts';
 
 export interface ServiceIo {
   out(text: string): void;
@@ -21,14 +22,110 @@ export interface ServiceIo {
   env: Record<string, string | undefined>;
 }
 
-export function privacyTableText(current?: PrivacyLevelName): string {
-  const lines = ['level      private memories are injected                       sensitive raw text to a cloud compile model'];
-  for (const r of PRIVACY_TABLE) {
-    const mark = r.level === current ? '*' : ' ';
-    lines.push(`${mark} ${r.level.padEnd(9)}${r.inject.padEnd(52)}${r.cloud_compile}${r.available ? '' : '   [not available yet]'}`);
-    lines.push(`    trade-off: ${r.tradeoff}`);
+/** The three presets with their one-line purpose and cost; `*` marks the current one. */
+export function presetTableText(current?: PresetName): string {
+  const lines: string[] = [];
+  for (const name of PRESET_NAMES) {
+    const p = PRESETS[name];
+    lines.push(`${name === current ? '*' : ' '} ${name.padEnd(8)} ${p.summary}`);
+    lines.push(`           cost: ${p.tradeoff}`);
   }
   return lines.join('\n') + '\n';
+}
+
+const POLICY_TEXT: Record<string, string> = {
+  care: 'when the conversation touches their topic, and confirmed health, trauma, boundaries and standing instructions are always in view (care area)',
+  topic: 'only when the conversation touches their topic',
+  legacy: 'only when your message is shown to be about yourself (old behaviour, for tests)',
+};
+
+/** What `privacy show` prints: every line is derived from the resolved preset and config, never from a fixed table. */
+export function privacyLines(cfg: ServiceConfig, preset: ResolvedPreset): string[] {
+  const v = preset.values;
+  const main = agentOptions(cfg, 'claude-code');
+  const src = (k: keyof typeof v) => (preset.overridden.includes(k) ? 'valise.json' : `preset ${preset.name}`);
+  const care = v.main_policy === 'care' ? (v.care_tokens > 0 ? `${v.care_tokens} tokens` : 'off (0 tokens)') : 'off (no care area under this policy)';
+  return [
+    `preset:        ${preset.name}${preset.defaulted ? ' (default)' : ''}`,
+    'stored private: health, money, intimacy and trauma; everything else is open. The compile model decides the category.',
+    `private memories reach the assistant: ${POLICY_TEXT[v.main_policy] ?? v.main_policy}   (${src('main_policy')})`,
+    `care area:     ${care}   (${src('care_tokens')})`,
+    `compile model: sees what you say, private things included, ${main.model_location === 'local' ? 'on this machine' : 'at the provider you configured'}; private memories get no extra "applies when" cues on a cloud route`,
+    `extra calls:   cues ${v.cues ? 'on' : 'off'} (${src('cues')}), use pass ${v.use ? 'on' : 'off'} (${src('use')})`,
+    `forget:        ${v.forget_mode === 'keepsake' ? 'keepsake: forgotten memories go to a notebook only you can open' : 'simple: forgotten memories are deleted for good'}   (${src('forget_mode')})`,
+    'never:         subagents and other people get no private memories; nothing leaves the store except to the compile model',
+  ];
+}
+
+export function privacyShowService(store: string, io: ServiceIo): number {
+  const cfg = loadServiceConfig(store);
+  for (const l of privacyLines(cfg, resolvePreset(cfg))) io.out(`${l}\n`);
+  io.out('\nChange it with `valise preset warm|careful|light`; `valise privacy explain` shows each category.\n');
+  return 0;
+}
+
+const CATEGORY_EXAMPLE: Record<string, string> = {
+  health: '我有抑郁症 / I am allergic to peanuts',
+  money: '我欠了房租 / my salary is 4,000',
+  intimacy: '我和伴侣分开了 / my partner and I broke up',
+  trauma: '小时候出过车祸 / I was in a car crash as a child',
+  others: '我喜欢乌龙茶 / I like oolong tea',
+};
+
+/** Where a memory of each category goes under the current settings, with an example sentence. */
+export function privacyExplain(store: string, io: ServiceIo): number {
+  const cfg = loadServiceConfig(store);
+  const v = resolvePreset(cfg).values;
+  const local = agentOptions(cfg, 'claude-code').model_location === 'local';
+  for (const c of ['health', 'trauma', 'money', 'intimacy', 'others']) {
+    const priv = c !== 'others';
+    const inCare = priv && v.main_policy === 'care' && v.care_tokens > 0 && (c === 'health' || c === 'trauma');
+    const when = !priv ? 'whenever it is relevant (and in the profile if important)'
+      : inCare ? 'always, in the care area, once confirmed; otherwise when the topic comes up'
+        : v.main_policy === 'legacy' ? 'only when your message is shown to be about yourself' : 'when the topic comes up';
+    io.out(`${c}  e.g. "${CATEGORY_EXAMPLE[c]}"\n`);
+    io.out(`  stored:     ${priv ? 'private' : 'open'}\n`);
+    io.out(`  assistant:  ${when}\n`);
+    io.out(`  cues:       ${!v.cues ? 'off' : priv && !local ? 'none (private, cloud route)' : 'yes'}\n`);
+    io.out(`  subagents:  ${priv ? 'never' : 'only what the assistant passes on'}\n`);
+  }
+  io.out('Boundaries and standing instructions you state are also in the care area under the warm preset.\n');
+  return 0;
+}
+
+/** `valise preset [name]`: show the presets, or switch (written to valise.json, logged in audit_log). */
+export async function presetCommand(store: string, name: string | undefined, io: ServiceIo): Promise<number> {
+  const cfg = loadServiceConfig(store);
+  const current = resolvePreset(cfg);
+  if (!name) {
+    io.out(presetTableText(current.name));
+    if (current.overridden.length) io.out(`valise.json overrides: ${current.overridden.join(', ')}\n`);
+    return 0;
+  }
+  if (!isPresetName(name)) {
+    io.err(`unknown preset "${name}" (${PRESET_NAMES.join(', ')})\n`);
+    return 1;
+  }
+  saveServiceConfig(store, { ...cfg, preset: name });
+  const db = openStore(store);
+  try {
+    tx(db, () => audit(db, 'user', 'preset_set', 'privacy', { preset: current.name }, { preset: name }));
+  } finally {
+    db.close();
+  }
+  io.out(`preset: ${name} (logged in audit_log)\n`);
+  if (current.overridden.length) io.out(`valise.json still overrides: ${current.overridden.join(', ')}\n`);
+  await reloadDaemon(store, io);
+  return 0;
+}
+
+async function reloadDaemon(store: string, io: ServiceIo): Promise<void> {
+  try {
+    await callService(store, 'config.reload', {}, { spawn: false, timeoutMs: 800 });
+    io.out('the running service reloaded its settings\n');
+  } catch {
+    // Not running: it reads the config when it starts.
+  }
 }
 
 interface DaemonStatus {
@@ -55,15 +152,15 @@ export async function serviceStatus(store: string, io: ServiceIo): Promise<numbe
       io.out(`WARNING:  test clock offset active (${daemon.clock_offset_seconds} s, started from a test entry); timestamps are shifted. Never use this outside tests.\n`);
     }
     compileStatus(db, store, cfg, io);
-    if (compileConfigured(cfg) && cuesEnabled(cfg.compile)) {
+    if (compileConfigured(cfg) && effectiveCues(cfg)) {
       const cs = parseState(getFlag(db, CUE_STATE_FLAG));
       const n = (db.prepare("SELECT count(*) n FROM item_cues WHERE status = 'ok'").get() as { n: number }).n;
       io.out(`cues:     on (open items; private items only on a local route)  ${n} items with cues${cs ? `  last pass ${cs.state}${cs.error ? ` (${cs.error})` : ''}` : ''}\n`);
     }
     const budgetLines = budgetStatusLines(cfg);
     if (budgetLines.length) io.out(`budgets:  ${budgetLines.join(', ')}\n`);
-    const p = privacyState(db);
-    io.out(`privacy:  ${p.level}${p.confirmed ? '' : ' (unconfirmed default — run `valise setup` or `valise privacy set standard`)'}\n`);
+    const preset = resolvePreset(cfg);
+    io.out(`preset:   ${preset.name}${preset.defaulted ? ' (default)' : ''}${preset.overridden.length ? `  overrides ${preset.overridden.join(', ')}` : ''}  (valise privacy show)\n`);
     for (const line of hostLines(db)) io.out(line);
     const degraded: string[] = [];
     const route = compileRoute(cfg.compile, io.env);
@@ -82,7 +179,6 @@ export async function serviceStatus(store: string, io: ServiceIo): Promise<numbe
     }
     io.out(`mode:     ${degraded.length ? 'degraded' : 'normal'}\n`);
     for (const d of degraded) io.out(`          - ${d}\n`);
-    io.out('laya:     not installed (optional layer, later phase)\n');
     return 0;
   } finally {
     db.close();
@@ -136,91 +232,67 @@ function compileStatus(db: Db, store: string, cfg: ServiceConfig, io: ServiceIo)
     `  pending user turns ${pending}  config ${serviceConfigPath(store)}\n`);
 }
 
-export function privacyShowService(store: string, io: ServiceIo): void {
-  const db = openStore(store);
-  try {
-    ensurePrivacyDefault(db);
-    const p = privacyState(db);
-    io.out(`privacy level: ${p.level}${p.confirmed ? '' : ' (unconfirmed default)'}   store ${resolve(store)}\n`);
-    io.out(privacyTableText(p.level));
-    io.out('Change it with `valise privacy set <level>`; `forget` works the same at every level.\n\n');
-  } finally {
-    db.close();
-  }
+/** The old level command: levels are replaced by presets (C3). */
+export function privacySet(_store: string, level: string | undefined, io: ServiceIo): number {
+  io.err(`privacy levels are replaced by presets${level ? ` ("${level}" is no longer a setting)` : ''}: run \`valise preset warm|careful|light\`\n`);
+  return 1;
 }
 
-export function privacySet(store: string, level: string | undefined, io: ServiceIo): number {
-  if (!level) {
-    io.err('privacy set needs a level: open, standard or strict\n');
-    return 1;
-  }
-  const db = openStore(store);
-  try {
-    const s = setPrivacyLevel(db, level);
-    io.out(`privacy level: ${s.level} (confirmed; logged in audit_log)\n`);
-    return 0;
-  } catch (e) {
-    if (e instanceof PrivacyLevelUnavailable) {
-      io.err(`${e.message}: today's code cannot enforce it exactly as specified. The level stays ${privacyState(db).level}.\n`);
-      return 1;
-    }
-    throw e;
-  } finally {
-    db.close();
-  }
-}
-
-/** Interactive setup, for a person in a terminal (never run from a hook). */
+/**
+ * Interactive setup, for a person in a terminal (never run from a hook). The default path is two questions: the preset
+ * (Enter keeps warm) and the compile endpoint (Enter sets it up later). Model and key variable are asked only after an
+ * endpoint is given.
+ */
 export async function serviceSetup(storeArg: string | undefined, io: ServiceIo): Promise<number> {
   io.out('ValiseMemo setup. Press Enter to keep the value in [brackets].\n\n');
-  const store = resolve((await io.ask(`Store file [${storeArg ?? '(required)'}]: `)).trim() || storeArg || '');
+  const store = storeArg ? resolve(storeArg) : resolve((await io.ask('Store file: ')).trim() || '');
   if (!store || store === resolve('')) {
     io.err('a store path is required (pass --db or set VALISE_DB)\n');
     return 1;
   }
   if (!existsSync(dirname(store))) mkdirSync(dirname(store), { recursive: true, mode: 0o700 });
   const cfg = loadServiceConfig(store);
-  const c = { ...cfg.compile };
-  io.out('\nCompile model (an OpenAI-compatible endpoint; compile stays off until all three are set).\n');
-  c.base_url = (await io.ask(`  base_url [${c.base_url ?? ''}]: `)).trim() || c.base_url;
-  c.model = (await io.ask(`  model [${c.model ?? ''}]: `)).trim() || c.model;
+  const current = resolvePreset(cfg).name;
+
+  io.out('How should memory behave?\n');
+  io.out(presetTableText(current));
+  let preset: PresetName = current;
   for (;;) {
-    const name = (await io.ask(`  name of the environment variable that holds the API key (not the key) [${c.api_key_env ?? ''}]: `)).trim() || c.api_key_env;
-    if (!name || /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-      c.api_key_env = name;
+    const answer = (await io.ask(`Preset [${current}]: `)).trim().toLowerCase() || current;
+    if (isPresetName(answer)) {
+      preset = answer;
       break;
     }
-    io.out('  That does not look like a variable name. Enter a name such as MY_COMPILE_KEY, never the key itself.\n');
+    io.out(`  Choose one of ${PRESET_NAMES.join(', ')}.\n`);
   }
-  const next: ServiceConfig = { ...cfg, compile: Object.fromEntries(Object.entries(c).filter(([, v]) => v !== undefined && v !== '')) };
-  const path = saveServiceConfig(store, next);
-  io.out(`  saved ${path}${compileConfigured(next) ? '' : ' (compile stays off until base_url, model and the key variable are set)'}\n`);
 
-  const db = openStore(store);
-  let level: PrivacyLevelName;
-  try {
-    ensurePrivacyDefault(db);
-    io.out('\nPrivacy level (docs: which private memories may show up, and where raw text may go).\n');
-    io.out(privacyTableText(privacyState(db).level));
-    const available = PRIVACY_TABLE.filter((r) => r.available).map((r) => r.level);
+  const c = { ...cfg.compile };
+  io.out('\nCompile model: an OpenAI-compatible endpoint that turns conversations into memories. Until it is set, what you\n' +
+    'say is kept as raw text only.\n');
+  const url = (await io.ask(`  endpoint URL, or Enter to set it up later [${c.base_url ?? ''}]: `)).trim();
+  if (url) {
+    c.base_url = url;
+    c.model = (await io.ask(`  model [${c.model ?? ''}]: `)).trim() || c.model;
     for (;;) {
-      const answer = (await io.ask(`Choose ${available.join('/')} [standard]: `)).trim().toLowerCase() || 'standard';
-      if ((available as string[]).includes(answer)) {
-        level = setPrivacyLevel(db, answer).level;
+      const name = (await io.ask(`  name of the environment variable that holds the API key (not the key) [${c.api_key_env ?? ''}]: `)).trim() || c.api_key_env;
+      if (!name || /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+        c.api_key_env = name;
         break;
       }
-      io.out(PRIVACY_TABLE.some((r) => r.level === answer) ? `  "${answer}" is not available yet.\n` : `  Unknown level "${answer}".\n`);
+      io.out('  That does not look like a variable name. Enter a name such as MY_COMPILE_KEY, never the key itself.\n');
     }
+  }
+  const next: ServiceConfig = { ...cfg, preset, compile: Object.fromEntries(Object.entries(c).filter(([, v]) => v !== undefined && v !== '')) };
+  if (!Object.keys(next.compile!).length) delete next.compile;
+  const path = saveServiceConfig(store, next);
+  const db = openStore(store);
+  try {
+    if (preset !== current || cfg.preset === undefined) tx(db, () => audit(db, 'user', 'preset_set', 'privacy', { preset: cfg.preset ?? null }, { preset }));
   } finally {
     db.close();
   }
-  io.out(`  privacy level: ${level} (logged in audit_log)\n`);
-  try {
-    await callService(store, 'config.reload', {}, { spawn: false, timeoutMs: 800 });
-    io.out('  the running daemon reloaded its config\n');
-  } catch {
-    // Not running: it reads the config when it starts.
-  }
-  io.out(`\nDone. Check with: valise --db ${store} status\n`);
+  io.out(`\nSaved ${path}: preset ${preset}${compileConfigured(next) ? '' : ', compile off until an endpoint, model and key variable are set'}.\n`);
+  await reloadDaemon(store, io);
+  io.out(`Check with: valise --db ${store} status\n`);
   return 0;
 }

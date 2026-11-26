@@ -60,19 +60,30 @@ test('care selection: confirmed private health/trauma or boundary/directive item
   assert.deepEqual(selectCare(db, mainPrincipal('legacy'), NOW).items, []);
 });
 
-test('care selection: profile ranking order, 150-token budget with header and note, whole items only', () => {
+test('care selection: conditions and instructions alternate, 150-token budget with header and note, whole items only', () => {
   const { db } = freshStore();
   const low = item(db, 'low importance health item', { visibility: 'private', category: 'health', importance: 1 });
   const high = item(db, 'high importance health item', { visibility: 'private', category: 'health', importance: 4 });
   for (let i = 0; i < 12; i++) item(db, `boundary number ${i}: never schedule anything before ten in the morning on weekdays`, { visibility: 'private', kind: 'boundary', importance: 3 });
   const sel = selectCare(db, mainPrincipal('care'), NOW);
   assert.equal(sel.items[0]!.item_id, high.item_id, 'importance first');
-  assert.ok(!sel.items.some((i) => i.item_id === low.item_id), 'the lowest-ranked item does not fit');
+  assert.ok(sel.items.some((i) => i.item_id === low.item_id), 'twelve boundaries no longer crowd out the second health item');
   assert.ok(sel.eligible > sel.items.length);
   const text = careText(sel);
   assert.ok(estimateTokens(text) <= CARE_BUDGET, `${estimateTokens(text)}`);
   assert.ok(text.startsWith(`${CARE_HEADER}\n${CARE_NOTE}\n- high importance health item`));
   for (const l of sel.lines) assert.ok(text.includes(l), 'whole lines only');
+});
+
+test('care selection: a depression item still gets a slot among many important directives; a long line is skipped, not the rest', () => {
+  const { db } = freshStore();
+  for (let i = 0; i < 6; i++) item(db, `指令${i}：回复时先给结论，再给理由，不要用表情符号`, { visibility: 'private', kind: 'directive', importance: 4 });
+  item(db, `${'很长的一条过敏说明'.repeat(12)}`, { visibility: 'private', category: 'health', importance: 4 });
+  const depression = item(db, '我有抑郁症，正在接受治疗', { visibility: 'private', category: 'health', importance: 3 });
+  const sel = selectCare(db, mainPrincipal('care'), NOW);
+  assert.ok(sel.items.some((i) => i.item_id === depression.item_id), sel.lines.join('\n'));
+  assert.ok(sel.items.some((i) => i.kind === 'directive'));
+  assert.ok(estimateTokens(careText(sel)) <= CARE_BUDGET);
 });
 
 test('care policy: the area is in the session profile (also at profile budget 0), its items are not repeated in turn recall', () => {

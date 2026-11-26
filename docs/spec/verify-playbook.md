@@ -44,7 +44,7 @@ Expect: the password and the `sk-ant-` key read `[REDACTED:…]`; `157392号文�
 Known gap, not a failure today: e-mail, phone and space-separated secrets (`我的密码 Hunter2pass`) are not masked live.
 
 **F3 Status and transparency.** `npx valise --db "$VALISE_STORE" status`, then `inspect injections --limit 5`.
-Expect: exit 0; `compile: off` with the reason; `mode: degraded` lists compile off and lexical-only recall; the injection
+Expect: exit 0; `compile: off` with the reason; `preset: warm (default)`; `mode: degraded` lists compile off and lexical-only recall; the injection
 list shows the turn from F1 and why each line was chosen.
 
 **F4 Forget with preview.**
@@ -59,9 +59,12 @@ Expect: without `--yes` it prints the preview, `Aborted. Nothing was deleted.`, 
 the user record is gone. Known issue (audit M3, open): the assistant's echo record still holds 花生, and the output says
 `residueMayRemain: false`. Report the grep count.
 
-**F5 Privacy as the user sees it.** `npx valise --db "$VALISE_STORE" privacy show`.
-Expect today: an open/standard/strict table and a legacy `~/.valisememo/config.json` block. Known issue (open): this does
-not describe the real switches (`privacy_mode`, `privacy.main_policy: care`, care area). Quote the output.
+**F5 Presets and privacy as the user sees it.** `npx valise --db "$VALISE_STORE" privacy show`, then `privacy explain`,
+`preset careful`, `privacy show` again, `preset warm`, and `npx valise --help`.
+Expect: `preset: warm (default)`, `care area: 150 tokens (preset warm)`, every line naming its source (preset or
+valise.json); after `preset careful` the assistant line says "only when the conversation touches their topic" and the
+care area is off; `privacy explain` lists health, trauma, money, intimacy, others with an example each; `--help` lists
+at most 8 everyday commands and points to `valise help advanced`. No "standard", "unconfirmed" or old level table.
 
 **F6 Fail-open when the service cannot start.**
 ```sh

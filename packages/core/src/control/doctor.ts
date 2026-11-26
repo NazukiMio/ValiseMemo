@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { cuesEnabled, compileConfigured, loadServiceConfig, serviceConfigPath, useEnabled, type ServiceConfig } from '../service/config.ts';
+import { effectiveCues, compileConfigured, loadServiceConfig, serviceConfigPath, effectiveUse, type ServiceConfig } from '../service/config.ts';
 import { compileRoute } from '../service/batch-compile.ts';
 import { resolveEmbedding, embedLoopback, loopbackEndpoint } from '../retrieve/embedding.ts';
 import { callService, connectService } from '../service/client.ts';
@@ -101,7 +101,7 @@ function configChecks(store: string, env: DoctorOptions['env']): { checks: Check
     const route = compileRoute(cfg.compile, env);
     if (!set) checks.push({ name: 'compile route', status: 'fail', detail: `key variable ${name} is not set in this shell (the daemon needs it in its environment)`, fix: `export ${name}=<your key> before starting the host, or change compile.api_key_env` });
     else if (!route) checks.push({ name: 'compile route', status: 'fail', detail: `the route is rejected (check base_url and model); key variable ${name} is set`, fix: 'base_url must be an https URL (or loopback http for a local model)' });
-    else checks.push({ name: 'compile route', status: 'pass', detail: `${route.location} route, key variable ${name} is set; use pass ${useEnabled(c) ? 'on' : 'off'}, cues ${cuesEnabled(c) ? 'on (open items; private items only on a local route)' : 'off'}` });
+    else checks.push({ name: 'compile route', status: 'pass', detail: `${route.location} route, key variable ${name} is set; use pass ${effectiveUse(cfg) ? 'on' : 'off'}, cues ${effectiveCues(cfg) ? 'on (open items; private items only on a local route)' : 'off'}` });
   }
   return { checks, cfg };
 }

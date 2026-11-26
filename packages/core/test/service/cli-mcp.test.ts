@@ -39,66 +39,95 @@ function seedItem(db: Db, gist: string, kind: 'fact' | 'preference' = 'fact') {
   return createItem(db, { partition: 'user', kind, gist, source_type: 'user_stated', status: 'confirmed', importance: 2, evidence: [rec.record_id], aliases: [gist.slice(2, 4)] });
 }
 
-test('valise status reports daemon, store, compile config (key by name only), unconfirmed privacy and degraded mode', async (t) => {
+test('valise status reports daemon, store, compile config (key by name only), the preset and degraded mode', async (t) => {
   const { store } = temp(t);
   openStore(store).close();
   const r = await cli(['--db', store, 'status'], [], { MY_TEST_KEY: 'sk-secret-value' });
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /daemon:\s+not running/);
   assert.match(r.out, /compile:\s+off/);
-  assert.match(r.out, /privacy:\s+standard \(unconfirmed default/);
+  assert.match(r.out, /preset:\s+warm \(default\)/);
+  assert.doesNotMatch(r.out, /unconfirmed|privacy level|laya/);
   assert.match(r.out, /mode:\s+degraded/);
   assert.match(r.out, /compile off \(not configured\)/);
   assert.doesNotMatch(r.out, /sk-secret-value/);
 });
 
-test('valise status shows budgets that differ from the default, and nothing when none do', async (t) => {
+test('valise status shows budgets that differ from the preset, and nothing when none do', async (t) => {
   const { store } = temp(t);
   openStore(store).close();
   assert.doesNotMatch((await cli(['--db', store, 'status'])).out, /budgets:/);
   writeFileSync(join(dirname(store), 'valise.json'), JSON.stringify({ budgets: { turn_tokens: 4000 } }));
   const r = await cli(['--db', store, 'status']);
-  assert.match(r.out, /budgets:\s+turn_tokens 4000 \(default 1500\)/);
+  assert.match(r.out, /budgets:\s+turn_tokens 4000 \(preset 1500\)/);
+  assert.match(r.out, /preset:\s+warm \(default\)\s+overrides turn_tokens/);
   assert.doesNotMatch(r.out, /profile_tokens/);
 });
 
-test('valise privacy: show lists the three levels with trade-offs; set refuses open and strict, accepts standard (audited)', async (t) => {
-  const { store } = temp(t);
+test('valise privacy show is derived from the resolved settings; preset switches (audited); levels are gone', async (t) => {
+  const { dir, store } = temp(t);
   openStore(store).close();
   const show = await cli(['--db', store, 'privacy', 'show']);
   assert.equal(show.code, 0, show.err);
-  for (const l of ['open', 'standard', 'strict']) assert.match(show.out, new RegExp(`${l}\\s`));
-  assert.match(show.out, /trade-off: Private things wait for you/);
-  assert.match(show.out, /not available yet/);
-  for (const level of ['open', 'strict']) {
-    const r = await cli(['--db', store, 'privacy', 'set', level]);
-    assert.equal(r.code, 1);
-    assert.match(r.err, /not available yet/);
-  }
-  const ok = await cli(['--db', store, 'privacy', 'set', 'standard']);
-  assert.equal(ok.code, 0, ok.err);
+  assert.match(show.out, /preset:\s+warm \(default\)/);
+  assert.match(show.out, /care area:\s+150 tokens\s+\(preset warm\)/);
+  assert.match(show.out, /always in view \(care area\)/);
+  assert.doesNotMatch(show.out, /only when you bring the topic up yourself|standard|not available yet/);
+
+  const set = await cli(['--db', store, 'preset', 'careful']);
+  assert.equal(set.code, 0, set.err);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'valise.json'), 'utf8')).preset, 'careful');
   const db = openStore(store);
-  assert.ok(db.prepare("SELECT 1 FROM audit_log WHERE action = 'privacy_set'").get());
+  assert.ok(db.prepare("SELECT 1 FROM audit_log WHERE action = 'preset_set'").get());
   db.close();
-  const st = await cli(['--db', store, 'status']);
-  assert.match(st.out, /privacy:\s+standard\n/);
+  const after = await cli(['--db', store, 'privacy', 'show']);
+  assert.match(after.out, /reach the assistant: only when the conversation touches their topic/);
+  assert.match(after.out, /care area:\s+off/);
+  assert.match(after.out, /forget:\s+simple/);
+
+  writeFileSync(join(dir, 'valise.json'), JSON.stringify({ preset: 'careful', privacy: { main_policy: 'care' } }));
+  assert.match((await cli(['--db', store, 'privacy', 'show'])).out, /always in view \(care area\)\s+\(valise\.json\)/);
+
+  const old = await cli(['--db', store, 'privacy', 'set', 'standard']);
+  assert.equal(old.code, 1);
+  assert.match(old.err, /replaced by presets/);
+  assert.equal((await cli(['--db', store, 'preset', 'cosy'])).code, 1);
+  const explain = await cli(['--db', store, 'privacy', 'explain']);
+  assert.match(explain.out, /health\s+e\.g\. "我有抑郁症/);
 });
 
-test('valise setup asks for the compile route (key variable name only) and a level; unavailable levels cannot be picked', async (t) => {
+test('valise setup: the default path is two questions (preset, compile endpoint); an endpoint asks for model and key variable name', async (t) => {
   const { dir, store } = temp(t);
-  const r = await cli(['--db', store, 'setup'], ['', 'https://compile.example.test/v1', 'test-model', 'sk-looks-like-a-key!', 'MY_COMPILE_KEY', 'strict', 'open', '']);
+  const asked: string[] = [];
+  const quick = await runCli(['--db', store, 'setup'], {
+    out: () => {}, err: () => {}, confirm: async () => false, env: {},
+    ask: async (p) => { asked.push(p); return ''; },
+  });
+  assert.equal(quick.valueOf(), 0);
+  assert.equal(asked.length, 2, asked.join(' | '));
+  assert.equal(JSON.parse(readFileSync(join(dir, 'valise.json'), 'utf8')).preset, 'warm');
+
+  const r = await cli(['--db', store, 'setup'], ['cosy', 'light', 'https://compile.example.test/v1', 'test-model', 'sk-looks-like-a-key!', 'MY_COMPILE_KEY']);
   assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Choose one of warm, careful, light/);
   assert.match(r.out, /does not look like a variable name/);
-  assert.match(r.out, /"strict" is not available yet/);
-  assert.match(r.out, /"open" is not available yet/);
-  assert.match(r.out, /privacy level: standard/);
   const cfg = JSON.parse(readFileSync(join(dir, 'valise.json'), 'utf8'));
+  assert.equal(cfg.preset, 'light');
   assert.deepEqual(cfg.compile, { base_url: 'https://compile.example.test/v1', model: 'test-model', api_key_env: 'MY_COMPILE_KEY' });
   assert.equal(statSync(join(dir, 'valise.json')).mode & 0o777, 0o600);
   assert.doesNotMatch(readFileSync(join(dir, 'valise.json'), 'utf8'), /sk-looks/);
   const st = await cli(['--db', store, 'status']);
   assert.match(st.out, /compile:\s+configured\s+host compile\.example\.test\s+model test-model\s+key variable MY_COMPILE_KEY \(not set/);
-  assert.match(st.out, /privacy:\s+standard\n/);
+  assert.match(st.out, /preset:\s+light\s/);
+});
+
+test('valise --help lists at most eight everyday commands; help advanced lists the rest', async () => {
+  const r = await cli(['--help']);
+  const everyday = r.out.split('Everyday:')[1]!.split('More commands')[0]!.split('\n').filter((l) => /^  \S/.test(l));
+  assert.ok(everyday.length <= 8, everyday.join('\n'));
+  const adv = await cli(['help', 'advanced']);
+  assert.equal(adv.code, 0);
+  for (const c of ['migrate import', 'intake accept', 'iam simulate', 'tier', 'export']) assert.ok(adv.out.includes(c), c);
 });
 
 test('valise inspect injections shows, per injection, the items with trigger, gate, channels and score parts', async (t) => {

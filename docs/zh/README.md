@@ -17,25 +17,28 @@ npx valise doctor
 
 `valise doctor` 在你配置任何东西之前检查这台机器：Node 版本、`node:sqlite`、一个临时服务能否启动和停止。每项显示 `PASS`、`WARN`、`FAIL` 或 `SKIP`，失败时给一行修复提示，从不打印密钥，有失败时退出码为 1。加上 `--db <库路径>` 或 `--profile <Hermes 配置目录>`，还会检查 `valise.json`、整理密钥的变量名（只看名字）、嵌入服务，以及 Hermes 的绑定入口、模式和是否被"影子"扣住。`npx valise --help` 列出全部命令。
 
-## 默认值
+## 预设
 
-下面是这个版本的默认值。每一项都能在 `valise.json`（和库放在一起）里改，或用 `valise privacy set` 改，没有隐藏设置。
+安装时用 `valise setup` 选一个预设，之后随时可以用 `valise preset <名字>` 切换，每次切换都写进审计日志。预设决定私密记忆怎么用、关照区、额外的模型调用、预算，以及 `forget` 做什么。`valise privacy show` 列出当前设置的实际效果，`valise privacy explain` 逐类说明每种记忆会去哪里。
+
+| 预设 | 做什么 | 代价 |
+| --- | --- | --- |
+| `warm`（贴心，默认） | 你确认过的健康、边界和常驻指令始终可见（150 token 的关照区）；其他私密事项在话题相关时出现。忘掉的内容放进只有你能打开的笔记本 | 有时不需要也会带出私密记忆；每批整理多两次模型调用 |
+| `careful`（谨慎） | 私密事项在对话碰到相关话题之前不出现。忘掉就是彻底删除 | 没说出口的约束（过敏、病情）要等你提起话题才会被用上 |
+| `light`（轻量） | 每批整理只调用一次模型，画像更短（500 token）、每轮更短（1000）、关照区更小（100）。忘掉就是彻底删除 | 相关请求找到的记忆更少；不再学习哪些记忆有用 |
+
+所有预设下，健康、金钱、亲密关系、心理创伤都存为私密（类别由整理模型判断，会有误判）；子代理和其他人永远拿不到私密记忆；你说的话会发给你配置的整理模型。
+
+高级：预设设定的每一项都能在库旁边的 `valise.json` 里单独设置（`privacy.main_policy`、`compile.cues`、`compile.use`、`budgets.*`、`forget.mode`），显式写的键优先于预设，`valise status` 会列出这些覆盖。其他设置和默认值：
 
 | 设置 | 默认 | 代价 |
 | --- | --- | --- |
-| 整理模型 | 关，直到设置 `compile.base_url`、`compile.model` 和 `compile.api_key_env` | 之前新事实只存成原文，不会被召回。记忆的代价是每批一次模型调用 |
-| `privacy_mode`（级别 `standard`） | `balanced` | 健康、金钱、亲密关系、心理创伤存为私密，其余开放。类别由整理模型判断，会有误判 |
-| `privacy.main_policy` | `care` | 话题相关时带出私密记忆，另有一小块常驻关照区放已确认的健康、创伤、边界和指令类条目。最贴心；有时不需要也会出现 |
-| `compile.use` | `true` | 每批多一次调用，判断回答实际用了哪些记忆。设为 `false` 可关，之后有用的记忆不再被学着提权 |
-| `compile.cues` | `true` | 每批多一次调用，给开放条目写"什么时候用得上"的线索，让相关请求找到它们。云端路由下私密条目不生成线索，只能靠自己的文字被找到。设为 `false` 可关 |
-| 关照区预算 | 150 token | 更大能覆盖更多私密条目，更小会漏掉一些 |
-| 画像预算 | 800 token | 会话开头的常驻画像 |
-| 每轮预算 | 1500 token（常驻指令最多占 300） | 每轮的召回和提示 |
+| 整理模型 | 关，直到设好端点、模型和密钥变量名 | 之前新事实只存成原文，不会被召回 |
 | `compile_min_turns`、空闲整理、空闲退出 | 2 个用户回合、120 秒、600 秒 | 整理等对话停顿；服务空闲后退出 |
 | 向量召回 | 关（在 `valise.json` 加 `embedding` 块开启） | 关时只有字面召回。开启后本地模型做嵌入，需要装了 torch 的 Python |
 | `agents.hermes.model_location` | `cloud` | 云端模型看不到私密段；只有 Hermes 的模型确实在本机时才改成 `local` |
 
-三个隐私开关的完整说明见[契约 09 §9.8](../09_contract.md)。
+`valise --help` 列出日常命令，`valise help advanced` 列出其余命令。
 
 ## 在 Hermes 中使用
 
@@ -63,7 +66,7 @@ npx valise hermes init --profile-dir "$VALISE_PROFILE"
 npx valise --db "$VALISE_PROFILE/valisememo/memory.db" setup
 ```
 
-`setup` 会问整理模型的 `base_url`（HTTPS，或回环地址的 HTTP）、`model` 和**存放密钥的环境变量名**。密钥本身不写进任何文件，请放进那个变量里（在环境中，或 Hermes 的 `.env` 里）；插件只把这一个变量传给服务。其余服务设置（预算、`embedding`、`timezone`、`compile.use`、`compile.cues`、`agents.hermes.model_location`）都在 `valisememo/valise.json` 里，不在 `config.yaml`。
+`setup` 先问预设（回车保持 `warm`），再问整理模型的端点（HTTPS，或回环地址的 HTTP；回车表示以后再设），填了端点才会接着问 `model` 和**存放密钥的环境变量名**。密钥本身不写进任何文件，请放进那个变量里（在环境中，或 Hermes 的 `.env` 里）；插件只把这一个变量传给服务。其余服务设置（预算、`embedding`、`timezone`、`compile.use`、`compile.cues`、`agents.hermes.model_location`）都在 `valisememo/valise.json` 里，不在 `config.yaml`。
 
 影子模式下，即使设了整理路由，也不会有任何内容发给整理模型：只要有影子宿主存在未整理的回合，服务就扣住批量整理、线索和使用判断，`valise status` 会显示 `compile held`。
 
@@ -76,7 +79,7 @@ npx valise --db "$VALISE_PROFILE/valisememo/memory.db" status
 ```
 
 - `doctor --profile` 检查机器、`valise.json`、整理密钥变量（只看名字）、嵌入设置、插件链接、绑定的入口、模式，以及库是否在影子里被扣住。启动 Hermes 之前先把每个 `FAIL` 修好。
-- `status` 显示库、整理路由、隐私级别，以及一行 `host: hermes`（入口、模式、会话和回合数）。
+- `status` 显示库、整理路由、预设，以及一行 `host: hermes`（入口、模式、会话和回合数）。
 - `verify_installed.py` 用回环的桩模型和临时配置跑一遍已安装的 Hermes，不发真实模型请求。
 
 启动 Hermes 时把 `HERMES_HOME` 指向这个配置，例如 `HERMES_HOME="$VALISE_PROFILE" hermes gateway run`。
@@ -101,7 +104,7 @@ npx valise hermes bind --profile-dir "$VALISE_PROFILE" --entry telegram:CHAT_ID:
 export VALISE_STORE="$HOME/.valisememo/memory.db"
 export VALISE_COMPILE_API_KEY=...        # 整理模型的密钥；变量名随意
 npm link -w packages/core                # 把 valise 和 valised 放进 PATH
-valise setup                             # 整理模型和隐私级别（在终端里回答问题）
+valise setup                             # 预设和整理模型（在终端里回答问题）
 claude --plugin-dir "$PWD/packages/claude-code"
 valise doctor --db "$VALISE_STORE" && valise status
 ```

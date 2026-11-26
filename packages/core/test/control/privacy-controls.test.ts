@@ -1,15 +1,13 @@
-// M-priv-2: the user controls privacy: `tier`, `approve`, `privacy show`, the config file, inspect filters
+// M-priv-2: the user controls privacy: `tier`, `approve`, inspect filters (the legacy config file was retired in C3)
 // (docs/06 §6.2). Invented content.
 
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { runCli } from '../../src/control/cli.ts';
-import { loadEffectiveConfig } from '../../src/control/config-file.ts';
-import { ConfigError } from '../../src/retrieve/config.ts';
 import { type Db } from '../../src/store/db.ts';
 import { saveSnapshot } from '../../src/store/injections.ts';
 import { createItem, getItem, updateItem } from '../../src/store/items.ts';
@@ -139,80 +137,6 @@ describe('M-priv-2 valise approve', () => {
     let hits = 0;
     for (const f of [s.path, `${s.path}-wal`, `${s.path}-shm`]) if (existsSync(f)) for (const m of ['Hobart', '焦虑']) hits += readFileSync(f).includes(Buffer.from(m)) ? 1 : 0;
     assert.equal(hits, 0);
-  });
-});
-
-describe('M-priv-2 config file and precedence', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'valise-cfg-'));
-  after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = (name: string, body: unknown, mode = 0o600) => {
-    const p = join(dir, name);
-    writeFileSync(p, typeof body === 'string' ? body : JSON.stringify(body));
-    chmodSync(p, mode);
-    return p;
-  };
-
-  test('defaults when no file and no env', () => {
-    const r = loadEffectiveConfig({ VALISE_CONFIG: join(dir, 'missing.json') });
-    assert.equal(r.config.privacy_mode, 'balanced');
-    assert.equal(r.config.model_location, 'cloud');
-    assert.equal(r.sources.privacy_mode, 'default');
-    assert.equal(r.sources.privacy.health, 'preset');
-    assert.equal(r.fileExists, false);
-  });
-
-  test('file over default, env over file, per key and per category', () => {
-    const p = file('a.json', { privacy_mode: 'local', model_location: 'local', privacy: { health: 'private', money: 'ask' } });
-    const f = loadEffectiveConfig({ VALISE_CONFIG: p });
-    assert.deepEqual([f.config.privacy_mode, f.sources.privacy_mode], ['local', 'file']);
-    assert.deepEqual([f.config.privacy.health, f.sources.privacy.health], ['private', 'file']);
-    assert.equal(f.sources.privacy.trauma, 'preset');
-    const e = loadEffectiveConfig({ VALISE_CONFIG: p, VALISE_PRIVACY_MODE: 'strict', VALISE_PRIVACY: 'health=open' });
-    assert.deepEqual([e.config.privacy_mode, e.sources.privacy_mode], ['strict', 'env']);
-    assert.deepEqual([e.config.model_location, e.sources.model_location], ['local', 'file']);
-    assert.deepEqual([e.config.privacy.health, e.sources.privacy.health], ['open', 'env']);
-    assert.deepEqual([e.config.privacy.money, e.sources.privacy.money], ['ask', 'file']);
-  });
-
-  test('invalid values, unknown keys and bad JSON fail loudly, naming the file', () => {
-    assert.throws(() => loadEffectiveConfig({ VALISE_CONFIG: file('b.json', { privacy_mode: 'paranoid' }) }), (e: Error) => e instanceof ConfigError && /b\.json/.test(e.message));
-    assert.throws(() => loadEffectiveConfig({ VALISE_CONFIG: file('c.json', { privacy: { health: 'secret' } }) }), ConfigError);
-    assert.throws(() => loadEffectiveConfig({ VALISE_CONFIG: file('d.json', { timezone: 'UTC' }) }), /unknown key "timezone"/);
-    assert.throws(() => loadEffectiveConfig({ VALISE_CONFIG: file('e.json', '{ privacy_mode: local') }), /not valid JSON/);
-    assert.throws(() => loadEffectiveConfig({ VALISE_CONFIG: join(dir, 'missing.json'), VALISE_MODEL_LOCATION: 'edge' }), ConfigError);
-  });
-
-  test('privacy environment entries reject extra equals without exposing their values', async () => {
-    const path = join(dir, 'missing.json');
-    const env = { VALISE_CONFIG: path, VALISE_PRIVACY: 'health=open=private' };
-    const valid = loadEffectiveConfig({ VALISE_CONFIG: path, VALISE_PRIVACY: ' , health = open , , money = private, ' });
-    assert.equal(valid.levels.health, 'open');
-    assert.equal(valid.levels.money, 'private');
-    assert.throws(() => loadEffectiveConfig(env), ConfigError);
-    const result = await cli(undefined, ['privacy', 'show'], env);
-    assert.equal(result.code, 1);
-    assert.match(result.err, /VALISE_PRIVACY/);
-    assert.doesNotMatch(result.out + result.err, /health|open|private/);
-  });
-
-  test('a file readable by others is a warning, not an error', () => {
-    const r = loadEffectiveConfig({ VALISE_CONFIG: file('f.json', { privacy_mode: 'local' }, 0o644) });
-    assert.equal(r.config.privacy_mode, 'local');
-    assert.match(r.warnings.join('\n'), /0644.*0600/);
-  });
-
-  test('valise privacy show prints effective values with their origin', async () => {
-    const p = file('g.json', { privacy: { health: 'open' } });
-    const r = await cli(undefined, ['privacy', 'show'], { VALISE_CONFIG: p, VALISE_MODEL_LOCATION: 'local' });
-    assert.equal(r.code, 0, r.err);
-    assert.match(r.out, /privacy_mode\s+balanced\s+\(default\)/);
-    assert.match(r.out, /model_location\s+local\s+\(env\)/);
-    assert.match(r.out, /health\s+open\s+\(file\)/);
-    assert.match(r.out, /money\s+private\s+\(preset balanced\)/);
-    assert.ok(r.out.includes(p));
-    const bad = await cli(undefined, ['privacy', 'show'], { VALISE_CONFIG: file('h.json', { privacy_mode: 'x' }) });
-    assert.equal(bad.code, 1);
-    assert.match(bad.err, /privacy_mode/);
   });
 });
 

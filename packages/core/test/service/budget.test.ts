@@ -99,7 +99,9 @@ test('invalid budgets are rejected with a clear message', () => {
 });
 
 test('defaults are unchanged when budgets is absent, and status lists only non-default budgets', () => {
-  assert.deepEqual(resolveBudgets({}), { profile_tokens: 800, turn_tokens: 1500, standing_tokens: 300, max_chars: 9500 });
+  assert.deepEqual(resolveBudgets({}), { profile_tokens: 800, turn_tokens: 1500, standing_tokens: 300, max_chars: 9500, care_tokens: 150 });
   assert.deepEqual(budgetStatusLines({}), []);
-  assert.deepEqual(budgetStatusLines({ budgets: { turn_tokens: 1500, profile_tokens: 0 } }), ['profile_tokens 0 (default 800)']);
+  assert.deepEqual(budgetStatusLines({ budgets: { turn_tokens: 1500, profile_tokens: 0 } }), ['profile_tokens 0 (preset 800)']);
+  assert.deepEqual(resolveBudgets({ preset: 'light' }), { profile_tokens: 500, turn_tokens: 1000, standing_tokens: 300, max_chars: 9500, care_tokens: 100 });
+  assert.deepEqual(budgetStatusLines({ preset: 'light' }), [], 'a preset is not an override');
 });

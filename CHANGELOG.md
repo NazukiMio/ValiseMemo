@@ -10,6 +10,18 @@
 - Two hosts starting the service at the same moment get one service: the store lock is written atomically and a
   starting owner is waited for, not taken over. Schema migrations run in one transaction. A store left half-migrated by
   the old race (it would not open: `duplicate column name`) is repaired the next time it opens.
+- **Presets** replace the privacy levels: `warm` (default), `careful` and `light`, chosen in `valise setup` or with
+  `valise preset <name>` (logged). A preset sets how private memories reach the assistant, the care area, the cue and
+  use passes, the profile and turn budgets and the forget mode (the forget mode takes effect with the notebook, below).
+  Explicit `valise.json` keys still win and `valise status` lists them. `valise privacy show` now describes the real
+  settings (it used to show the old "standard: only when you bring it up" table, which no longer matched the behaviour),
+  and `valise privacy explain` shows where each kind of memory goes. `valise privacy set` and the global
+  `~/.valisememo/config.json` / `VALISE_PRIVACY*` settings are gone.
+- `valise setup` asks two questions on the default path (preset, compile endpoint or later).
+- `valise --help` lists eight everyday commands; `valise help advanced` lists the rest.
+- The care area alternates conditions (health, trauma) with boundaries and directives and skips a line that does not
+  fit instead of stopping, so a run of instructions no longer crowds out a condition such as depression. Budget stays
+  150 tokens (warm); `budgets.care_tokens` sets it.
 - The service socket for a long store path now lives in `~/.valisememo/run/` (0700). A socket directory that is a
   symlink, belongs to another user, or (for the shared directories) is open to others is refused, and a client never
   talks to a socket another user owns.

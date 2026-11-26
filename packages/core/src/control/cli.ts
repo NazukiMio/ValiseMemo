@@ -7,12 +7,10 @@ import type { ForgetResult } from '../store/forget.ts';
 import { listItems, showItem, listInjections, getInjection, currentProfile, listQueue, type ItemSummary } from './inspect.ts';
 import { frozenProfile, PROFILE_DIRTY } from '../compile/profile.ts';
 import { approveItem, getItem, updateItem, type Visibility } from '../store/items.ts';
-import { loadEffectiveConfig } from './config-file.ts';
-import { PRIVACY_CATEGORIES } from '../retrieve/config.ts';
 import { localParts } from '../retrieve/time.ts';
 import { validateTimezone } from '../retrieve/config.ts';
 import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
-import { privacySet, privacyShowService, serviceSetup, serviceStatus } from './service-cli.ts';
+import { presetCommand, privacyExplain, privacySet, privacyShowService, serviceSetup, serviceStatus } from './service-cli.ts';
 import { iamCli, IamUsageError } from './iam-cli.ts';
 import { migrateCli, intakeCli, MigrateUsageError } from './migrate-cli.ts';
 import { runDoctor, formatDoctor, doctorExitCode } from './doctor.ts';
@@ -34,30 +32,35 @@ export interface CliIo {
   env: Record<string, string | undefined>;
 }
 
-export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (store path: --db, VALISE_DB or VALISE_STORE)
+export const USAGE = `Usage: valise [--db <path>] <command>      (store path: --db, VALISE_DB or VALISE_STORE)
 
-  setup                                              interactive: compile model and privacy level (run in a terminal)
-  status                                             daemon, store, compile config, privacy level, degraded mode
-  doctor [--profile <hermes profile dir>]            can this machine run it? pass/fail per check with a fix hint (exit 1 on a failure)
-  privacy show                                       the store's privacy level and the three levels' trade-offs
-  privacy set open|standard|strict                   change the level (logged); levels not enforceable yet are refused
+Everyday:
+  setup                          choose a preset and the compile model (run in a terminal)
+  status                         is it running, what is set, what is degraded
+  preset [warm|careful|light]    show the presets, or switch (logged)
+  privacy show | explain         what the current settings do; where each kind of memory goes
+  inspect items [--text T]       what it remembers about you
+  inspect injections [--limit N] what it showed the assistant, turn by turn
+  forget item <item_id> [--yes]  forget one memory (shows what goes first)
+  doctor                         can this machine run it? (exit 1 on a failure)
+
+More commands: valise help advanced`;
+
+export const ADVANCED_USAGE = `Advanced (valise [--db <path>] [--tz <zone>] <command>):
+
   mcp                                                stdio MCP server (memory_search, memory_remember, memory_forget)
-
-  inspect items [--partition P] [--kind K] [--status S] [--text T] [--limit N]
+  inspect items [--partition P] [--kind K] [--status S] [--text T] [--visibility open|private|sealed] [--limit N]
   inspect item <item_id>
-  inspect injections [--session S] [--limit N]
   inspect injection <injection_id>
   inspect profile
   inspect queue
-  inspect items --visibility open|private|sealed     (filter; non-open items are marked in the list)
   tier <item_id> open|private|sealed [--dry-run]     change where a memory may show up (06 §6.2)
   approve <item_id> [--tier open|private|sealed]     confirm a pending candidate (strict mode)
   approve --all-pending [--yes]                      confirm every pending candidate, after a list
-  privacy show (no store)                            effective legacy privacy settings and where each comes from
-  forget item <item_id> [--yes]
   forget record <record_id>... [--yes]
   forget range [--from TIME] [--to TIME] [--yes]     (from inclusive, to exclusive)
   export [<dir>]                                     (no dir: JSON to stdout)
+  doctor [--profile <hermes profile dir>]            also check a Hermes profile
   migrate pack --agent A --messages F [--cron F] [--memory PATH]... [--failures F] --out DIR
                                                      write a migrate/v1 export directory (redacted by fixed rules)
   migrate import <dir> --dry-run                     counts, redaction hits, estimated compile and cue calls, a confirm token
@@ -71,10 +74,11 @@ export const USAGE = `Usage: valise [--db <path>] [--tz <zone>] <command>      (
   iam simulate <principal> <action> <item_id> [--surface S] [--topical] [--owner-proof proved|unproved|none]
                [--frame-blocks] [--strict-cloud] [--local] [--marked-source]   the decision and matching statements
 
+Every setting a preset makes can also be set in valise.json next to the store (privacy.main_policy, compile.cues,
+compile.use, budgets.*, forget.mode); an explicit key wins over the preset.
+
 TIME is epoch seconds, YYYY-MM-DD (start of that day) or YYYY-MM-DDTHH:MM[:SS] (local time), both in
---tz, else VALISE_TZ, else the system time zone; or an ISO date-time with Z or +HH:MM (that instant).
-Exit codes: 0 ok, 1 error or aborted, 2 nothing matched.
-`;
+--tz, else VALISE_TZ, else the system time zone; or an ISO date-time with Z or +HH:MM (that instant).`;
 
 class UsageError extends Error {}
 
@@ -164,7 +168,11 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
       io.out(USAGE);
       return values.help ? EXIT_OK : EXIT_ERROR;
     }
-    if (!['inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'doctor', 'setup', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
+    if (cmd === 'help') {
+      io.out(sub === 'advanced' ? ADVANCED_USAGE : USAGE);
+      return EXIT_OK;
+    }
+    if (!['preset', 'inspect', 'forget', 'export', 'tier', 'approve', 'privacy', 'status', 'doctor', 'setup', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
     const storeArg = values.db ?? io.env.VALISE_DB ?? io.env.VALISE_STORE;
     if (cmd === 'migrate' || cmd === 'intake') {
       try {
@@ -181,14 +189,13 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
     }
     const sio = { out: io.out, err: io.err, env: io.env, ask: io.ask ?? (async () => '') };
     if (cmd === 'setup') return await serviceSetup(storeArg, sio);
-    if (cmd === 'privacy' && sub === 'set') {
-      if (!storeArg) throw new UsageError('privacy set needs a store: pass --db <path> or set VALISE_DB');
-      return privacySet(storeArg, rest[0], sio);
-    }
-    // Settings need no store (M-priv-2); with a store, the service level comes first.
-    if (cmd === 'privacy') {
-      if (sub === 'show' && storeArg && existsSync(storeArg)) privacyShowService(storeArg, sio);
-      return privacyShow(io, sub);
+    if (cmd === 'privacy' || cmd === 'preset') {
+      if (!storeArg) throw new UsageError(`${cmd} needs a store: pass --db <path> or set VALISE_DB`);
+      if (cmd === 'preset') return await presetCommand(storeArg, sub, sio);
+      if (sub === 'set') return privacySet(storeArg, rest[0], sio);
+      if (sub === 'show') return privacyShowService(storeArg, sio);
+      if (sub === 'explain') return privacyExplain(storeArg, sio);
+      throw new UsageError('privacy needs "show" or "explain"');
     }
     const path = storeArg;
     if (!path) throw new UsageError('no store given: pass --db <path> or set VALISE_DB');
@@ -300,22 +307,6 @@ async function approve(db: Db, io: CliIo, id: string | undefined, rest: string[]
     return a;
   });
   io.out(`${itemId}: candidate -> confirmed (user_confirmed), visibility ${after.visibility}\n`);
-  return EXIT_OK;
-}
-
-function privacyShow(io: CliIo, sub: string | undefined): number {
-  if (sub !== 'show') throw new UsageError('privacy needs "show" or "set <level>"');
-  const e = loadEffectiveConfig(io.env);
-  for (const w of e.warnings) io.err(`warning: ${w}\n`);
-  io.out(`config file: ${e.path}${e.fileExists ? '' : ' (not present; defaults apply)'}\n`);
-  io.out(`privacy_mode    ${e.config.privacy_mode}   (${e.sources.privacy_mode})\n`);
-  io.out(`model_location  ${e.config.model_location}   (${e.sources.model_location})\n`);
-  io.out('categories:\n');
-  for (const c of PRIVACY_CATEGORIES) {
-    const src = e.sources.privacy[c] === 'preset' ? `preset ${e.config.privacy_mode}` : e.sources.privacy[c];
-    io.out(`  ${c.padEnd(9)} ${e.levels[c].padEnd(8)} (${src})\n`);
-  }
-  io.out('Edit the config file (or VALISE_PRIVACY_MODE / VALISE_MODEL_LOCATION / VALISE_PRIVACY) to change these.\n');
   return EXIT_OK;
 }
 

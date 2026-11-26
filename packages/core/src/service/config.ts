@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import type { ModelLocation } from '../retrieve/config.ts';
 import { resolveEmbedding, type EmbeddingConfig } from '../retrieve/embedding.ts';
 import { MAIN_POLICIES, type MainPolicy } from '../iam/builtin.ts';
+import { isPresetName, PRESET_NAMES, resolvePreset, type ForgetMode } from './presets.ts';
 
 export const SERVICE_CONFIG_FILE = 'valise.json';
 
@@ -83,6 +84,10 @@ export interface ServicePrivacyConfig {
 }
 
 export interface ServiceConfig {
+  /** C3: warm (default), careful or light; sets main_policy, care area, cues, use pass, budgets and forget mode. Explicit keys win. */
+  preset?: string;
+  /** C5: what forget does by default: keepsake (the user-only notebook) or simple (purge). The preset decides when absent. */
+  forget?: { mode?: ForgetMode };
   compile?: CompileRouteConfig;
   /** Per-agent options, keyed by the `agent` given to session.open. */
   agents?: Record<string, AgentOptions>;
@@ -114,6 +119,8 @@ export interface Budgets {
   turn_tokens: number;
   standing_tokens: number;
   max_chars: number;
+  /** The resident private care area (care policy). */
+  care_tokens: number;
 }
 
 export interface ResolvedAgentOptions {
@@ -154,11 +161,12 @@ export const BUDGETS = {
   max_chars: 9500,
   /** Standing instructions get their own slice inside turn_tokens. */
   standing_tokens: 300,
+  care_tokens: 150,
 } as const;
 
 /** Claude Code caps additionalContext at 10,000 characters; max_chars may not exceed this. */
 export const MAX_CHARS_LIMIT = 9500;
-const BUDGET_KEYS = ['profile_tokens', 'turn_tokens', 'standing_tokens', 'max_chars'] as const;
+const BUDGET_KEYS = ['profile_tokens', 'turn_tokens', 'standing_tokens', 'max_chars', 'care_tokens'] as const;
 
 /** Throws a clear message for an invalid `budgets` value. */
 export function validateBudgets(b: unknown, where = 'budgets'): void {
@@ -172,16 +180,32 @@ export function validateBudgets(b: unknown, where = 'budgets'): void {
   if (mc !== undefined && mc > MAX_CHARS_LIMIT) throw new Error(`${where}.max_chars: ${mc} exceeds the limit of ${MAX_CHARS_LIMIT}`);
 }
 
-/** Defaults overlaid with the configured budgets. */
+/** The preset's budgets, overlaid with the configured ones. */
 export function resolveBudgets(cfg: ServiceConfig): Budgets {
   validateBudgets(cfg.budgets);
-  return { ...BUDGETS, ...cfg.budgets };
+  return { ...presetBudgets(cfg.preset), ...cfg.budgets };
 }
 
-/** `valise status` lines for budgets that differ from the default. */
+function presetBudgets(preset: string | undefined): Budgets {
+  const v = resolvePreset({ ...(preset !== undefined && { preset }) }).values;
+  return { ...BUDGETS, profile_tokens: v.profile_tokens, turn_tokens: v.turn_tokens, care_tokens: v.care_tokens };
+}
+
+/** `valise status` lines for budgets that valise.json sets away from the preset. */
 export function budgetStatusLines(cfg: ServiceConfig): string[] {
   const b = resolveBudgets(cfg);
-  return BUDGET_KEYS.filter((k) => b[k] !== BUDGETS[k]).map((k) => `${k} ${b[k]} (default ${BUDGETS[k]})`);
+  const base = presetBudgets(cfg.preset);
+  return BUDGET_KEYS.filter((k) => b[k] !== base[k]).map((k) => `${k} ${b[k]} (preset ${base[k]})`);
+}
+
+/** The cue pass runs when the preset or an explicit `compile.cues` says so. */
+export function effectiveCues(cfg: ServiceConfig): boolean {
+  return resolvePreset(cfg).values.cues;
+}
+
+/** The use pass runs when the preset or an explicit `compile.use` says so. */
+export function effectiveUse(cfg: ServiceConfig): boolean {
+  return resolvePreset(cfg).values.use;
 }
 
 export function serviceConfigPath(storePath: string): string {
@@ -196,6 +220,10 @@ export function loadServiceConfig(storePath: string): ServiceConfig {
   validateBudgets((parsed as ServiceConfig).budgets, `${path}: budgets`);
   validateCompileRoute((parsed as ServiceConfig).compile, `${path}: compile`);
   validatePrivacy(parsed as ServiceConfig, path);
+  const preset = (parsed as ServiceConfig).preset;
+  if (preset !== undefined && !isPresetName(preset)) throw new Error(`${path}: preset: must be one of ${PRESET_NAMES.join(', ')}, got ${JSON.stringify(preset)}`);
+  const fm = (parsed as ServiceConfig).forget?.mode;
+  if (fm !== undefined && fm !== 'keepsake' && fm !== 'simple') throw new Error(`${path}: forget.mode: must be keepsake or simple, got ${JSON.stringify(fm)}`);
   if ((parsed as ServiceConfig).embedding !== undefined) resolveEmbedding((parsed as ServiceConfig).embedding, `${path}: embedding`);
   const mc = (parsed as ServiceConfig).migrate?.max_calls;
   if (mc !== undefined && (!Number.isInteger(mc) || mc < 0)) throw new Error(`${path}: migrate.max_calls must be a whole number >= 0`);
@@ -217,7 +245,7 @@ export function agentOptions(cfg: ServiceConfig, agent: string): ResolvedAgentOp
   const loc = o.model_location ?? 'cloud';
   if (loc !== 'local' && loc !== 'cloud') throw new Error(`model_location for ${agent}: must be local or cloud`);
   validatePrivacy(cfg);
-  return { model_location: loc, empty_time_line: o.empty_time_line ?? false, main_policy: o.main_policy ?? cfg.privacy?.main_policy ?? DEFAULT_MAIN_POLICY };
+  return { model_location: loc, empty_time_line: o.empty_time_line ?? false, main_policy: o.main_policy ?? resolvePreset(cfg).values.main_policy };
 }
 
 /** Compile is on only when base_url, model and api_key_env are all set (P1 sheet §3). */

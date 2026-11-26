@@ -293,7 +293,7 @@ export class MemoryService {
     let ids = p.profileItemIds;
     let careIds: string[] = [];
     if (this.#mainPolicy(prev.agent) === 'care' && !this.#strictCloud(prev.agent)) {
-      const care = selectCare(this.db, mainPrincipal('care'), now);
+      const care = selectCare(this.db, mainPrincipal('care'), now, this.budgets.care_tokens);
       profile = withCare(profile, careText(care));
       careIds = care.items.map((i) => i.item_id);
       ids = [...ids, ...careIds];
