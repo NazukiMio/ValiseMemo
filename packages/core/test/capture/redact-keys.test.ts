@@ -80,9 +80,10 @@ test('fix-4: non-secret parts of a line survive (query string, docker PATH, Bear
 // ---- redactDeep (06 §6.2 "records.meta 的深层规则") ----
 
 test('fix-4 deep: numbers are checked as strings, with their key as card context', () => {
-  const { value } = redactDeep({ card_number: 4111111111111111, ticket: 4111111111111111, count: 12, max_tokens: 4096 }) as { value: Record<string, unknown> };
-  assert.equal(typeof value.card_number, 'string');
-  assert.match(String(value.card_number), /\[REDACTED:/);
+  const { value } = redactDeep({ credit_card_number: 4111111111111111, card_number: 4111111111111111, ticket: 4111111111111111, count: 12, max_tokens: 4096 }) as { value: Record<string, unknown> };
+  assert.equal(typeof value.credit_card_number, 'string');
+  assert.match(String(value.credit_card_number), /\[REDACTED:/);
+  assert.equal(value.card_number, 4111111111111111, 'card_number alone does not name a bank card');
   assert.equal(value.ticket, 4111111111111111);
   assert.equal(value.count, 12);
   assert.equal(value.max_tokens, 4096);

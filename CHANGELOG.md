@@ -39,7 +39,7 @@
   ASCII ones, and Chinese-quoted Chinese text (`密码是：“忘了”`) is no value. A
   password written in prose (`我的密码是 …`, `my password is …`), a bare PIN, a seed phrase and a passport number are
   kept as written: the host already has them. A card number is masked only right after a bank-card word (银行卡, 信用卡,
-  credit card, Visa …): a phone IMEI, a ticket, membership or canteen-card number and an order number that pass Luhn by
+  credit/debit/bank card, Visa …; "card number" alone is not one): a phone IMEI, a ticket, membership or canteen-card number and an order number that pass Luhn by
   chance are kept, so the assistant can still look them up.
 - The service socket for a long store path now lives in `~/.valisememo/run/` (0700). A socket directory that is a
   symlink, belongs to another user, or (for the shared directories) is open to others is refused, and a client never

@@ -200,10 +200,11 @@ export function redactDeep(input: unknown): { value: unknown; hits: Record<strin
 }
 
 // A Luhn-valid number is not a card by itself: one random number in ten passes, and IMEIs always do. So a card number is
-// masked only right after a bank-card word (at most 6 other characters, no digits, in between). A membership, canteen
-// or transit card ("会员卡号", "饭卡") is not a bank card.
+// masked only right after a bank-card word (at most 6 other characters, no digits, in between). A membership, canteen,
+// transit, SIM or library card ("会员卡号", "饭卡", "SIM card number") is not a bank card.
+// English must name the bank card too: "card number" alone is also a membership, SIM or library card.
 const CARD_CONTEXT =
-  /(?:银行卡|信用卡|借记卡|储蓄卡|贷记卡|银联|card[ _-]?(?:number|num|no)|credit[ _-]?card|debit[ _-]?card|visa|master[ _-]?card|amex|american express|unionpay)[^\d]{0,6}$/i;
+  /(?:银行卡|信用卡|借记卡|储蓄卡|贷记卡|银联|\b(?:credit|debit|bank)[ _-]?card(?:[ _-]?(?:number|num|no)(?![a-z]))?|\b(?:visa|master[ _-]?card|amex|american express|unionpay)(?![a-z]))[^\d]{0,6}$/i;
 
 /** Luhn plus a bank-card word right before it. */
 function cardNumber(raw: string, ctx: MatchContext): boolean {

@@ -205,6 +205,7 @@ test('false-positive rates on long numbers', (t) => {
   const uniform16 = Array.from({ length: N }, () => digits(rnd, 16));
   const uniform18 = Array.from({ length: N }, () => digits(rnd, 18));
   const ctx = (s: string) => `message ${s} received`;
+  const nearCard = (s: string) => `membership card number ${s}，饭卡 ${s}`;
 
   const rates = {
     'ms timestamp (13 digits)': rate(timestamps, ctx),
@@ -212,6 +213,7 @@ test('false-positive rates on long numbers', (t) => {
     'uniform 19 digits': rate(uniform19, ctx),
     'uniform 16 digits': rate(uniform16, ctx),
     'uniform 18 digits (cn-id path)': rate(uniform18, ctx),
+    'uniform 16 digits after a non-bank card word': rate(uniform16, nearCard),
   };
   for (const [k, v] of Object.entries(rates)) t.diagnostic(`FP ${k}: ${(v * 100).toFixed(2)}% of ${N}`);
 
@@ -221,6 +223,7 @@ test('false-positive rates on long numbers', (t) => {
   // Without a bank-card word no long number is a card (was ~4.4% before the card rule was narrowed).
   assert.equal(rates['uniform 19 digits'], 0);
   assert.equal(rates['uniform 16 digits'], 0);
+  assert.equal(rates['uniform 16 digits after a non-bank card word'], 0);
 });
 
 test('true-positive rates on generated valid numbers', (t) => {
@@ -297,14 +300,18 @@ test('injection rendered text and snapshot content are redacted', () => {
 
 test('card number: masked only right after a bank-card word', () => {
   for (const s of ['银行卡号 4111111111111111', '信用卡：4532015112830366', '我的招商银行信用卡卡号是 5555555555554444',
-    'card number 4111 1111 1111 1111', 'Visa 4111-1111-1111-1111']) assertRedacted(s, 'card-number', '1111');
+    'my credit card number is 4111 1111 1111 1111', 'bank card: 4111111111111111', 'Visa 4111-1111-1111-1111', 'VISA卡 4111111111111111',
+    'debit-card 4111-1111-1111-1111']) assertRedacted(s, 'card-number', '1111');
   assertKept('信用卡 4111111111111112'); // Luhn miss
 });
 
 test('card number: a Luhn-valid number that is not a bank card is kept (IMEI, tickets, membership and canteen cards)', () => {
   for (const s of ['售后让我报手机 IMEI，359361464182842，帮我记一下', '报修工单 5405075643285457，师傅明天来', '4111111111111111',
     '我的健身房会员卡号 4111111111111111，续费时要报', '饭卡丢了，卡上印的号是 4111111111111111', '银行卡寄到了，快件号 4111111111111111',
-    '订单号 4111111111111111 还没发货', '昨天买的那件外套，单子是 4463864260970630092', 'No. 4532015112830366']) assertKept(s);
+    '订单号 4111111111111111 还没发货', '昨天买的那件外套，单子是 4463864260970630092', 'No. 4532015112830366',
+    'membership card number 4111111111111111', 'gym membership card no. 4111111111111111', 'my SIM card number is 8986001234567890120',
+    'library card number 21111000123455', 'transit card no 4111111111111111', 'card nothing 4111111111111111',
+    'I discard nothing 4111111111111111', 'improvisation 4111111111111111']) assertKept(s);
 });
 
 test('C5 review: a strict separator keeps itself and masks only the value', () => {
