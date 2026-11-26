@@ -43,7 +43,7 @@ CREATE TABLE records (
 CREATE VIRTUAL TABLE records_fts USING fts5(content, content='records', content_rowid='rowid');
 ```
 
-- 密码、密钥、证件号等**在写入前打码**，数据库中不存在明文（见 [06 §6.2](06_privacy_security.md#62-数据处理规则)）。
+- 形态确定的密钥、凭证、身份证号和卡号**在写入前打码**，数据库中不存这些明文；口语里写出的密码按最小原则保留（见 [06 §6.2](06_privacy_security.md#62-数据处理规则)）。
 - `trust` 由 `source` 决定，不由内容决定。
 
 ## 4.3 暂存指令（Staging）

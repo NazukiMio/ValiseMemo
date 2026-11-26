@@ -69,8 +69,6 @@ test('bare pwd is not a key name; pwd= in structured meta still is', () => {
   assert.deepEqual(redactDeep({ DB_PWD: 'hunter2hunter2' }).value, { DB_PWD: '[REDACTED:secret-value]' });
 });
 
-// ---- English separators ----
-
 // ---- Minimal rule set (2026-11-26): a secret written in prose is kept by design ----
 
 test('prose, spaced, PIN, seed-phrase and passport forms are kept: only certain shapes are masked', () => {
@@ -78,6 +76,33 @@ test('prose, spaced, PIN, seed-phrase and passport forms are kept: only certain 
   for (const s of ['我的密码是 Tr0ub4dor&3', 'my password is hunter2', '我的密码是 123456', '验证码是 482913', '我的密码 Hunter2pass',
     'wifi password Kx9#mm2q', '银行卡取款密码 1234', 'PIN 0420', `助记词 ${words}`, '护照号码 E12345678',
     '密码 2025 版本', '帮我生成一个 RSA 密钥 2048 位', '用密钥 ~/.ssh/id_ed25519 登录', '密码是 12345 吗']) assertKept(s);
+});
+
+test('ordinary text near key words is kept', () => {
+  for (const s of ['帮我去查一下157392号文件', 'token ERC20 的合约地址', 'password reset 链接过期了', '护照号码在哪一页', '密码长度 8 位以上',
+    'pin 2 items to the top', '密码 2024 年改过一次', 'set api_key OPENAI_API_KEY', '我在用 password manager 管密码']) assertKept(s);
+});
+
+test('chat separators 是： 为： is: ＝ mask only the value; the words after it stay', () => {
+  for (const [s, out] of [
+    ['我家wifi密码是：Abc12345别告诉别人', '我家wifi密码是：[REDACTED:secret-value]别告诉别人'],
+    ['密码是：abc123然后我就登录了', '密码是：[REDACTED:secret-value]然后我就登录了'],
+    ['新密码为：Qw3rty!9记住了', '新密码为：[REDACTED:secret-value]记住了'],
+    ['密码是：abc12345。', '密码是：[REDACTED:secret-value]。'],
+    ['my password is: hunter2x', 'my password is: [REDACTED:secret-value]'],
+    ['密码＝abc12345', '密码＝[REDACTED:secret-value]'],
+  ] as const) assert.equal(redact(s).text, out);
+  for (const s of ['密码为：在抽屉里', 'the password is: 忘了', '密码是：忘了', '密码＝生日']) assertKept(s);
+});
+
+test('Chinese quotes: a quoted value is masked whole; quoted CJK text or punctuation is no value', () => {
+  for (const [s, out] of [
+    ['WiFi 密码是：“Abc 12345”', 'WiFi 密码是：“[REDACTED:secret-value]”'],
+    ['密码是：「my pass word」', '密码是：「[REDACTED:secret-value]」'],
+    ['密码为：『Qw3 rty!9』', '密码为：『[REDACTED:secret-value]』'],
+    ['password ＝ “hunter2 two”', 'password ＝ “[REDACTED:secret-value]”'],
+  ] as const) assert.equal(redact(s).text, out);
+  for (const s of ['密码是：“忘了”', '密码是：「忘了」', '密码是：（不告诉你）', '密码＝“生日”', '密码是：。。。。']) assertKept(s);
 });
 
 test('english natural separator keeps plain words', () => {
@@ -287,5 +312,8 @@ test('C5 review: long runs of whitespace or key prefixes stay fast (no quadratic
   redact('密码' + ' '.repeat(40000) + 'x');
   redact('password' + '\t'.repeat(40000) + ': x');
   redact('a_'.repeat(20000) + 'password x');
+  redact('密码' + ' '.repeat(40000) + '是' + ' '.repeat(40000) + 'x');
+  redact('password is '.repeat(10000));
+  redact('密码：“' + 'a'.repeat(80000));
   assert.ok(Date.now() - t < 500, `${Date.now() - t} ms`);
 });

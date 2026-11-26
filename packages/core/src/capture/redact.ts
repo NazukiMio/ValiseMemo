@@ -20,7 +20,7 @@ interface MatchContext {
 interface Rule {
   name: string;
   re: RegExp;
-  /** Return false to keep the match (placeholder, checksum miss, plain word). */
+  /** Return false to keep the match (checksum or context miss). */
   accept?: (value: string, ctx: MatchContext) => boolean;
   /** Keep capture group 1 (key name and separator) and only redact the rest. */
   keepPrefix?: boolean;
@@ -43,11 +43,17 @@ const KEY_NAMES = String.raw`(?:${KEY_EN}|密码|口令|密钥|验证码)`;
 
 const CJK = String.raw`\u3400-\u9fff\uf900-\ufaff`;
 
-/** Strict-separator value: quoted runs to the closing quote; unquoted stops at space, quote , ; & */
+// An unquoted value ends at whitespace, quotes , ; & and at CJK text or CJK/fullwidth punctuation, so the words after
+// it stay ("密码是：abc123然后我就登录了" keeps "然后我就登录了").
+const BARE_VALUE = String.raw`[^\s"'\x60,;&\u3000-\u303f\uff00-\uffef${CJK}“”「」『』]+`;
+
+/** Strict-separator value: quoted runs to the closing quote; a value that starts with CJK text is no value. */
 function strictValue(groups: (string | undefined)[], tag: string): string | undefined {
-  const [, prefix = '', key = '', open = '', quoted, bare] = groups;
-  const value = quoted ?? bare ?? '';
+  const [, prefix = '', key = '', asciiOpen, asciiQuoted, cjkOpen, cjkQuoted, bare] = groups;
+  const open = asciiOpen ?? cjkOpen ?? '';
+  const value = asciiQuoted ?? cjkQuoted ?? bare ?? '';
   if (value.length < 4 || PLACEHOLDER_VALUE.test(value)) return undefined;
+  if (new RegExp(`^[${CJK}]`).test(value)) return undefined;
   // 06 §6.2: a token count is not a token (token: 1500, "max_tokens": 4096 never reach here as keys)
   if (/tokens?$/i.test(key) && /^\d{1,5}$/.test(value)) return undefined;
   return `${prefix}${open}${tag}`;
@@ -90,14 +96,14 @@ const RULES: Rule[] = [
   },
   {
     // Strict separators (config, logs, CLI, JSON, and 是：/ is: / ＝ in chat): redact the value unless it is a placeholder.
-    // Key may be followed by a closing quote ("password": …). A value that starts with a CJK character is
-    // no value ("密码：在便签上"). Bearer / Basic values were handled above and are not touched again.
+    // Key may be followed by a closing quote ("password": …). Quotes may be ASCII or “”「」『』. A value that starts with
+    // a CJK character is no value ("密码：在便签上", "密码是：“忘了”"). Bearer / Basic values were handled above and are not touched again.
     name: 'secret-value',
     re: new RegExp(
-      String.raw`((${KEY_NAMES})["'\x60]?\s*(?:(?:是|为|\bis\b)\s*)?[:=：＝]\s*)(?:(["'\x60])([^"'\x60\r\n]*)(?=\3)|(?!(?:bearer|basic)\s)(?![${CJK}])([^\s"'\x60,，;；&]+))`,
+      String.raw`((${KEY_NAMES})["'\x60]?\s*(?:(?:是|为|\bis\b)\s*)?[:=：＝]\s*)(?:(["'\x60])([^"'\x60\r\n]*)(?=\3)|([“「『])([^”」』\r\n]*)(?=[”」』])|(?!(?:bearer|basic)\s)(${BARE_VALUE}))`,
       'gi',
     ),
-    apply: (g, _ctx, tag) => strictValue([g[0], g[1], g[2], g[3], g[4], g[5]], tag),
+    apply: (g, _ctx, tag) => strictValue(g, tag),
   },
   {
     name: 'cn-id',
