@@ -46,7 +46,7 @@ test('preTurn: one user record (redacted), tick +1, one injection row with the r
   const { db } = freshStore();
   const s = sessionStart(db);
   const before = currentTick(db);
-  const r = preTurn(db, { session_id: s.session_id, text: '我的新密码是 Tr0ub4dor&3，帮我记一下', now: NOW, config: { timezone: 'Europe/Madrid' } });
+  const r = preTurn(db, { session_id: s.session_id, text: '我的新密码：Tr0ub4dor&3，帮我记一下', now: NOW, config: { timezone: 'Europe/Madrid' } });
   assert.equal(currentTick(db), before + 1);
   assert.equal(r.record.tick, before + 1);
   assert.equal(r.record.source, 'user');
@@ -95,8 +95,8 @@ test('preTurn never searches with a secret: recall runs on the redacted text', (
   const s = sessionStart(db);
   const u = preTurn(db, { session_id: s.session_id, text: 'remember Tr0ub4dor', now: NOW });
   createItem(db, { partition: 'user', kind: 'fact', gist: 'mentions Tr0ub4dor', source_type: 'user_stated', evidence: [u.record.record_id] });
-  const r = preTurn(db, { session_id: s.session_id, text: 'my password is Tr0ub4dor&3', now: NOW });
-  assert.match(r.record.content, /\[REDACTED:secret-phrase\]/);
+  const r = preTurn(db, { session_id: s.session_id, text: 'my password: Tr0ub4dor&3', now: NOW });
+  assert.match(r.record.content, /\[REDACTED:secret-value\]/);
   assert.doesNotMatch(r.rendered, /<recalled>/);
 });
 

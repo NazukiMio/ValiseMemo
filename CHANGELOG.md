@@ -33,9 +33,11 @@
   With `careful` and `light` (`simple`), forget deletes for good and asks first. `valise forget record|range` are now
   `valise delete record|range`. The forget output says `walResidue` (was `residueMayRemain`): it only ever meant the
   write-ahead log.
-- Redaction before write also catches a password or key after a plain space (`我的密码 Hunter2pass`), a PIN of 4 to 8
-  digits after its key (`取款密码 1234`) and a wallet seed phrase. A Luhn-valid number after "订单号", "order #" and the
-  like is kept so the assistant can still look it up.
+- Redaction is now minimal: it masks only shapes that are certain (known key prefixes, private keys, JWTs, URL and
+  header credentials, `key: value` / `key=value` including `密码是：` and `＝`, checksummed card and ID numbers). A
+  password written in prose (`我的密码是 …`, `my password is …`), a bare PIN, a seed phrase and a passport number are
+  kept as written: the host already has them. A Luhn-valid number after "订单号", "order #" and the like is kept so the
+  assistant can still look it up.
 - The service socket for a long store path now lives in `~/.valisememo/run/` (0700). A socket directory that is a
   symlink, belongs to another user, or (for the shared directories) is open to others is refused, and a client never
   talks to a socket another user owns.

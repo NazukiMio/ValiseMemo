@@ -25,7 +25,7 @@ in `test/retrieve/hybrid.test.ts`). Doctor prints PASS for node, node:sqlite, da
 **F1 Claude Code hook round trip (daemon autostart).**
 ```sh
 hook '{"hook_event_name":"SessionStart","session_id":"s1","source":"startup"}'
-hook '{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"以后推荐菜谱请避开花生。数据库密码是 Hunter2pass!，token: sk-ant-abcdefghijklmnopqrstuvwx，帮我查一下157392号文件"}'
+hook '{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"以后推荐菜谱请避开花生。数据库密码：Hunter2pass!，token: sk-ant-abcdefghijklmnopqrstuvwx，帮我查一下157392号文件"}'
 hook '{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"ls"}}'
 hook '{"hook_event_name":"Stop","session_id":"s1","last_assistant_message":"好的，以后避开花生。"}'
 hook '{"hook_event_name":"SessionEnd","session_id":"s1","reason":"exit"}'
@@ -41,8 +41,8 @@ for the first call, which starts the daemon).
 sqlite3 "$VALISE_STORE" "select role, content from records order by ts, tick"
 ```
 Expect: the password and the `sk-ant-` key read `[REDACTED:…]`; `157392号文件` is kept verbatim (false-positive guard).
-Known gap, not a failure today: e-mail and phone numbers are not masked live. Since C5 a spaced secret
-(`我的密码 Hunter2pass`) and a PIN after its key are masked.
+Known gap, not a failure today: e-mail and phone numbers are not masked live. By design (minimal rule set, 2026-11-26)
+a password in prose without a separator (`我的密码是 Hunter2pass`, `取款密码 1234`) is kept.
 
 **F3 Status and transparency.** `npx valise --db "$VALISE_STORE" status`, then `inspect injections --limit 5`.
 Expect: exit 0; `compile: off` with the reason; `preset: warm (default)`; `mode: degraded` lists compile off and lexical-only recall; the injection

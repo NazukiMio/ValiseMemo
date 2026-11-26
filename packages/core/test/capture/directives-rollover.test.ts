@@ -101,7 +101,7 @@ for (const text of DIRECTIVE_NO_MATCH) {
 
 test('directive text is the clause with the trigger, redacted', () => {
   assert.equal(detectDirective('今天好累。以后回答先给结论。谢谢')?.directive, '以后回答先给结论');
-  const d = detectDirective('记住，我的门禁密码是 Tr0ub4dor&3');
+  const d = detectDirective('记住，我的门禁密码：Tr0ub4dor&3');
   assert.ok(d);
   assert.doesNotMatch(d.directive, /Tr0ub4dor/);
 });

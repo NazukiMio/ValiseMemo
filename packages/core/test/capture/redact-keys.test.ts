@@ -32,7 +32,6 @@ const REDACT: [shape: string, input: string, secrets: string[]][] = [
   // Chinese chat (N4)
   ['zh', '密码是：abc12345', ['abc12345']],
   ['zh', '密码＝abc12345', ['abc12345']],
-  ['zh', 'WiFi 密码是 "Abc12345"', ['Abc12345']],
   ['zh', '我家wifi密码是：Abc12345，别告诉别人', ['Abc12345']],
   // numbers after strict separators stay redacted unless the key is a token count (N9)
   ['n9', 'password: 123456', ['123456']],
@@ -53,6 +52,8 @@ const KEEP: [shape: string, input: string][] = [
   ['zh', '密码是：忘了'],
   ['zh', '密码＝生日'],
   ['zh', '验证码是 6 位数'],
+  // minimal rule set (2026-11-26): no explicit separator, so prose is kept even when quoted
+  ['zh', 'WiFi 密码是 "Abc12345"'],
   ['cli', 'pwd: /home/mio'],
   ['url', 'https://example.com/search?q=token+limits&page=2'],
 ];

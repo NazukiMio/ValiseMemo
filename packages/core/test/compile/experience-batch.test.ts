@@ -227,7 +227,7 @@ test('archive handle and Chinese keywords center verbatim evidence within author
   const past = openSession(db);
   const before = '早晨先散步再买菜。'.repeat(70);
   const quote = '冰箱后面有一盒蓝灰色滤纸。\n我把它留给手冲用。';
-  const source = record(db, past, `${before}${quote}\n临时验证码是 482913。接着做其他事。`, 1);
+  const source = record(db, past, `${before}${quote}\n临时验证码：482913。接着做其他事。`, 1);
   const batch = prepareExperienceBatch(db)!;
   const written = applyExperienceBatch(db, batch, { changes: [replyChange('paper', '冰箱后面留了一盒手冲滤纸', source, quote)] });
   const item = getItem(db, written.created[0]!)!;

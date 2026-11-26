@@ -1,6 +1,10 @@
 // Pre-write redaction (06 §6.2 "redaction rules"): secrets, credentials, ID numbers, card numbers.
 // Redaction is irreversible, so both directions are tested: missed secrets and destroyed user text.
 // Regex-based, not semantic. Known gaps are listed in 06 §6.2. Not tunable by design.
+// Minimal by decision (2026-11-26): only shapes that are certain (known key prefixes, PEM, JWT, URL and header
+// credentials, key: value / key=value, checksummed card and ID numbers). A secret the user writes in prose
+// ("my password is …") is kept: the host already has it, and guessing rules cost more in false positives than
+// they save. A reported false positive removes or narrows a rule; it never adds an exception list.
 // Rules run top to bottom; each hit becomes [REDACTED:<rule>].
 
 export interface RedactionResult {
@@ -38,23 +42,6 @@ const KEY_EN =
 const KEY_NAMES = String.raw`(?:${KEY_EN}|密码|口令|密钥|验证码)`;
 
 const CJK = String.raw`\u3400-\u9fff\uf900-\ufaff`;
-
-// Keys strong enough for a value with no separator after them (secret-spaced, pin).
-const SPACED_KEY_EN =
-  String.raw`(?<![A-Za-z0-9])(?:(?:[A-Za-z0-9]+[_-]){0,4}(?:api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|passwd|password|passphrase)|(?:[A-Za-z0-9]+[_-]){1,4}pwd)(?![A-Za-z0-9])`;
-const SPACED_KEY_CJK = String.raw`(?:密码|口令|密钥|验证码)`;
-// After a spaced key these name where a secret is, not the secret: a path, an environment variable, an algorithm.
-const NOT_A_SECRET = new RegExp([
-  String.raw`^(?:~|\.{1,2})?\/[\w.\-/]+$`, // a path: ~/.ssh/id_ed25519, ./secrets/prod.pem, /etc/app.key
-  String.raw`^[A-Z][A-Z0-9_]*_(?:API_KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|PASS)$`, // a variable name: OPENAI_API_KEY
-  String.raw`^[a-z]+(?:[-_][a-z]+)+$`, // a lowercase compound word: field-name
-  String.raw`^(?:[Ss][Hh][Aa]|[Mm][Dd]|[Rr][Ss][Aa]|[Aa][Ee][Ss]|[Ee][Dd]|[Dd][Ee][Ss]|[Hh][Mm][Aa][Cc]|bcrypt|scrypt|pbkdf|argon)[-_]?\d*(?:id|i|d)?$`, // SHA256, argon2id
-].join('|'));
-
-// A natural-language value ends at whitespace, CJK characters, CJK/fullwidth punctuation, quotes or ,;
-const VALUE_CHAR = String.raw`[^\s\u3000-\u303f${CJK}\uff00-\uffef"'\x60,;]`;
-const QUOTE_OPEN = `"'\\x60“「`;
-const QUOTE_CLOSE = `"'\\x60”」`;
 
 /** Strict-separator value: quoted runs to the closing quote; unquoted stops at space, quote , ; & */
 function strictValue(groups: (string | undefined)[], tag: string): string | undefined {
@@ -102,53 +89,15 @@ const RULES: Rule[] = [
     keepPrefix: true,
   },
   {
-    // Strict separators (config, logs, CLI, JSON): redact the value unless it is a placeholder.
+    // Strict separators (config, logs, CLI, JSON, and 是：/ is: / ＝ in chat): redact the value unless it is a placeholder.
     // Key may be followed by a closing quote ("password": …). A value that starts with a CJK character is
     // no value ("密码：在便签上"). Bearer / Basic values were handled above and are not touched again.
     name: 'secret-value',
     re: new RegExp(
-      String.raw`((${KEY_NAMES})["'\x60]?\s*[:=：]\s*)(?:(["'\x60])([^"'\x60\r\n]*)(?=\3)|(?!(?:bearer|basic)\s)(?![${CJK}])([^\s"'\x60,，;；&]+))`,
+      String.raw`((${KEY_NAMES})["'\x60]?\s*(?:(?:是|为|\bis\b)\s*)?[:=：＝]\s*)(?:(["'\x60])([^"'\x60\r\n]*)(?=\3)|(?!(?:bearer|basic)\s)(?![${CJK}])([^\s"'\x60,，;；&]+))`,
       'gi',
     ),
     apply: (g, _ctx, tag) => strictValue([g[0], g[1], g[2], g[3], g[4], g[5]], tag),
-  },
-  {
-    // Natural-language separators (is / 是 / 为 / 是： / ＝): redact only values that look like credentials.
-    // A CJK character right after the separator means there is no value ("密码是什么"). An opening quote
-    // starts a quoted value that runs to the closing quote ("WiFi 密码是 \"Abc12345\"").
-    name: 'secret-phrase',
-    re: new RegExp(
-      String.raw`(${KEY_NAMES}\s*(?:\bis\b|是|为|＝)\s*[:：]?[ \t]*)(?:([${QUOTE_OPEN}])([^${QUOTE_CLOSE}\r\n]+)(?=[${QUOTE_CLOSE}])|(${VALUE_CHAR}+?)(?=[.!?]*(?:\s|[^\x00-\x7f]|["'\x60,;]|$)))`,
-      'gi',
-    ),
-    apply: (g, _ctx, tag) => {
-      const [, prefix = '', open = '', quoted, bare] = g;
-      const value = quoted ?? bare ?? '';
-      return looksLikeCredential(value) ? `${prefix}${open}${tag}` : undefined;
-    },
-  },
-  {
-    // C5: a strong key name, then only whitespace (none needed after a Chinese key), then a value that looks like a
-    // credential: "我的密码 Hunter2pass", "密码Hunter2pass", "password Hunter2pass". Bare token / auth / secret / pass
-    // are left out here: "token ERC20" and "auth OAuth2" are ordinary text.
-    name: 'secret-spaced',
-    re: new RegExp(String.raw`((?:${SPACED_KEY_EN}[ \t]{1,8}|${SPACED_KEY_CJK}[ \t]{0,8}))(?![:=：])(${VALUE_CHAR}+?)(?=[.!?]*(?:\s|[^\x00-\x7f]|["'\x60,;]|$))`, 'gi'),
-    apply: (g, _ctx, tag) => {
-      const [, prefix = '', value = ''] = g;
-      return looksLikeCredential(value) && !NOT_A_SECRET.test(value) ? `${prefix}${tag}` : undefined;
-    },
-  },
-  {
-    // C5: a PIN or a short numeric password, 4 to 8 digits, right after its key ("取款密码 1234", "PIN: 0420").
-    name: 'pin',
-    re: new RegExp(String.raw`((?:(?<![A-Za-z])pin(?:\s*code)?(?![A-Za-z])|PIN码|${SPACED_KEY_CJK})\s{0,8}(?:[:=：]|is|是|为)?\s{0,8})(\d{4,8})(?![\d.])(?![ \t]*(?:位(?!置)|次(?!要)|个(?!人)|bits?\b|times\b))(?<!(?:19|20)\d\d(?=[ \t]*(?:年|years?\b)))`, 'gi'),
-    keepPrefix: true,
-  },
-  {
-    // C5: a wallet seed phrase: its key, then 12 to 24 lowercase words.
-    name: 'seed-phrase',
-    re: /((?:seed phrase|recovery phrase|mnemonic|助记词|恢复短语|种子短语)\s*(?:(?:is|are|是|为)\s*)?[:：=]?\s*)((?:[a-z]{3,8}[ \t]+){11,23}[a-z]{3,8})(?![a-z])/gi,
-    keepPrefix: true,
   },
   {
     name: 'cn-id',
@@ -159,11 +108,6 @@ const RULES: Rule[] = [
     name: 'card-number',
     re: /(?<![0-9])(?:\d[ -]?){12,18}\d(?![0-9])/g,
     accept: cardNumber,
-  },
-  {
-    name: 'passport',
-    re: /((?:passport|护照)(?:\s*(?:no\.?|number|号码?))?\s*[:：]?\s*)([A-Z]{1,2}\d{6,9})\b/gi,
-    keepPrefix: true,
   },
 ];
 
@@ -245,20 +189,6 @@ export function redactDeep(input: unknown): { value: unknown; hits: Record<strin
     return v;
   };
   return { value: walk(input, undefined, false), hits };
-}
-
-/**
- * ≥ 6 chars and one of: letters + digits, a symbol, mixed case (an uppercase letter after the
- * first character, so a capitalized word is not enough), or digits only (PINs, numeric passwords).
- */
-function looksLikeCredential(v: string): boolean {
-  if (v.length < 6 || PLACEHOLDER_VALUE.test(v)) return false;
-  const letter = /[A-Za-z]/.test(v);
-  const digit = /\d/.test(v);
-  const symbol = /[^A-Za-z0-9]/.test(v);
-  const mixedCase = /[a-z]/.test(v) && /[A-Z]/.test(v.slice(1));
-  const digitsOnly = /^\d+$/.test(v);
-  return (letter && digit) || symbol || mixedCase || digitsOnly;
 }
 
 const CARD_CONTEXT = /(?:card|visa|master ?card|amex|credit|debit|卡)/i;
