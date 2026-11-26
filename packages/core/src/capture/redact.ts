@@ -118,7 +118,7 @@ const RULES: Rule[] = [
   },
 ];
 
-/** `before` is context that precedes the text (a structured-data key such as card_number). */
+/** `before` is context that precedes the text (a structured-data key such as credit_card_number), joined with a space. */
 export function redact(input: string, before = ''): RedactionResult {
   let text = input;
   const hits: Record<string, number> = {};
@@ -129,7 +129,7 @@ export function redact(input: string, before = ''): RedactionResult {
       // replace() passes (match, ...groups, offset, string); none of the rules use named groups.
       const offset = args[args.length - 2] as number;
       const whole = args[args.length - 1] as string;
-      const ctx = { before: (before + whole.slice(Math.max(0, offset - 24), offset)).slice(-24) };
+      const ctx = { before: ((before ? `${before} ` : '') + whole.slice(Math.max(0, offset - 24), offset)).slice(-24) };
       if (rule.apply) {
         const out = rule.apply(args.slice(0, -2) as (string | undefined)[], ctx, tag);
         if (out === undefined) return match;
@@ -204,7 +204,7 @@ export function redactDeep(input: unknown): { value: unknown; hits: Record<strin
 // transit, SIM or library card ("会员卡号", "饭卡", "SIM card number") is not a bank card.
 // English must name the bank card too: "card number" alone is also a membership, SIM or library card.
 const CARD_CONTEXT =
-  /(?:银行卡|信用卡|借记卡|储蓄卡|贷记卡|银联|\b(?:credit|debit|bank)[ _-]?card(?:[ _-]?(?:number|num|no)(?![a-z]))?|\b(?:visa|master[ _-]?card|amex|american express|unionpay)(?![a-z]))[^\d]{0,6}$/i;
+  /(?:银行卡|信用卡|借记卡|储蓄卡|贷记卡|银联|(?<![A-Za-z0-9])(?:credit|debit|bank)[ _-]?card(?:[ _-]?(?:number|num|no)(?![a-z]))?|(?<![A-Za-z0-9])(?:visa|master[ _-]?card|amex|american express|unionpay)(?![a-z]))[^\d]{0,6}$/i;
 
 /** Luhn plus a bank-card word right before it. */
 function cardNumber(raw: string, ctx: MatchContext): boolean {

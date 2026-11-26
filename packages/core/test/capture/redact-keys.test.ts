@@ -89,6 +89,17 @@ test('fix-4 deep: numbers are checked as strings, with their key as card context
   assert.equal(value.max_tokens, 4096);
 });
 
+test('deep: a meta string that starts with a bank-card word is masked; an underscore-prefixed card key is context', () => {
+  const n = 4111111111111111;
+  const { value } = redactDeep({ note: `Visa ${n}`, notes: [`credit card ${n}`], billing_credit_card_number: n, user_bank_card: n }) as { value: Record<string, unknown> };
+  assert.deepEqual(value, {
+    note: 'Visa [REDACTED:card-number]',
+    notes: ['credit card [REDACTED:card-number]'],
+    billing_credit_card_number: '[REDACTED:card-number]',
+    user_bank_card: '[REDACTED:card-number]',
+  });
+});
+
 test('fix-4 deep: credential key context is inherited into nested values', () => {
   const { value } = redactDeep({ password: { value: 'hunter2hunter2', parts: ['abcd1234', 'efgh5678'] } });
   const s = JSON.stringify(value);
