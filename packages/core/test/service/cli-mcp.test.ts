@@ -28,7 +28,7 @@ async function cli(args: string[], answers: string[] = [], env: Record<string, s
   r.code = await runCli(args, {
     out: (x) => void (r.out += x), err: (x) => void (r.err += x), confirm: async () => false,
     ask: async (p) => { r.out += p; return answers.shift() ?? ''; },
-    env: { VALISE_CONFIG: join(tmpdir(), 'valise-no-such-config.json'), ...env },
+    env: { ...env },
   });
   return r;
 }
@@ -71,7 +71,7 @@ test('valise privacy show is derived from the resolved settings; preset switches
   assert.equal(show.code, 0, show.err);
   assert.match(show.out, /preset:\s+warm \(default\)/);
   assert.match(show.out, /care area:\s+150 tokens\s+\(preset warm\)/);
-  assert.match(show.out, /always in view \(care area\)/);
+  assert.match(show.out, /stay in view \(care area\)/);
   assert.doesNotMatch(show.out, /only when you bring the topic up yourself|standard|not available yet/);
 
   const set = await cli(['--db', store, 'preset', 'careful']);
@@ -81,17 +81,31 @@ test('valise privacy show is derived from the resolved settings; preset switches
   assert.ok(db.prepare("SELECT 1 FROM audit_log WHERE action = 'preset_set'").get());
   db.close();
   const after = await cli(['--db', store, 'privacy', 'show']);
-  assert.match(after.out, /reach the assistant: only when the conversation touches their topic/);
+  assert.match(after.out, /reach the assistant: only when your message touches them/);
   assert.match(after.out, /care area:\s+off/);
   assert.match(after.out, /forget:\s+simple/);
 
   writeFileSync(join(dir, 'valise.json'), JSON.stringify({ preset: 'careful', privacy: { main_policy: 'care' } }));
-  assert.match((await cli(['--db', store, 'privacy', 'show'])).out, /always in view \(care area\)\s+\(valise\.json\)/);
+  assert.match((await cli(['--db', store, 'privacy', 'show'])).out, /touches them \(care area set to 0 tokens\)\s+\(valise\.json\)/, 'careful has no care budget');
+  writeFileSync(join(dir, 'valise.json'), JSON.stringify({ preset: 'careful', privacy: { main_policy: 'care' }, budgets: { care_tokens: 150 } }));
+  const both = (await cli(['--db', store, 'privacy', 'show'])).out;
+  assert.match(both, /stay in view \(care area\)\s+\(valise\.json\)/);
+  assert.match(both, /care area:\s+150 tokens\s+\(valise\.json\)/);
+  writeFileSync(join(dir, 'valise.json'), JSON.stringify({ agents: { hermes: { main_policy: 'topic' } } }));
+  assert.match((await cli(['--db', store, 'privacy', 'show'])).out, /host hermes: only when your message touches them/);
+  // The compile line follows the compile route, not the assistant's model_location.
+  writeFileSync(join(dir, 'valise.json'), JSON.stringify({ agents: { 'claude-code': { model_location: 'local' } }, compile: { base_url: 'https://api.example.test/v1', model: 'm', api_key_env: 'K' } }));
+  const cloud = await cli(['--db', store, 'privacy', 'show'], [], { K: 'x' });
+  assert.match(cloud.out, /a cloud provider, so private memories get no "applies when" cues/);
+  writeFileSync(join(dir, 'valise.json'), JSON.stringify({ preset: 'careful' }));
 
   const old = await cli(['--db', store, 'privacy', 'set', 'standard']);
   assert.equal(old.code, 1);
   assert.match(old.err, /replaced by presets/);
   assert.equal((await cli(['--db', store, 'preset', 'cosy'])).code, 1);
+  const typo = await cli(['--db', join(dir, 'typo.db'), 'preset', 'careful']);
+  assert.equal(typo.code, 1);
+  assert.match(typo.err, /store not found/);
   const explain = await cli(['--db', store, 'privacy', 'explain']);
   assert.match(explain.out, /health\s+e\.g\. "我有抑郁症/);
 });

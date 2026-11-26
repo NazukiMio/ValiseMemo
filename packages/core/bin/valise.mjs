@@ -2,12 +2,6 @@
 // `valise` command. Store commands (inspect / forget / export / tier / approve / privacy / status / setup) and
 // `valise mcp` run in core;
 // `valise hermes ...` is handed to the @valisememo/hermes package when it is installed.
-const HERMES_USAGE = `Hermes:
-  hermes init --profile-dir <dir>     create a new Hermes trial profile with the ValiseMemo plugin linked
-  hermes bind --profile-dir <dir> --entry <id> ...   rebind the profile's store to these entry points
-Service:
-  service-info --store <path>         socket, build and daemon entry for a host that reaches valised itself
-`;
 
 // `valise ... | head` closes the pipe early: drop further output instead of throwing EPIPE, and keep the
 // command's own exit code (an aborted forget still exits 1).
@@ -58,7 +52,7 @@ if (argv[0] === 'hermes') {
   }) + '\n');
 } else if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
   const { USAGE } = await import('../src/control/cli.ts');
-  process.stdout.write(`${USAGE}\n${HERMES_USAGE}`);
+  process.stdout.write(`${USAGE}\n`);
 } else {
   await import('../src/control/valise.ts'); // reads process.argv and sets the exit code
 }

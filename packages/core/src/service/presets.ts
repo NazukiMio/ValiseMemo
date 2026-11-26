@@ -37,14 +37,14 @@ export interface PresetInfo {
 export const PRESETS: Record<PresetName, PresetInfo> = {
   warm: {
     name: 'warm',
-    summary: 'Default. Remembers what matters about you and uses it: health, boundaries and standing instructions are always in view; other private things come up when the topic is related.',
+    summary: 'Default. Remembers what matters about you and uses it: confirmed health, boundaries and standing instructions stay in view (as many as a 150-token care area holds); other private things come up when your message touches them.',
     tradeoff: 'Most helpful. A private memory can now and then show up when it was not needed; two extra model calls per compile batch.',
     values: { main_policy: 'care', care_tokens: 150, cues: true, use: true, profile_tokens: 800, turn_tokens: 1500, forget_mode: 'keepsake' },
   },
   careful: {
     name: 'careful',
-    summary: 'Private things stay out of view until the conversation touches their topic; nothing private is always shown. Forget deletes for good.',
-    tradeoff: 'An unspoken constraint (an allergy, a condition) is not used until you bring the topic up.',
+    summary: 'Private things stay out of view until your message touches them; nothing private is always shown. Forget deletes for good.',
+    tradeoff: 'An unspoken constraint (an allergy, a condition) is not used until you bring it up, and "touches" means shared words unless vector recall is on, so other wording can miss it.',
     values: { main_policy: 'topic', care_tokens: 0, cues: true, use: true, profile_tokens: 800, turn_tokens: 1500, forget_mode: 'simple' },
   },
   light: {

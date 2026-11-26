@@ -36,11 +36,11 @@ You choose one preset at setup (`valise setup`) and can switch any time with `va
 
 | Preset | What it does | Cost |
 | --- | --- | --- |
-| `warm` (default) | Health, boundaries and standing instructions you confirmed are always in view (a 150-token care area); other private things come up when the topic is related. Forget keeps a copy in a notebook only you can open | A private memory can show up when it was not needed; two extra model calls per compile batch |
-| `careful` | Private things stay out of view until the conversation touches their topic. Forget deletes for good | An unspoken constraint (an allergy, a condition) is not used until you bring the topic up |
+| `warm` (default) | Health, boundaries and standing instructions you confirmed stay in view, as many as a 150-token care area holds; other private things come up when your message touches them. Forget is to keep a copy in a notebook only you can open (coming with the forget/delete split; today forget deletes) | A private memory can show up when it was not needed; two extra model calls per compile batch |
+| `careful` | Private things stay out of view until your message touches them. Forget deletes for good | An unspoken constraint (an allergy, a condition) is not used until you bring it up; "touches" means shared words unless vector recall is on |
 | `light` | One model call per compile batch, a shorter profile (500 tokens) and turn block (1000), a smaller care area (100). Forget deletes for good | Related requests find fewer memories; usefulness ranking does not learn |
 
-In every preset health, money, intimacy and trauma are stored private (the compile model decides the category and sometimes gets it wrong), subagents and other people never get private memories, and your conversation goes to the compile model you configure.
+In every preset health, money, intimacy and trauma are stored private (the compile model decides the category and sometimes gets it wrong). Memories go into the assistant's context, and so to its model provider, and your conversation goes to the compile model you configure; subagents and other people never get private memories.
 
 Advanced: every value a preset sets can be set in `valise.json` next to the store (`privacy.main_policy`, `compile.cues`, `compile.use`, `budgets.*`, `forget.mode`); an explicit key wins over the preset, and `valise status` lists such overrides. Other settings with their defaults:
 

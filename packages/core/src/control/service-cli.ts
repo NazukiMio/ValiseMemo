@@ -33,33 +33,54 @@ export function presetTableText(current?: PresetName): string {
   return lines.join('\n') + '\n';
 }
 
-const POLICY_TEXT: Record<string, string> = {
-  care: 'when the conversation touches their topic, and confirmed health, trauma, boundaries and standing instructions are always in view (care area)',
-  topic: 'only when the conversation touches their topic',
-  legacy: 'only when your message is shown to be about yourself (old behaviour, for tests)',
-};
+function policyText(policy: string, careTokens: number): string {
+  if (policy === 'care') {
+    return careTokens > 0
+      ? 'when your message touches them, and confirmed health, trauma, boundaries and standing instructions stay in view (care area)'
+      : 'when your message touches them (care area set to 0 tokens)';
+  }
+  if (policy === 'topic') return 'only when your message touches them';
+  return 'only when your message is shown to be about yourself (old behaviour, for tests)';
+}
+
+/** Where the compile route runs, as the compile and cue passes see it (not the assistant's model). */
+function compileWhere(cfg: ServiceConfig, env: Record<string, string | undefined>): 'local' | 'cloud' | null {
+  try {
+    return compileRoute(cfg.compile, env)?.location ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /** What `privacy show` prints: every line is derived from the resolved preset and config, never from a fixed table. */
-export function privacyLines(cfg: ServiceConfig, preset: ResolvedPreset): string[] {
+export function privacyLines(cfg: ServiceConfig, preset: ResolvedPreset, env: Record<string, string | undefined> = {}): string[] {
   const v = preset.values;
-  const main = agentOptions(cfg, 'claude-code');
   const src = (k: keyof typeof v) => (preset.overridden.includes(k) ? 'valise.json' : `preset ${preset.name}`);
-  const care = v.main_policy === 'care' ? (v.care_tokens > 0 ? `${v.care_tokens} tokens` : 'off (0 tokens)') : 'off (no care area under this policy)';
+  const care = v.main_policy !== 'care' ? 'off (no care area under this policy)' : v.care_tokens > 0 ? `${v.care_tokens} tokens` : 'off (0 tokens)';
+  const where = compileWhere(cfg, env);
+  const hosts = Object.entries(cfg.agents ?? {}).filter(([, o]) => o?.main_policy).map(([agent]) => agent);
   return [
     `preset:        ${preset.name}${preset.defaulted ? ' (default)' : ''}`,
     'stored private: health, money, intimacy and trauma; everything else is open. The compile model decides the category.',
-    `private memories reach the assistant: ${POLICY_TEXT[v.main_policy] ?? v.main_policy}   (${src('main_policy')})`,
+    `private memories reach the assistant: ${policyText(v.main_policy, v.care_tokens)}   (${src('main_policy')})`,
+    ...hosts.map((agent) => `  host ${agent}: ${policyText(agentOptions(cfg, agent).main_policy, v.care_tokens)}   (valise.json agents.${agent})`),
     `care area:     ${care}   (${src('care_tokens')})`,
-    `compile model: sees what you say, private things included, ${main.model_location === 'local' ? 'on this machine' : 'at the provider you configured'}; private memories get no extra "applies when" cues on a cloud route`,
+    `compile model: ${where === null ? 'not set (memories are kept as raw text)' : `sees what you say, private things included; ${where === 'local' ? 'it runs on this machine, so private memories also get "applies when" cues' : 'a cloud provider, so private memories get no "applies when" cues'}`}`,
     `extra calls:   cues ${v.cues ? 'on' : 'off'} (${src('cues')}), use pass ${v.use ? 'on' : 'off'} (${src('use')})`,
-    `forget:        ${v.forget_mode === 'keepsake' ? 'keepsake: forgotten memories go to a notebook only you can open' : 'simple: forgotten memories are deleted for good'}   (${src('forget_mode')})`,
-    'never:         subagents and other people get no private memories; nothing leaves the store except to the compile model',
+    `forget:        ${v.forget_mode === 'keepsake' ? 'keepsake' : 'simple'} (${src('forget_mode')}): ${FORGET_TEXT[v.forget_mode]}`,
+    'where memories go: into the assistant\'s context (and so to its model provider) and the compile model; never to subagents or other people.',
   ];
 }
 
+/** Until the notebook exists, both modes delete; keepsake starts keeping a copy once it does. */
+const FORGET_TEXT: Record<string, string> = {
+  keepsake: 'forget deletes for good today; a notebook copy only you can open comes with the forget/delete split',
+  simple: 'forget deletes for good',
+};
+
 export function privacyShowService(store: string, io: ServiceIo): number {
   const cfg = loadServiceConfig(store);
-  for (const l of privacyLines(cfg, resolvePreset(cfg))) io.out(`${l}\n`);
+  for (const l of privacyLines(cfg, resolvePreset(cfg), io.env)) io.out(`${l}\n`);
   io.out('\nChange it with `valise preset warm|careful|light`; `valise privacy explain` shows each category.\n');
   return 0;
 }
@@ -76,20 +97,20 @@ const CATEGORY_EXAMPLE: Record<string, string> = {
 export function privacyExplain(store: string, io: ServiceIo): number {
   const cfg = loadServiceConfig(store);
   const v = resolvePreset(cfg).values;
-  const local = agentOptions(cfg, 'claude-code').model_location === 'local';
+  const local = compileWhere(cfg, io.env) === 'local';
   for (const c of ['health', 'trauma', 'money', 'intimacy', 'others']) {
     const priv = c !== 'others';
     const inCare = priv && v.main_policy === 'care' && v.care_tokens > 0 && (c === 'health' || c === 'trauma');
     const when = !priv ? 'whenever it is relevant (and in the profile if important)'
-      : inCare ? 'always, in the care area, once confirmed; otherwise when the topic comes up'
-        : v.main_policy === 'legacy' ? 'only when your message is shown to be about yourself' : 'when the topic comes up';
+      : inCare ? 'in the care area once confirmed (as space allows); otherwise when your message touches it'
+        : v.main_policy === 'legacy' ? 'only when your message is shown to be about yourself' : 'when your message touches it';
     io.out(`${c}  e.g. "${CATEGORY_EXAMPLE[c]}"\n`);
     io.out(`  stored:     ${priv ? 'private' : 'open'}\n`);
     io.out(`  assistant:  ${when}\n`);
     io.out(`  cues:       ${!v.cues ? 'off' : priv && !local ? 'none (private, cloud route)' : 'yes'}\n`);
     io.out(`  subagents:  ${priv ? 'never' : 'only what the assistant passes on'}\n`);
   }
-  io.out('Boundaries and standing instructions you state are also in the care area under the warm preset.\n');
+  io.out('Boundaries and standing instructions you state are also in the care area when it is on. Per-host policies: valise privacy show.\n');
   return 0;
 }
 

@@ -80,12 +80,14 @@ test('the valise bin runs hermes init and reports errors with exit 1', (t) => {
   assert.match(missing.stderr, /--profile-dir/);
 });
 
-test('valise --help lists store and hermes commands', () => {
+test('valise --help lists the everyday store commands; help advanced lists the hermes commands', () => {
   const r = valise(['--help']);
   assert.equal(r.status, 0);
   assert.match(r.stdout, /inspect items/);
   assert.match(r.stdout, /forget item/);
-  assert.match(r.stdout, /hermes init --profile-dir/);
+  const adv = valise(['help', 'advanced']);
+  assert.equal(adv.status, 0);
+  assert.match(adv.stdout, /hermes init --profile-dir/);
 });
 
 test('hermes bind rebinds the store entry list on purpose and refuses malformed ids', (t) => {

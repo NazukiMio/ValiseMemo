@@ -39,7 +39,7 @@ async function cli(path: string | undefined, args: string[], env: Record<string,
     out: (t) => void (r.out += t),
     err: (t) => void (r.err += t),
     confirm: async () => answer,
-    env: { VALISE_CONFIG: join(tmpdir(), 'valise-no-such-config.json'), ...env },
+    env: { ...env },
   });
   return r;
 }

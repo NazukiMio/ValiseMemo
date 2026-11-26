@@ -55,7 +55,7 @@ export const ADVANCED_USAGE = `Advanced (valise [--db <path>] [--tz <zone>] <com
   inspect profile
   inspect queue
   tier <item_id> open|private|sealed [--dry-run]     change where a memory may show up (06 §6.2)
-  approve <item_id> [--tier open|private|sealed]     confirm a pending candidate (strict mode)
+  approve <item_id> [--tier open|private|sealed]     confirm a candidate held for your approval
   approve --all-pending [--yes]                      confirm every pending candidate, after a list
   forget record <record_id>... [--yes]
   forget range [--from TIME] [--to TIME] [--yes]     (from inclusive, to exclusive)
@@ -73,6 +73,9 @@ export const ADVANCED_USAGE = `Advanced (valise [--db <path>] [--tz <zone>] <com
   iam list                                           built-in principals, roles and policy groups (read-only)
   iam simulate <principal> <action> <item_id> [--surface S] [--topical] [--owner-proof proved|unproved|none]
                [--frame-blocks] [--strict-cloud] [--local] [--marked-source]   the decision and matching statements
+  hermes init --profile-dir <dir>                    create a new Hermes trial profile with the ValiseMemo plugin linked
+  hermes bind --profile-dir <dir> --entry <id> ...   rebind the profile's store to these entry points
+  service-info --store <path>                        socket, build and daemon entry for a host that reaches valised itself
 
 Every setting a preset makes can also be set in valise.json next to the store (privacy.main_policy, compile.cues,
 compile.use, budgets.*, forget.mode); an explicit key wins over the preset.
@@ -191,6 +194,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
     if (cmd === 'setup') return await serviceSetup(storeArg, sio);
     if (cmd === 'privacy' || cmd === 'preset') {
       if (!storeArg) throw new UsageError(`${cmd} needs a store: pass --db <path> or set VALISE_DB`);
+      if (!existsSync(storeArg)) throw new UsageError(`store not found: ${storeArg} (run valise setup first)`);
       if (cmd === 'preset') return await presetCommand(storeArg, sub, sio);
       if (sub === 'set') return privacySet(storeArg, rest[0], sio);
       if (sub === 'show') return privacyShowService(storeArg, sio);

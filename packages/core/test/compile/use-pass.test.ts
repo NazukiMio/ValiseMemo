@@ -137,7 +137,7 @@ test('the same item in two turns is credited twice, never twice within one turn'
 });
 
 // ---------- USE-2 ----------
-import { useEnabled } from '../../src/service/config.ts';
+import { effectiveUse } from '../../src/service/config.ts';
 import { audit } from '../../src/store/audit.ts';
 
 function compiledItem(db: Db, gist: string, opts: { kind?: string; visibility?: ItemRow['visibility']; category?: 'health'; injected?: boolean; assistantEvidence?: boolean } = {}): ItemRow {
@@ -251,8 +251,8 @@ test('USE-2: strict privacy sends no private item on any route; items from the r
 });
 
 test('USE-2: compile.use is on by default and explicit false turns it off', () => {
-  assert.equal(useEnabled(undefined), true);
-  assert.equal(useEnabled({}), true);
-  assert.equal(useEnabled({ use: true }), true);
-  assert.equal(useEnabled({ use: false }), false);
+  assert.equal(effectiveUse({}), true);
+  assert.equal(effectiveUse({ compile: {} }), true);
+  assert.equal(effectiveUse({ compile: { use: true } }), true);
+  assert.equal(effectiveUse({ compile: { use: false } }), false);
 });

@@ -46,16 +46,6 @@ export function validateCompileRoute(c: unknown, where = 'compile'): void {
   if (use !== undefined && typeof use !== 'boolean') throw new Error(`${where}.use: must be true or false, got ${JSON.stringify(use)}`);
 }
 
-/** BETA-1: the cue pass runs unless the compile route config says `cues: false`. */
-export function cuesEnabled(compile: { cues?: boolean } | undefined): boolean {
-  return compile?.cues !== false;
-}
-
-/** USE-2: the use pass runs unless the compile route config says `use: false`. */
-export function useEnabled(compile: { use?: boolean } | undefined): boolean {
-  return compile?.use !== false;
-}
-
 export interface AgentOptions {
   /** Where this agent's answering model runs. Private sections are stripped for a cloud model. */
   model_location?: ModelLocation;
@@ -128,8 +118,6 @@ export interface ResolvedAgentOptions {
   empty_time_line: boolean;
   main_policy: MainPolicy;
 }
-
-export const DEFAULT_MAIN_POLICY: MainPolicy = 'care';
 
 /** Throws a clear message for an invalid `privacy` block or per-agent `main_policy`. */
 export function validatePrivacy(cfg: ServiceConfig, where = 'valise.json'): void {

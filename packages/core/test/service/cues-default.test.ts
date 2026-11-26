@@ -1,17 +1,17 @@
 // BETA-1: cues are on by default (open items; private items stay off on a cloud route), off only with `cues: false`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cuesEnabled, validateCompileRoute } from '../../src/service/config.ts';
+import { effectiveCues, validateCompileRoute } from '../../src/service/config.ts';
 import { cueEligibleItems } from '../../src/compile/cues.ts';
 import { appendRecord, openSession } from '../../src/store/records.ts';
 import { createItem } from '../../src/store/items.ts';
 import { freshStore } from '../helpers.ts';
 
-test('cuesEnabled: on unless the compile config says cues: false', () => {
-  assert.equal(cuesEnabled(undefined), true);
-  assert.equal(cuesEnabled({}), true);
-  assert.equal(cuesEnabled({ cues: true }), true);
-  assert.equal(cuesEnabled({ cues: false }), false);
+test('cues: on by default (preset warm) unless the compile config says cues: false', () => {
+  assert.equal(effectiveCues({}), true);
+  assert.equal(effectiveCues({ compile: {} }), true);
+  assert.equal(effectiveCues({ compile: { cues: true } }), true);
+  assert.equal(effectiveCues({ compile: { cues: false } }), false);
   assert.throws(() => validateCompileRoute({ cues: 'yes' }), /cues: must be true or false/);
 });
 
