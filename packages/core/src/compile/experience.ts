@@ -20,12 +20,13 @@ import { clipAtClause, directiveKind } from '../capture/directives.ts';
 import { DEFAULT_PROFILE_BUDGET, frozenProfile, PROFILE_DIRTY, profileEligible, type FrozenProfile } from './profile.ts';
 
 const MAX_USER_CHARS = 2400;
-const MAX_ASSISTANT_CHARS = 300;
+const MAX_ASSISTANT_CHARS = 800;
 const ITEM_LIMIT = 48;
 const MAX_CHANGES = 50;
 const REWRITE_LIMIT = 8;
 const REWRITE_RECORD_LIMIT = 8;
 const LOCAL_WATERMARK = 'experience_local_through_rowid';
+const TOOL_CONCLUSION = /\b(?:error|err|fail(?:ed)?|exception|timeout|timed out|refused|denied|passed|ok|exit(?:ed)?|found|not found|ruled out|root cause|fixed|resolved)\b|错误|失败|异常|超时|拒绝|通过|已排除|排除|根因|结论|定位|修复|未找到/iu;
 
 export interface ExperienceBatchOptions {
   config?: Partial<RetrieveConfig>;
@@ -37,6 +38,7 @@ interface ExperienceBatchRecord extends Pick<RecordRow, 'record_id' | 'session_i
   text: string;
   handled_spans?: ExperienceSpan[];
   private_source?: true;
+  tool_summaries?: string[];
 }
 
 interface ExperienceBatchItem {
@@ -69,6 +71,7 @@ export interface PreparedExperienceBatch {
   items: ExperienceBatchItem[];
   rewrites: ExperienceBatchRewrite[];
   people: ExperienceBatchPerson[];
+  toolContext: { record_id: string; summary: string }[];
   now: number;
   recordLimit: number;
   config: RetrieveConfig;
@@ -240,6 +243,37 @@ function clip(text: string, max: number): string {
   return [...redact(text).text].slice(0, max).join('');
 }
 
+/** Preserve head setup and tail conclusion when clipping long assistant replies (M3). */
+export function clipHeadTail(text: string, max: number): string {
+  const chars = [...text];
+  if (chars.length <= max) return text;
+  if (max <= 8) return chars.slice(0, max).join('');
+  const sep = '\n...\n';
+  const headLen = Math.floor((max - sep.length) * 0.45);
+  const tailLen = max - sep.length - headLen;
+  return `${chars.slice(0, headLen).join('')}${sep}${chars.slice(-tailLen).join('')}`;
+}
+
+/** One-line redacted conclusion/error summary of a tool output record for handoff and batch compile (M3). */
+export function summarizeToolRecord(record: Pick<RecordRow, 'source' | 'content' | 'meta'>, maxChars = 160): string {
+  const toolName = record.source.replace(/^tool:/, '');
+  let isError = false;
+  if (record.meta) {
+    try {
+      isError = (JSON.parse(record.meta) as { is_error?: unknown })?.is_error === true;
+    } catch {
+      isError = false;
+    }
+  }
+  const lines = redact(record.content).text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const preferred = [...lines].reverse().find((l) => TOOL_CONCLUSION.test(l)) ?? lines.at(-1) ?? '';
+  const norm = preferred ? oneLine(preferred) : '';
+  const chars = [...norm];
+  const summary = chars.length > maxChars ? `${chars.slice(0, Math.max(0, maxChars - 1)).join('')}…` : norm;
+  const tag = `[tool:${toolName} ${isError ? 'error' : 'ok'}]`;
+  return summary ? `${tag} ${summary}` : tag;
+}
+
 /** USE-1: the compile's own visible-text rule for one record (masked, clipped), shared with the use pass. */
 export function shownExperienceText(db: Db, r: RecordRow, max: number, allowPrivate: boolean): string | null {
   return shownRecord(db, r, max, allowPrivate)[0]?.text ?? null;
@@ -251,9 +285,21 @@ function shownRecord(db: Db, r: RecordRow, max = r.source === 'user' ? MAX_USER_
   if (protection === 'sealed' || (protection === 'private' && !allowPrivate)) return [];
   const control = experienceControl(r);
   if (control?.kind === 'forget' || (control && !control.spans.length)) return [];
+  const hidden = [...control?.spans ?? [], ...experienceForgottenSpans(db, r.record_id)];
+  if (r.source === 'assistant') {
+    const full = redact(r.content).text;
+    if (!full.trim()) return [];
+    const spans = hidden.filter((s) => s.start < full.length).map((s) => ({ start: s.start, end: Math.min(s.end, full.length) }));
+    const visibleFull = maskExperienceSpans(full, spans);
+    const text = clipHeadTail(visibleFull, max);
+    if (!text.replace(/[，,。！？!?；;\n.\s]/gu, '')) return [];
+    return [{
+      record_id: r.record_id, session_id: r.session_id, ts: r.ts, tick: r.tick, source: r.source, role: r.role, text,
+      ...(protection === 'private' && { private_source: true as const }),
+    }];
+  }
   const text = clip(r.content, max);
   if (!text.trim()) return [];
-  const hidden = [...control?.spans ?? [], ...experienceForgottenSpans(db, r.record_id)];
   const handled_spans = hidden.filter((s) => s.start < text.length).map((s) => ({ start: s.start, end: Math.min(s.end, text.length) }));
   const visible = maskExperienceSpans(text, handled_spans);
   if (!visible.replace(/[，,。！？!?；;\n.\s]/gu, '')) return [];
@@ -301,6 +347,46 @@ function prepare(db: Db, input: ExperienceBatchOptions, max = Number.MAX_SAFE_IN
   const to = Math.max(from, last ?? from);
   const localTo = strictCloud ? localFrom : last ?? localFrom;
   const records = rows.flatMap((r) => r.withheld || (strictCloud && r.sensitivity === 'sensitive') ? [] : shownRecord(db, r, undefined, local));
+  const toolContext: { record_id: string; summary: string }[] = [];
+  if (records.length > 0) {
+    const turnKeys = new Set(records.map((r) => `${r.session_id}\0${r.tick}`));
+    const sessionIds = [...new Set(records.map((r) => r.session_id))];
+    const toolRows = db.prepare(
+      `SELECT r.*, EXISTS (
+         SELECT 1 FROM item_evidence e JOIN items i ON i.item_id = e.item_id
+         WHERE e.record_id = r.record_id AND i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items)
+           AND (i.scope <> 'global' OR i.suppressed = 1 OR i.visibility = 'sealed'
+           OR (? = 0 AND i.visibility = 'private') OR i.item_id IN (SELECT item_id FROM rewrite_queue))
+       ) AS withheld
+       FROM records r
+       WHERE r.role = 'tool' AND r.rowid <= ? AND r.session_id IN (SELECT value FROM json_each(?))
+       ORDER BY r.rowid`,
+    ).all(Number(local), to, JSON.stringify(sessionIds)) as unknown as (RecordRow & { withheld: number })[];
+    const byTurn = new Map<string, { record_id: string; summary: string }[]>();
+    for (const tr of toolRows) {
+      const key = `${tr.session_id}\0${tr.tick}`;
+      if (!turnKeys.has(key) || tr.withheld) continue;
+      if (strictCloud && tr.sensitivity === 'sensitive') continue;
+      const protection = experienceRecordPrivacy(db, tr);
+      if (protection === 'sealed' || (protection === 'private' && !local)) continue;
+      const visibleContent = maskExperienceSpans(redact(tr.content).text, experienceForgottenSpans(db, tr.record_id));
+      if (!visibleContent.trim()) continue;
+      const summary = summarizeToolRecord({ ...tr, content: visibleContent });
+      const listForTurn = byTurn.get(key) ?? [];
+      if (listForTurn.length < 3) {
+        listForTurn.push({ record_id: tr.record_id, summary });
+        byTurn.set(key, listForTurn);
+      }
+    }
+    for (const [key, listForTurn] of byTurn) {
+      const target = [...records].reverse().find((r) => `${r.session_id}\0${r.tick}` === key && r.source === 'assistant')
+        ?? records.find((r) => `${r.session_id}\0${r.tick}` === key && r.source === 'user');
+      if (target) {
+        target.tool_summaries = listForTurn.map((x) => x.summary);
+        toolContext.push(...listForTurn);
+      }
+    }
+  }
   const rawItems = currentItems(db, now, strictCloud, records.filter((r) => r.source === 'user').map((r) => r.text).join('\n').slice(0, 6000));
   const items = rawItems.map((i): ExperienceBatchItem => ({
     item_id: i.item_id, version: i.version, kind: i.kind, subject: i.subject ?? 'user', gist: clip(i.gist, GIST_MAX_CHARS),
@@ -332,8 +418,8 @@ function prepare(db: Db, input: ExperienceBatchOptions, max = Number.MAX_SAFE_IN
     });
   }
   const request = { system: SYSTEM, user: JSON.stringify({ records, items, rewrites, ...(people.length && { people }) }) };
-  const fingerprint = createHash('sha256').update(JSON.stringify({ rows, items, rewrites, people, from, to, localFrom, localTo, now, config, generation: forgetGeneration(db) })).digest('hex');
-  return { request, records, items, rewrites, people, from, to, localTo, now, recordLimit, config, fingerprint };
+  const fingerprint = createHash('sha256').update(JSON.stringify({ rows, items, rewrites, people, toolContext, from, to, localFrom, localTo, now, config, generation: forgetGeneration(db) })).digest('hex');
+  return { request, records, items, rewrites, people, toolContext, from, to, localTo, now, recordLimit, config, fingerprint };
 }
 
 /** Frozen profile for the shared stream. Legacy assistant identity stays in the host prompt. */
@@ -659,6 +745,12 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
         for (const e of evidence) if (!cited.has(e.record_id)) addEvidence(db, written.item_id, e.record_id, 'context');
       }
       for (const row of context) addEvidence(db, written.item_id, row.record_id, 'context');
+      const finalFields = { gist: change.gist, detail: change.reason ?? null, condition: change.condition ?? old?.condition ?? null };
+      for (const tc of fresh.toolContext) {
+        if (!cited.has(tc.record_id) && copiedFrom(tc.summary, finalFields)) {
+          addEvidence(db, written.item_id, tc.record_id, 'context');
+        }
+      }
     }
     const rewritten = applyRewrites(db, value.rewrites, fresh.rewrites);
     let snapshot_id: string | null = null;

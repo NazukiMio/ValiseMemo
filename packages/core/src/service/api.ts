@@ -20,6 +20,7 @@ import { secrecyRequested } from '../compile/faithful.ts';
 import { reconcileScheduleCalendar, runSchedule, type ScheduleCalendarEvent, type ScheduleRequest } from '../control/schedule/schedule.ts';
 import { preTurn, postTurn, renderProfile, sessionInjections, type InjectionView, type ToolEvent } from './turn.ts';
 import { frozenProfile, profilePicks, renderDeterministicProfile, type FrozenProfile } from '../compile/profile.ts';
+import { summarizeToolRecord } from '../compile/experience.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
 import { formatPersonIndexLine, indexEligiblePeople, isPersonItem, matchMentionedPeople } from '../store/people.ts';
 import { userIsSubject } from '../retrieve/experience-policy.ts';
@@ -113,9 +114,11 @@ export class EntryNotBound extends Error {
   override name = 'EntryNotBound';
 }
 
-/** Rollover reasons that carry a handoff card into the next session (Hermes worker `#handoff`). */
+/** Rollover reasons that always carry a handoff card, and time rollovers that carry one when open loops remain. */
 const HANDOFF_REASONS = new Set(['hard_tokens', 'soft_tokens', 'max_turns']);
+const TIME_HANDOFF_REASONS = new Set(['idle', 'day_boundary']);
 const NEXT_ACTION = /(?:^|[。.!?！？]\s*)(?:下一步[，,:： ]?|接下来我会|我接下来会|Next(?: step)?[,:]\s*|I(?:'ll| will) next\s+)[^。!?！？\n]{2,150}/i;
+const OPEN_LOOP = /(?:下一步|接下来(?:我会|需要|再|继续)?|待确认|待办|未完成|还没(?:有)?(?:修好|解决|定位|完成|处理|测完|查完)|尚未(?:完成|解决|确认)|明天继续|稍后继续|回头再(?:看|查|改|测)|排查中|继续排查|已排除|\b(?:next step|pending|to[- ]?do|follow[- ]?up|still investigating|unresolved|blocked on|resume tomorrow|pick up later)\b)/iu;
 const TEMPORARY = /\b(?:just this time|this time only|for this (?:task|message))\b|仅此一次|这次|本次|当前任务/i;
 const CONTROL_NAMES = new Set(['memory_view', 'memory_correct', 'memory_remember', 'archive_lookup', 'memory_forget', 'schedule']);
 
@@ -539,9 +542,15 @@ export class MemoryService {
       ...(Number.isFinite(input.context_window) && { contextWindow: Number(input.context_window) }),
     });
     if (!reason) return { s, handoff: null, rolled: false };
-    // The handoff card's source: the last user request of the session that ended (Hermes worker `#handoff`).
-    const handoff = HANDOFF_REASONS.has(reason) ? (this.db.prepare(`SELECT record_id FROM records
-      WHERE session_id = ? AND source = 'user' AND content <> '' ORDER BY rowid DESC LIMIT 1`).get(s.session_id) as { record_id: string } | undefined)?.record_id ?? null : null;
+    // Only carry a handoff on idle/day rollovers when unresolved work or tool failures remain.
+    let handoff: string | null = null;
+    if (HANDOFF_REASONS.has(reason) || TIME_HANDOFF_REASONS.has(reason)) {
+      const lastUser = this.db.prepare(`SELECT * FROM records
+        WHERE session_id = ? AND source = 'user' AND content <> '' ORDER BY rowid DESC LIMIT 1`).get(s.session_id) as RecordRow | undefined;
+      if (lastUser && (HANDOFF_REASONS.has(reason) || this.#hasOpenLoop(s.session_id, lastUser))) {
+        handoff = lastUser.record_id;
+      }
+    }
     const next = rollover(this.db, s.session_id, reason, now);
     this.#insert(next, s.agent, s.host_session_id, now);
     return { s: this.db.prepare('SELECT * FROM v2_sessions WHERE session_id = ?').get(next) as unknown as V2Session, handoff, rolled: true };
@@ -664,22 +673,57 @@ export class MemoryService {
         OR i.item_id IN (SELECT item_id FROM rewrite_queue)) LIMIT 1`).get(record.record_id);
   }
 
-  /** The rollover handoff card (ported from the Hermes worker): last request, a stated next action, active instructions. */
+  #hasOpenLoop(sessionId: string, lastUser: RecordRow): boolean {
+    if (this.#canCarry(lastUser)) {
+      const text = experienceVisibleRecordText(this.db, lastUser);
+      if (NEXT_ACTION.test(text) || OPEN_LOOP.test(text)) return true;
+    }
+    const replies = this.db.prepare(`SELECT record_id, content, sensitivity FROM records
+      WHERE session_id = ? AND role = 'assistant' AND rowid > (SELECT rowid FROM records WHERE record_id = ?)
+      ORDER BY rowid DESC LIMIT 4`).all(sessionId, lastUser.record_id) as Pick<RecordRow, 'record_id' | 'content' | 'sensitivity'>[];
+    for (const row of replies) {
+      if (!this.#canCarry(row)) continue;
+      const text = experienceVisibleRecordText(this.db, row);
+      if (NEXT_ACTION.test(text) || OPEN_LOOP.test(text)) return true;
+    }
+    const toolErrors = this.db.prepare(`SELECT record_id, content, sensitivity, meta FROM records
+      WHERE session_id = ? AND role = 'tool' AND rowid > (SELECT rowid FROM records WHERE record_id = ?)
+      ORDER BY rowid DESC LIMIT 4`).all(sessionId, lastUser.record_id) as Pick<RecordRow, 'record_id' | 'content' | 'sensitivity' | 'meta'>[];
+    return toolErrors.some((row) => {
+      if (!this.#canCarry(row)) return false;
+      try { return (JSON.parse(row.meta ?? 'null') as { is_error?: unknown } | null)?.is_error === true; } catch { return false; }
+    });
+  }
+
+  /** The rollover handoff card: last request, next action or open loop, recent tool outcomes, active instructions. */
   #renderHandoff(record: RecordRow): string {
     const rows = this.db.prepare(`SELECT r.record_id, r.content, r.sensitivity FROM records r
       WHERE r.session_id = ? AND r.role = 'assistant' AND r.rowid > (SELECT rowid FROM records WHERE record_id = ?)
       ORDER BY r.rowid DESC LIMIT 4`).all(record.session_id, record.record_id) as Pick<RecordRow, 'record_id' | 'content' | 'sensitivity'>[];
+    const tools = (this.db.prepare(`SELECT r.record_id, r.source, r.content, r.sensitivity, r.meta FROM records r
+      WHERE r.session_id = ? AND r.role = 'tool' AND r.rowid > (SELECT rowid FROM records WHERE record_id = ?)
+      ORDER BY r.rowid DESC LIMIT 2`).all(record.session_id, record.record_id) as Pick<RecordRow, 'record_id' | 'source' | 'content' | 'sensitivity' | 'meta'>[]).reverse();
     const directives = this.db.prepare(`SELECT s.record_id, s.directive, r.content, r.sensitivity FROM staging s JOIN records r USING (record_id)
       WHERE s.session_id = ? AND s.compiled = 0 ORDER BY s.rowid DESC LIMIT 4`).all(record.session_id) as
       (Pick<RecordRow, 'record_id' | 'content' | 'sensitivity'> & { directive: string })[];
     const lines = [`Last user request [${record.record_id}]: ${excerpt(experienceVisibleRecordText(this.db, record), 220)}`];
     for (const row of rows) {
       if (!this.#canCarry(row)) continue;
-      const next = NEXT_ACTION.exec(experienceVisibleRecordText(this.db, row))?.[0];
+      const visible = experienceVisibleRecordText(this.db, row);
+      const next = NEXT_ACTION.exec(visible)?.[0];
       if (next) {
         lines.push(`Previously stated next action [${row.record_id}]: ${excerpt(next, 140)}`);
         break;
       }
+      const openLoop = visible.split(/(?<=[。！？!?\n])/u).find((sentence) => OPEN_LOOP.test(sentence));
+      if (openLoop) {
+        lines.push(`Open loop [${row.record_id}]: ${excerpt(openLoop, 140)}`);
+        break;
+      }
+    }
+    for (const t of tools) {
+      if (!this.#canCarry(t)) continue;
+      lines.push(`Last tool outcome [${t.record_id}]: ${summarizeToolRecord({ ...t, content: experienceVisibleRecordText(this.db, t) }, 140)}`);
     }
     for (const d of directives.filter((row) =>
       !TEMPORARY.test(row.directive) && this.#canCarry(row) && experienceVisibleRecordText(this.db, row).includes(row.directive),
