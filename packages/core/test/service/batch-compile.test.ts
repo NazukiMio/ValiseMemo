@@ -27,7 +27,7 @@ function stubFetch(replies: (() => Response)[], seen: { url: string; init: Reque
 
 const ok = (content: unknown, finish = 'stop') => () => new Response(JSON.stringify({ choices: [{ finish_reason: finish, message: { content: typeof content === 'string' ? content : JSON.stringify(content) } }] }), { status: 200 });
 
-test('request shape: model, reasoning_effort high, json_object, no temperature, no redirects or retries', async () => {
+test('request shape: model, reasoning_effort medium, json_object, no temperature, no redirects or retries', async () => {
   const seen: { url: string; init: RequestInit }[] = [];
   const reply = await compileJson(route(), { system: 'S', user: 'U' }, stubFetch([ok({ changes: [] })], seen));
   assert.deepEqual(reply, { changes: [] });
@@ -36,7 +36,7 @@ test('request shape: model, reasoning_effort high, json_object, no temperature, 
   const body = JSON.parse(String(seen[0]!.init.body));
   assert.deepEqual(body, batchRequestBody({ model: 'test-model' }, { system: 'S', user: 'U' }));
   assert.deepEqual(Object.keys(body).sort(), ['messages', 'model', 'reasoning_effort', 'response_format']);
-  assert.equal(body.reasoning_effort, 'high');
+  assert.equal(body.reasoning_effort, 'medium');
   assert.deepEqual(body.response_format, { type: 'json_object' });
 });
 

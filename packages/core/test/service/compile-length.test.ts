@@ -22,9 +22,9 @@ const reply = (finish: string, content: unknown = { changes: [] }, usage?: objec
 
 // ---- request body ----
 
-test('default body is byte-identical to the Hermes shape when both knobs are absent', () => {
+test('default body uses two-tier medium effort when reasoning_effort is absent', () => {
   const legacy = JSON.stringify({
-    model: 'test-model', reasoning_effort: 'high', response_format: { type: 'json_object' },
+    model: 'test-model', reasoning_effort: 'medium', response_format: { type: 'json_object' },
     messages: [{ role: 'system', content: 'S' }, { role: 'user', content: 'U' }],
   });
   assert.equal(JSON.stringify(batchRequestBody(route(), { system: 'S', user: 'U' })), legacy);
@@ -37,7 +37,7 @@ test('each knob reaches the body; none omits reasoning_effort', () => {
   const req = { system: 'S', user: 'U' };
   const cap = batchRequestBody(route({ max_output_tokens: 16000 }), req) as Record<string, unknown>;
   assert.equal(cap.max_tokens, 16000);
-  assert.equal(cap.reasoning_effort, 'high');
+  assert.equal(cap.reasoning_effort, 'medium');
   for (const e of ['low', 'medium', 'high'] as const) assert.equal((batchRequestBody(route({ reasoning_effort: e }), req) as Record<string, unknown>).reasoning_effort, e);
   const none = batchRequestBody(route({ reasoning_effort: 'none' }), req) as Record<string, unknown>;
   assert.ok(!('reasoning_effort' in none) && !('max_tokens' in none));

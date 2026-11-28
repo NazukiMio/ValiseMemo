@@ -9,13 +9,16 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { type Db, getFlag, setFlag } from '../store/db.ts';
+import { audit } from '../store/audit.ts';
 import type { ModelLocation, RetrieveConfig } from '../retrieve/config.ts';
 import { recordCuePass, runCuePass, type CuePassResult } from '../compile/cues.ts';
 import { recordUsePass, runUsePass, type UsePassResult } from '../compile/use.ts';
 import { compiledThrough } from '../compile/watermark.ts';
-import { validateCompileRoute, type CompileRouteConfig } from './config.ts';
+import { validateCompileRoute, type CompileRouteConfig, type PassRouteOverride, type ReasoningEffort } from './config.ts';
 
 export const COMPILE_STATE_FLAG = 'service_compile_state';
+export const DEFAULT_COMPILE_EFFORT: ReasoningEffort = 'medium';
+export const DEFAULT_AUX_EFFORT: ReasoningEffort = 'none';
 
 export interface CompileRoute {
   base_url: string;
@@ -29,8 +32,14 @@ export interface CompileRoute {
   retry_delay: number;
   /** Sent as `max_tokens`; absent means no cap in the request. */
   max_output_tokens?: number;
-  /** `null` omits the field. Default `high`, as in Hermes. */
+  /** `null` omits the field. Default `medium` (two-tier default; `high` significantly raises latency and token cost). */
   reasoning_effort?: 'low' | 'medium' | 'high' | null;
+}
+
+export interface PassRoutes {
+  compile: CompileRoute | null;
+  cue: CompileRoute | null;
+  use: CompileRoute | null;
 }
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
@@ -157,9 +166,52 @@ export class CompileHttpError extends Error {
   }
 }
 
-/** The request body Hermes sends through the OpenAI SDK: no temperature, reasoning_effort high, JSON object output. */
+function mergePassOverride(base: CompileRouteConfig, over?: PassRouteOverride): CompileRouteConfig {
+  if (!over) return { ...base };
+  const merged: CompileRouteConfig = { ...base, ...over };
+  // Cross-endpoint override never inherits the old endpoint's API key variable unless explicitly specified.
+  if (over.base_url !== undefined && over.base_url !== base.base_url && over.api_key_env === undefined) {
+    delete merged.api_key_env;
+  }
+  return merged;
+}
+
+/** Resolved pass config (`compile`, `cue`, or `use`) applying two-tier defaults and per-pass overrides (P0-1). */
+export function passConfigFor(cfg: CompileRouteConfig | undefined, pass: 'compile' | 'cue' | 'use'): CompileRouteConfig {
+  const base = cfg ?? {};
+  if (pass === 'compile') return { ...base, reasoning_effort: base.reasoning_effort ?? DEFAULT_COMPILE_EFFORT };
+  const passOver = pass === 'cue' ? base.cue_route : base.use_route;
+  const shortEffort = pass === 'cue' ? base.cue_reasoning_effort : base.use_reasoning_effort;
+  const merged = mergePassOverride(mergePassOverride(base, base.aux), passOver);
+  merged.reasoning_effort = shortEffort ?? passOver?.reasoning_effort ?? base.aux?.reasoning_effort ?? DEFAULT_AUX_EFFORT;
+  return merged;
+}
+
+/** Passes currently configured with `reasoning_effort: "high"` (warn users of elevated latency & cost). */
+export function highReasoningPasses(cfg: CompileRouteConfig | undefined): ('compile' | 'cue' | 'use')[] {
+  if (!cfg?.base_url || !cfg?.model) return [];
+  return (['compile', 'cue', 'use'] as const).filter((pass) => passConfigFor(cfg, pass).reasoning_effort === 'high');
+}
+
+/** Resolve Tier-1 (`compile`) and Tier-2 (`cue`, `use`) routes with default two-tier efforts (compile=medium, cue/use=none). */
+export function resolvePassRoutes(
+  cfg: CompileRouteConfig | undefined,
+  env: Record<string, string | undefined>,
+  registeredLocal: string | null = null,
+): PassRoutes {
+  validateCompileRoute(cfg);
+  const compile = compileRoute(cfg, env, registeredLocal);
+  if (!compile) return { compile: null, cue: null, use: null };
+  return {
+    compile,
+    cue: compileRoute(passConfigFor(cfg, 'cue'), env, registeredLocal),
+    use: compileRoute(passConfigFor(cfg, 'use'), env, registeredLocal),
+  };
+}
+
+/** The request body for batch compile/cue/use: default `medium` when `reasoning_effort` is unset, `none`/`null` omits it. */
 export function batchRequestBody(route: Pick<CompileRoute, 'model' | 'max_output_tokens' | 'reasoning_effort'>, request: { system: string; user: string }) {
-  const effort = route.reasoning_effort === undefined ? 'high' : route.reasoning_effort;
+  const effort = route.reasoning_effort === undefined ? DEFAULT_COMPILE_EFFORT : route.reasoning_effort;
   return {
     model: route.model,
     ...(effort ? { reasoning_effort: effort } : {}),
@@ -257,6 +309,9 @@ export interface CompileStateRecord {
 
 export interface BatchDriverOptions {
   route: CompileRoute | null;
+  /** Tier-2 overrides for `cue` and `use`; omitted derives from `route` with `reasoning_effort: null` (`none`). */
+  cueRoute?: CompileRoute | null;
+  useRoute?: CompileRoute | null;
   retrieveConfig: Partial<RetrieveConfig>;
   minTurns: number;
   fetchImpl?: typeof fetch;
@@ -326,8 +381,8 @@ export class BatchDriver {
    * The cue pass. Never throws and never touches the compile state, retries or splits. Returns whether due items
    * remain after a pass that did not fail (the caller then re-arms; an idle store catches up one pass per arm).
    */
-  async #cuePass(route: CompileRoute): Promise<boolean> {
-    if (!this.#o.cues) return false;
+  async #cuePass(route: CompileRoute | null): Promise<boolean> {
+    if (!this.#o.cues || !route) return false;
     const strict = this.#compileConfig().privacy_mode === 'strict';
     const result = await runCuePass(this.#db, { location: route.location, strict }, async (request) => {
       let usage: Record<string, number> | undefined;
@@ -343,8 +398,8 @@ export class BatchDriver {
    * The use pass (USE-1). Never throws and never touches the compile state, retries or splits. Up to 4 calls per
    * arm while judged turns remain (a P2 session fits one).
    */
-  async #usePass(route: CompileRoute): Promise<void> {
-    if (!this.#o.use) return;
+  async #usePass(route: CompileRoute | null): Promise<void> {
+    if (!this.#o.use || !route) return;
     const strict = this.#compileConfig().privacy_mode === 'strict';
     for (let k = 0; k < 4; k++) {
       const result = await runUsePass(this.#db, { location: route.location, strict }, async (request) => {
@@ -422,6 +477,8 @@ export class BatchDriver {
   #compile(serial: number): Promise<void> {
     if (this.#stopped || serial !== this.#serial) return Promise.resolve();
     const route = this.#o.route!;
+    const cueRoute = this.#o.cueRoute !== undefined ? this.#o.cueRoute : (route ? { ...route, reasoning_effort: null } : null);
+    const useRoute = this.#o.useRoute !== undefined ? this.#o.useRoute : (route ? { ...route, reasoning_effort: null } : null);
     this.#timer = null;
     const force = this.#force;
     this.#force = false;
@@ -444,19 +501,27 @@ export class BatchDriver {
         advance = !!request && 'advance' in request;
         if (request && !advance) {
           this.#state({ state: 'running', attempts: attempt });
-          const reply = await compileJson(route, request as { system: string; user: string }, this.#o.fetchImpl);
+          let compileDiag: ReplyDiagnostics | undefined;
+          const reply = await compileJson(route, request as { system: string; user: string }, this.#o.fetchImpl, (d) => { compileDiag = d; });
           this.apply(reply);
+          if (compileDiag?.usage) {
+            audit(this.#db, 'compiler', 'compile_usage', 'compile', undefined, {
+              model: route.model,
+              reasoning_effort: route.reasoning_effort === undefined ? DEFAULT_COMPILE_EFFORT : route.reasoning_effort ?? 'none',
+              usage: compileDiag.usage,
+            });
+          }
           this.#plan.shift();
           advance = true;
           // After the batch is committed: a failure here leaves the compile result as it is.
-          await this.#cuePass(route);
-          await this.#usePass(route);
+          await this.#cuePass(cueRoute);
+          await this.#usePass(useRoute);
         }
         if (!request) {
           this.#state({ state: 'idle', attempts: 0 });
           // Nothing to compile: an idle pass lets a store that predates cues (or had failures) catch up, one pass
           // per arm, re-armed after the route delay while due items remain.
-          cueMore = await this.#cuePass(route);
+          cueMore = await this.#cuePass(cueRoute);
         }
       } catch (exc) {
         const records = this.#pending?.records ?? [];

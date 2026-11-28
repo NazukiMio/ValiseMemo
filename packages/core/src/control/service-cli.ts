@@ -6,7 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { type Db, getFlag, openStore } from '../store/db.ts';
 import { pendingExperienceUserTurns } from '../compile/experience.ts';
 import { CUE_STATE_FLAG } from '../compile/cues.ts';
-import { COMPILE_STATE_FLAG, compileRoute, LOCAL_ROUTE_FLAG, localRegistration, localRegistrationAt, routeFingerprint, routeProblem } from '../service/batch-compile.ts';
+import { COMPILE_STATE_FLAG, compileRoute, highReasoningPasses, LOCAL_ROUTE_FLAG, localRegistration, localRegistrationAt, passConfigFor, routeFingerprint, routeProblem } from '../service/batch-compile.ts';
 import { callService } from '../service/client.ts';
 import { budgetStatusLines, compileConfigured, effectiveCues, loadServiceConfig, saveServiceConfig, serviceConfigPath, type ServiceConfig } from '../service/config.ts';
 import { socketPathFor } from '../service/paths.ts';
@@ -255,6 +255,41 @@ function compileStatus(db: Db, store: string, cfg: ServiceConfig, io: ServiceIo)
   const where = !configured ? '' : registered === routeFingerprint(c) ? '  location local (registered)' : registered ? '  location cloud (local registration void: the route changed)' : '  location cloud';
   io.out(`compile:  ${configured ? 'configured' : 'off'}  host ${host}  model ${c.model ?? '-'}  key variable ${typeof c.api_key_env === 'string' && c.api_key_env ? c.api_key_env : c.api_key_env != null && c.api_key_env !== '' ? 'invalid' : configured ? 'none (keyless)' : '-'}` +
     `${c.api_key_env ? (keySet ? ' (set in this shell)' : ' (not set in this shell; the daemon needs it in its environment)') : ''}${where}\n`);
+  if (configured) {
+    const tier = (pass: 'compile' | 'cue' | 'use') => {
+      const p = passConfigFor(c, pass);
+      return `${pass} ${p.model ?? '-'}(${p.reasoning_effort ?? 'none'})`;
+    };
+    io.out(`tiers:    ${tier('compile')}  ${tier('cue')}  ${tier('use')}\n`);
+    const high = highReasoningPasses(c);
+    if (high.length) {
+      io.out(`WARNING:  reasoning_effort=high on ${high.join(', ')} significantly increases latency and token usage (default two-tier: compile=medium, cue/use=none).\n`);
+    }
+  }
+  const usageRows = db.prepare(`SELECT action, after FROM audit_log WHERE action IN ('compile_usage', 'cue_pass', 'use_pass') AND after IS NOT NULL`)
+    .all() as { action: string; after: string }[];
+  if (usageRows.length) {
+    const totals: Record<'compile' | 'cue' | 'use', { calls: number; tokens: number }> = {
+      compile: { calls: 0, tokens: 0 },
+      cue: { calls: 0, tokens: 0 },
+      use: { calls: 0, tokens: 0 },
+    };
+    for (const r of usageRows) {
+      try {
+        const d = JSON.parse(r.after) as { calls?: number; usage?: { total_tokens?: number } };
+        const key = r.action === 'compile_usage' ? 'compile' : r.action === 'cue_pass' ? 'cue' : 'use';
+        const tok = Number(d.usage?.total_tokens ?? 0);
+        const calls = r.action === 'compile_usage' ? 1 : Number(d.calls ?? 0);
+        if (Number.isFinite(calls)) totals[key].calls += calls;
+        if (Number.isFinite(tok)) totals[key].tokens += tok;
+      } catch {
+        // ignore malformed rows
+      }
+    }
+    const parts = (['compile', 'cue', 'use'] as const).filter((k) => totals[k].calls > 0 || totals[k].tokens > 0)
+      .map((k) => `${k} ${totals[k].calls}c/${totals[k].tokens}t`);
+    if (parts.length) io.out(`tokens:   ${parts.join('  ')}\n`);
+  }
   const state = parseState(getFlag(db, COMPILE_STATE_FLAG));
   const pending = pendingExperienceUserTurns(db, {});
   io.out(`          last state ${state ? `${state.state}${state.error ? ` (${state.error})` : ''}${state.ts ? ` at ${new Date(state.ts * 1000).toISOString()}` : ''}` : '-'}` +
@@ -337,6 +372,9 @@ export async function serviceSetup(storeArg: string | undefined, io: ServiceIo):
     db.close();
   }
   io.out(`\nSaved ${path}: preset ${preset}${compileConfigured(next) ? `, compile model ${local ? 'registered as local' : 'treated as cloud'}` : ', compile off until an endpoint and a model are set'}.\n`);
+  if (compileConfigured(next)) {
+    io.out('Default two-tier reasoning: compile uses medium, while cue/use omit reasoning (none); configure compile.aux/cue_route/use_route in valise.json if needed (setting reasoning_effort to high significantly increases latency and token usage).\n');
+  }
   await reloadDaemon(store, io);
   io.out(`Check with: valise --db ${store} status\n`);
   return 0;

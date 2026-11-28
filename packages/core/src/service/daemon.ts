@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { openStore, type Db } from '../store/db.ts';
 import { setAuditAnnotation } from '../store/audit.ts';
 import { MemoryService } from './api.ts';
-import { BatchDriver, compileRoute, localRegistration } from './batch-compile.ts';
+import { BatchDriver, compileRoute, localRegistration, resolvePassRoutes } from './batch-compile.ts';
 import { effectiveCues, effectiveUse, loadServiceConfig, SERVICE_DEFAULTS, type ServiceConfig } from './config.ts';
 import { ensureSocketDir, lockPathFor, serviceBuildId, socketPathFor } from './paths.ts';
 import { EmbedSidecar } from './embed-sidecar.ts';
@@ -174,16 +174,21 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
   const idleExitMs = (opts.idleExitSeconds ?? cfg.idle_exit_seconds ?? SERVICE_DEFAULTS.idle_exit_seconds) * 1000;
 
   let idleCompileTimer: NodeJS.Timeout | null = null;
-  const driverFor = (c: ServiceConfig, agent = 'claude-code') => new BatchDriver(db, {
-    route: compileRoute(c.compile, env, localRegistration(db)),
-    retrieveConfig: service.retrieveConfig(agent),
-    minTurns: c.compile_min_turns ?? SERVICE_DEFAULTS.compile_min_turns,
-    // BETA-1: cues are on by default (open items only on a cloud route); `compile.cues: false` turns them off.
-    cues: effectiveCues(c),
-    // USE-2: the use pass is on by default; `compile.use: false` turns it off.
-    use: effectiveUse(c),
-    ...(opts.fetchImpl && { fetchImpl: opts.fetchImpl }),
-  });
+  const driverFor = (c: ServiceConfig, agent = 'claude-code') => {
+    const routes = resolvePassRoutes(c.compile, env, localRegistration(db));
+    return new BatchDriver(db, {
+      route: routes.compile,
+      cueRoute: routes.cue,
+      useRoute: routes.use,
+      retrieveConfig: service.retrieveConfig(agent),
+      minTurns: c.compile_min_turns ?? SERVICE_DEFAULTS.compile_min_turns,
+      // BETA-1: cues are on by default (open items only on a cloud route); `compile.cues: false` turns them off.
+      cues: effectiveCues(c),
+      // USE-2: the use pass is on by default; `compile.use: false` turns it off.
+      use: effectiveUse(c),
+      ...(opts.fetchImpl && { fetchImpl: opts.fetchImpl }),
+    });
+  };
   const service = new MemoryService(db, cfg, {
     batchRecommended: () => driver.schedule({ force: true, immediate: true }),
     assistantTurn: () => {

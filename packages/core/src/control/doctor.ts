@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, lstatSync 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { effectiveCues, compileConfigured, loadServiceConfig, serviceConfigPath, effectiveUse, type ServiceConfig } from '../service/config.ts';
-import { compileRoute, localRegistrationAt, routeProblem } from '../service/batch-compile.ts';
+import { compileRoute, highReasoningPasses, localRegistrationAt, passConfigFor, routeProblem } from '../service/batch-compile.ts';
 import { resolveEmbedding, embedLoopback, loopbackEndpoint } from '../retrieve/embedding.ts';
 import { callService, connectService } from '../service/client.ts';
 import { socketPathFor } from '../service/paths.ts';
@@ -101,7 +101,27 @@ function configChecks(store: string, env: DoctorOptions['env']): { checks: Check
     const keyName = cfg.compile!.api_key_env;
     const fix = problem?.includes('key variable') && keyName ? `export ${keyName}=<your key> before starting the host, or change compile.api_key_env` : 'run `valise setup` again, or fix compile in valise.json';
     if (problem || !route) checks.push({ name: 'compile route', status: 'fail', detail: problem ?? 'the route is rejected', fix });
-    else checks.push({ name: 'compile route', status: 'pass', detail: `${route.location === 'local' ? 'local (registered)' : 'cloud'} route, ${key}; use pass ${effectiveUse(cfg) ? 'on' : 'off'}, cues ${effectiveCues(cfg) ? `on (${route.location === 'local' ? 'private items too' : 'open items only'})` : 'off'}` });
+    else {
+      checks.push({ name: 'compile route', status: 'pass', detail: `${route.location === 'local' ? 'local (registered)' : 'cloud'} route, ${key}; use pass ${effectiveUse(cfg) ? 'on' : 'off'}, cues ${effectiveCues(cfg) ? `on (${route.location === 'local' ? 'private items too' : 'open items only'})` : 'off'}` });
+      for (const pass of ['cue', 'use'] as const) {
+        const hasOverride = !!(cfg.compile?.aux || (pass === 'cue' ? cfg.compile?.cue_route : cfg.compile?.use_route));
+        if (!hasOverride) continue;
+        const pCfg = passConfigFor(cfg.compile, pass);
+        const pProb = routeProblem(pCfg, env);
+        if (pProb) {
+          checks.push({ name: `${pass} route`, status: 'fail', detail: pProb, fix: `check compile.${pass}_route or compile.aux in valise.json` });
+        }
+      }
+      const high = highReasoningPasses(cfg.compile);
+      if (high.length) {
+        checks.push({
+          name: 'reasoning effort',
+          status: 'warn',
+          detail: `reasoning_effort=high on ${high.join(', ')} significantly increases latency and token usage`,
+          fix: 'use medium/low for compile and none for cue/use unless you specifically need high reasoning',
+        });
+      }
+    }
   }
   return { checks, cfg };
 }

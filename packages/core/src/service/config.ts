@@ -12,6 +12,19 @@ import { isPresetName, PRESET_NAMES, resolvePreset, type ForgetMode } from './pr
 
 export const SERVICE_CONFIG_FILE = 'valise.json';
 
+export const REASONING_EFFORTS = ['low', 'medium', 'high', 'none'] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
+/** Fine-grained per-pass route and effort override inside `compile` (P0-1). */
+export interface PassRouteOverride {
+  base_url?: string;
+  model?: string;
+  api_key_env?: string;
+  timeout_seconds?: number;
+  max_output_tokens?: number;
+  reasoning_effort?: ReasoningEffort;
+}
+
 export interface CompileRouteConfig {
   base_url?: string;
   model?: string;
@@ -24,27 +37,68 @@ export interface CompileRouteConfig {
   retry_delay_seconds?: number;
   /** Output cap sent as `max_tokens`. Absent: the request carries no cap (the route default applies). */
   max_output_tokens?: number;
-  /** `none` omits the field. Absent: `high`, as in the Hermes plugin. */
-  reasoning_effort?: 'low' | 'medium' | 'high' | 'none';
+  /** Tier-1 compile reasoning effort (`none` omits the field). Default `medium` (two-tier default); `high` raises latency and cost. */
+  reasoning_effort?: ReasoningEffort;
   /** P4-cue-1: one "applies when" cue call after each successful batch, on this route. Default true (BETA-1); false turns it off. Private items get cues only on a local route. */
   cues?: boolean;
   /** USE-1/USE-2: one use call after each successful batch. Default true; false turns it off. */
   use?: boolean;
+  /** Tier-2 default override for lightweight auxiliary passes (`cue` and `use`, default effort `none`). */
+  aux?: PassRouteOverride;
+  /** Fine-grained override for the `cue` pass (wins over `aux`). */
+  cue_route?: PassRouteOverride;
+  /** Fine-grained override for the `use` pass (wins over `aux`). */
+  use_route?: PassRouteOverride;
+  /** Shorthand to set `cue` pass reasoning effort (`none` by default). */
+  cue_reasoning_effort?: ReasoningEffort;
+  /** Shorthand to set `use` pass reasoning effort (`none` by default). */
+  use_reasoning_effort?: ReasoningEffort;
 }
 
-export const REASONING_EFFORTS = ['low', 'medium', 'high', 'none'] as const;
+const PASS_OVERRIDE_KEYS = new Set(['base_url', 'model', 'api_key_env', 'timeout_seconds', 'max_output_tokens', 'reasoning_effort']);
+
+function validatePassOverride(raw: unknown, where: string): void {
+  if (raw === undefined) return;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${where}: expected an object`);
+  const o = raw as Record<string, unknown>;
+  for (const k of Object.keys(o)) {
+    if (!PASS_OVERRIDE_KEYS.has(k)) throw new Error(`${where}.${k}: unknown key`);
+  }
+  for (const k of ['base_url', 'model', 'api_key_env'] as const) {
+    if (o[k] !== undefined && typeof o[k] !== 'string') throw new Error(`${where}.${k}: must be a string`);
+  }
+  for (const k of ['timeout_seconds', 'max_output_tokens'] as const) {
+    const v = o[k];
+    if (v !== undefined && (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1)) {
+      throw new Error(`${where}.${k}: must be a positive integer, got ${JSON.stringify(v)}`);
+    }
+  }
+  if (o.reasoning_effort !== undefined && !(REASONING_EFFORTS as readonly unknown[]).includes(o.reasoning_effort)) {
+    throw new Error(`${where}.reasoning_effort: must be one of ${REASONING_EFFORTS.join(', ')}, got ${JSON.stringify(o.reasoning_effort)}`);
+  }
+}
 
 /** Throws a clear message for an invalid compile route knob. */
 export function validateCompileRoute(c: unknown, where = 'compile'): void {
   if (c === undefined) return;
   if (!c || typeof c !== 'object' || Array.isArray(c)) throw new Error(`${where}: expected an object`);
-  const { max_output_tokens: m, reasoning_effort: r } = c as CompileRouteConfig;
+  const cfg = c as CompileRouteConfig;
+  const { max_output_tokens: m, reasoning_effort: r } = cfg;
   if (m !== undefined && (typeof m !== 'number' || !Number.isSafeInteger(m) || m < 1)) throw new Error(`${where}.max_output_tokens: must be a positive integer, got ${JSON.stringify(m)}`);
   if (r !== undefined && !(REASONING_EFFORTS as readonly unknown[]).includes(r)) throw new Error(`${where}.reasoning_effort: must be one of ${REASONING_EFFORTS.join(', ')}, got ${JSON.stringify(r)}`);
-  const cues = (c as CompileRouteConfig).cues;
+  if (cfg.cue_reasoning_effort !== undefined && !(REASONING_EFFORTS as readonly unknown[]).includes(cfg.cue_reasoning_effort)) {
+    throw new Error(`${where}.cue_reasoning_effort: must be one of ${REASONING_EFFORTS.join(', ')}, got ${JSON.stringify(cfg.cue_reasoning_effort)}`);
+  }
+  if (cfg.use_reasoning_effort !== undefined && !(REASONING_EFFORTS as readonly unknown[]).includes(cfg.use_reasoning_effort)) {
+    throw new Error(`${where}.use_reasoning_effort: must be one of ${REASONING_EFFORTS.join(', ')}, got ${JSON.stringify(cfg.use_reasoning_effort)}`);
+  }
+  const cues = cfg.cues;
   if (cues !== undefined && typeof cues !== 'boolean') throw new Error(`${where}.cues: must be true or false, got ${JSON.stringify(cues)}`);
-  const use = (c as CompileRouteConfig).use;
+  const use = cfg.use;
   if (use !== undefined && typeof use !== 'boolean') throw new Error(`${where}.use: must be true or false, got ${JSON.stringify(use)}`);
+  validatePassOverride(cfg.aux, `${where}.aux`);
+  validatePassOverride(cfg.cue_route, `${where}.cue_route`);
+  validatePassOverride(cfg.use_route, `${where}.use_route`);
 }
 
 export interface AgentOptions {
