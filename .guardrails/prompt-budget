@@ -1,0 +1,3 @@
+limit packages/prompts/*.md 200 10000
+limit AGENTS.md 120 6000
+limit CLAUDE.md 120 6000

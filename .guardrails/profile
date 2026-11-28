@@ -1,0 +1,2 @@
+preset=medium
+modules=delivery,critique:brief,review,security:full,prompt

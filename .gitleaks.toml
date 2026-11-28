@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "synthetic fixtures used by the guardrail self-test"
+paths = ['''tests/guardrail-selftest/fixtures/.*''']

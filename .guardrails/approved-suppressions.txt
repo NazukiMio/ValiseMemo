@@ -1,0 +1,5 @@
+packages/core/sidecar/valise_embed.py:from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+packages/core/sidecar/valise_embed.py:except Exception as e:  # noqa: BLE001
+packages/core/sidecar/valise_rerank.py:from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+packages/core/sidecar/valise_rerank.py:except Exception as e:  # noqa: BLE001
+packages/hermes/tests/test_plugin.py:import hermes_stubs as hs  # noqa: E402
