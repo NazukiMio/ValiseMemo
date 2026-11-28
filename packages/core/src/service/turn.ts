@@ -3,7 +3,8 @@
 // Moved verbatim from the v1 `hooks.ts` by RETIRE-1; logic unchanged.
 
 import { type Db, tx, nowTs } from '../store/db.ts';
-import { addStaging, appendRecord, getRecord, sessionDirectives, type EndReason, type RecordRow } from '../store/records.ts';
+import { appendRecord, addStaging, getRecord, sessionDirectives, type EndReason, type RecordRow } from '../store/records.ts';
+import { recordPersonMentionsForTurn } from '../store/people.ts';
 import { detectExperienceRemember } from '../capture/experience.ts';
 import { secrecyRequested } from '../compile/faithful.ts';
 import { classifyIncoming, type HostRule } from '../capture/host.ts';
@@ -112,6 +113,7 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
     // Only the user's own words can become a directive (05 §5.1, 06 §6.3).
     let directive: PreTurnResult['directive'] = null;
     if (isUser) {
+      recordPersonMentionsForTurn(db, record.content, { session_id: sessionId, now, tick: record.tick, config });
       const d = detectDirective(record.content);
       if (d) directive = { staging_id: addStaging(db, record.record_id, d.directive), text: d.directive, rule: d.rule };
     }

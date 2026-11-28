@@ -53,6 +53,8 @@ export interface ItemRow {
   created_tick: number;
   updated_ts: number;
   version: number;
+  /** Structured subject of the memory ('user' or 'person:<person_id>', docs/10). */
+  subject?: string;
   /** Privacy category from the compile reply (IAM-1); null for items written before it or without one. */
   category?: PrivacyCategory | null;
 }
@@ -138,12 +140,17 @@ export interface CreateItemInput {
   locked?: boolean;
   /** Records this item is derived from; first one is the origin. */
   evidence?: string[];
+  /** Structured subject ('user' or 'person:<person_id>'). */
+  subject?: string;
   /** Privacy category the compile parsed (IAM-1). Stored only when given. */
   category?: PrivacyCategory;
 }
 
 export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compiler'): ItemRow {
   if (!KINDS.includes(input.kind)) throw new Error(`unknown kind: ${input.kind}`);
+  if (input.subject !== undefined && input.subject !== 'user' && !/^person:[a-z0-9_-]+$/i.test(input.subject)) {
+    throw new Error(`invalid item subject: ${JSON.stringify(input.subject)}`);
+  }
   const gist = redact(input.gist).text;
   if ([...gist].length > GIST_MAX_CHARS) throw new Error(`gist longer than ${GIST_MAX_CHARS} chars`);
   if (input.locked && actor !== 'user') throw new LockedItem('only the user can create locked (canon) items');
@@ -197,6 +204,7 @@ export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compi
       created_tick: tick,
       updated_ts: nowTs(),
       version: 1,
+      subject: input.subject ?? 'user',
       ...(input.category && { category: input.category }),
     };
     const cols = Object.keys(row) as (keyof ItemRow)[];
@@ -355,7 +363,12 @@ export function supersede(db: Db, oldId: string, replacement: CreateItemInput, a
     db.prepare('UPDATE items SET valid_to_ts = ?, updated_ts = ?, version = version + 1 WHERE item_id = ?').run(at, nowTs(), oldId);
     audit(db, actor, 'update', oldId, { valid_to_ts: old.valid_to_ts }, { valid_to_ts: at });
     setStatus(db, oldId, 'superseded', actor);
-    return createItem(db, { ...replacement, supersedes_id: oldId, valid_from_ts: replacement.valid_from_ts ?? at }, actor);
+    return createItem(db, {
+      ...replacement,
+      subject: replacement.subject ?? old.subject ?? 'user',
+      supersedes_id: oldId,
+      valid_from_ts: replacement.valid_from_ts ?? at,
+    }, actor);
   });
 }
 

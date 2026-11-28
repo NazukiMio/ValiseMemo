@@ -9,8 +9,7 @@
 // Views: an allow may carry `full`, `summary` or `exists`. Items carry no summary or exists text yet (it is to be
 // written at compile time, §11.5), so a non-full view always falls back to deny with reason `view-unavailable`.
 //
-// `subject` and `namespace` have no column yet: every item is about the user (`user`) and lives in `main`'s
-// namespace (`main`) until person cards (10) and namespaces (§11.13 step 5).
+// `subject` now lives on `items` ('user' or 'person:<person_id>', docs/10); `namespace` remains `main` until §11.13 step 5.
 
 import type { ItemRow } from '../store/items.ts';
 
@@ -122,11 +121,12 @@ export function actionMatches(pattern: string, action: string): boolean {
 
 function resourceMatches(cond: ResourceCondition | undefined, item: PolicyItem): boolean {
   if (!cond) return true;
+  const rawSubject = item.subject ?? DEFAULT_SUBJECT;
   const fields: Record<keyof ResourceCondition, string | null> = {
     category: item.category ?? null,
     visibility: item.visibility,
     kind: item.kind,
-    subject: item.subject ?? DEFAULT_SUBJECT,
+    subject: rawSubject === 'self' ? DEFAULT_SUBJECT : rawSubject,
     namespace: item.namespace ?? DEFAULT_NAMESPACE,
   };
   for (const key of Object.keys(cond) as (keyof ResourceCondition)[]) {

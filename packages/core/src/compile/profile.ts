@@ -5,6 +5,8 @@
 
 import { type Db, getFlag, nowTs } from '../store/db.ts';
 import { latestSnapshot } from '../store/injections.ts';
+import { formatPersonIndexLine, indexEligiblePeople, isPersonItem } from '../store/people.ts';
+import type { RetrieveConfig } from '../retrieve/config.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
 import { getItem, type ItemRow } from '../store/items.ts';
 import { canRead } from '../iam/policy.ts';
@@ -15,11 +17,12 @@ export const DEFAULT_PROFILE_BUDGET = 2000;
 
 /** SQL condition on `items` for profile eligibility; two `?` parameters: now (unix seconds). */
 const ELIGIBLE = `status = 'confirmed' AND suppressed = 0 AND parent_id IS NULL
+  AND partition <> 'relation' AND subject = 'user'
   AND (valid_from_ts IS NULL OR valid_from_ts <= ?)
   AND (valid_to_ts IS NULL OR valid_to_ts > ?) AND item_id NOT IN (SELECT item_id FROM rewrite_queue)`;
 
 /** May `main` read this item in its resident profile? */
-export const profileReadable = (item: ItemRow): boolean => canRead(MAIN, item, { surface: 'profile' });
+export const profileReadable = (item: ItemRow): boolean => !isPersonItem(item) && canRead(MAIN, item, { surface: 'profile' });
 
 export function profileEligible(db: Db, itemId: string, now = nowTs()): boolean {
   const item = db.prepare(`SELECT * FROM items WHERE item_id = ? AND ${ELIGIBLE}`).get(itemId, now, now) as unknown as ItemRow | undefined;
@@ -53,14 +56,25 @@ export interface FrozenProfile {
  * plain line each, within the budget, with no model call; it is not stored, so the snapshot table only ever
  * holds model-written profiles, and the next compile rebuilds the real one.
  */
-export function frozenProfile(db: Db, budget = DEFAULT_PROFILE_BUDGET, includes?: (item: ItemRow) => boolean): FrozenProfile {
+export function frozenProfile(
+  db: Db,
+  budget = DEFAULT_PROFILE_BUDGET,
+  includes?: (item: ItemRow) => boolean,
+  opts?: { config?: Partial<RetrieveConfig>; excludedItemIds?: ReadonlySet<string> },
+): FrozenProfile {
   const snap = latestSnapshot(db);
   const now = nowTs();
+  const indexLine = formatPersonIndexLine(indexEligiblePeople(db, opts));
+  const withIndex = (base: string) => {
+    if (!indexLine) return base;
+    const combined = base ? `${base}\n${indexLine}` : indexLine;
+    return estimateTokens(combined) <= budget ? combined : base;
+  };
   if (snap && getFlag(db, PROFILE_DIRTY) !== '1' && snap.item_ids.every((id) => {
     const item = includes ? getItem(db, id) : undefined;
     return (!includes || (!!item && includes(item))) && profileEligible(db, id, now);
   })) {
-    return { profile: snap.content, snapshot_id: snap.snapshot_id, profileItemIds: snap.item_ids };
+    return { profile: withIndex(snap.content), snapshot_id: snap.snapshot_id, profileItemIds: snap.item_ids };
   }
   const lines: string[] = [];
   const ids: string[] = [];
@@ -70,5 +84,5 @@ export function frozenProfile(db: Db, budget = DEFAULT_PROFILE_BUDGET, includes?
     lines.push(line);
     ids.push(i.item_id);
   }
-  return { profile: lines.join('\n'), snapshot_id: null, profileItemIds: ids };
+  return { profile: withIndex(lines.join('\n')), snapshot_id: null, profileItemIds: ids };
 }

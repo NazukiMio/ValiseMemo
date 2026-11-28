@@ -11,6 +11,7 @@ import { experienceForbiddenIds, experienceForgottenSpans, experienceRecordPriva
 import { forgetGeneration } from '../store/forget.ts';
 import { saveSnapshot } from '../store/injections.ts';
 import { addEvidence, aliasesOf, createItem, GIST_MAX_CHARS, getItem, KINDS, setStatus, supersede, updateItem, VISIBILITY_RANK, type CreateItemInput, type ItemRow, type Kind, type Visibility } from '../store/items.ts';
+import { isPersonItem, personAliases, personSubject, upsertPerson, type PersonRow, type PersonStatus } from '../store/people.ts';
 import type { RecordRow } from '../store/records.ts';
 import { compiledThrough, WATERMARK } from './watermark.ts';
 import { contentKeys, copiedFrom, sharesContent } from './content-keys.ts';
@@ -42,6 +43,7 @@ interface ExperienceBatchItem {
   item_id: string;
   version: number;
   kind: Kind;
+  subject: string;
   gist: string;
   reason: string | null;
   condition: string | null;
@@ -52,12 +54,21 @@ interface ExperienceBatchItem {
   can_supersede: boolean;
 }
 
+export interface ExperienceBatchPerson {
+  person_id: string;
+  display_name: string;
+  aliases: string[];
+  relation: string | null;
+  status: PersonStatus;
+}
+
 /** JSON-safe boundary for a trusted worker. Send only `request` to the model. */
 export interface PreparedExperienceBatch {
   request: { system: string; user: string };
   records: ExperienceBatchRecord[];
   items: ExperienceBatchItem[];
   rewrites: ExperienceBatchRewrite[];
+  people: ExperienceBatchPerson[];
   now: number;
   recordLimit: number;
   config: RetrieveConfig;
@@ -89,6 +100,8 @@ interface ExperienceDurableChange {
   gist: string;
   reason?: string;
   condition?: string;
+  about?: string;
+  about_relation?: string;
   status: 'confirmed' | 'tentative';
   category?: PrivacyCategory;
   visibility?: Visibility;
@@ -161,7 +174,8 @@ Category marks a sensitive item; omit it otherwise.
 Visibility: open is the default. Use private when the category is sensitive or the user asks to keep it between you, and sealed when the user asks that it never be raised. Plain work, schedule and preference items stay open. A secret the user keeps from someone (for example a job search hidden from an employer) is private, and its gist states the fact plainly, not a softened version.
 A short-lived exception is transient with only its id and evidence. It must never become durable memory. For a clear durable replacement, use supersede with previous {item_id, version} from the supplied items marked can_supersede, or {change_id} for an earlier change in this reply. A supersede keeps the old item's kind; if the kind would change, add a new item instead. Cite new user evidence which establishes both the subject and the changed value. Retain the existing condition if it still applies. Order changes by evidence chronology. Skip an unchanged duplicate.
 The rewrites input contains items whose old text was forgotten. Rebuild only from the surviving records attached to that rewrite. For each supported rebuild, return in an optional rewrites array {item_id, version, disposition:"replace", gist, reason?, condition?, evidence:[{record_id, quote}]}. If the surviving evidence cannot support the memory, return disposition:"archive" with evidence. Only cite exact supplied quotes. Do not use any other records or item text to rebuild it.
-The optional profile is an ordered array of current confirmed, open, enduring item IDs or change IDs. Omit it if a profile update is unnecessary. Use changes: [] if nothing is worth retaining.`;
+The optional profile is an ordered array of current confirmed, open, enduring item IDs or change IDs. Omit it if a profile update is unnecessary. Use changes: [] if nothing is worth retaining.
+Use optional about ("self" or omitted for the user's own facts, preferences, or constraints even when mentioning someone else; otherwise a person's name, callsign, or supplied person_id) and optional about_relation (relationship to the user, e.g. roommate, sister) for facts about another person. Facts about another person go to their person card (relation), sensitive facts about another person default to private, and other people's items never enter profile.`;
 /** First 12 hex of sha256 over the experience compile system prompt (LBL-1 labels). */
 export const EXPERIENCE_PROMPT_HASH = createHash('sha256').update(SYSTEM).digest('hex').slice(0, 12);
 
@@ -289,13 +303,37 @@ function prepare(db: Db, input: ExperienceBatchOptions, max = Number.MAX_SAFE_IN
   const records = rows.flatMap((r) => r.withheld || (strictCloud && r.sensitivity === 'sensitive') ? [] : shownRecord(db, r, undefined, local));
   const rawItems = currentItems(db, now, strictCloud, records.filter((r) => r.source === 'user').map((r) => r.text).join('\n').slice(0, 6000));
   const items = rawItems.map((i): ExperienceBatchItem => ({
-    item_id: i.item_id, version: i.version, kind: i.kind, gist: clip(i.gist, GIST_MAX_CHARS),
+    item_id: i.item_id, version: i.version, kind: i.kind, subject: i.subject ?? 'user', gist: clip(i.gist, GIST_MAX_CHARS),
     reason: i.detail === null ? null : clip(i.detail, 600), condition: i.condition === null ? null : clip(i.condition, 600),
     status: i.status, aliases: aliasesOf(i).map((a) => clip(a, 80)), valid_from_ts: i.valid_from_ts, supersedes_id: i.supersedes_id, can_supersede: i.locked === 0,
   }));
-  const request = { system: SYSTEM, user: JSON.stringify({ records, items, rewrites }) };
-  const fingerprint = createHash('sha256').update(JSON.stringify({ rows, items, rewrites, from, to, localFrom, localTo, now, config, generation: forgetGeneration(db) })).digest('hex');
-  return { request, records, items, rewrites, from, to, localTo, now, recordLimit, config, fingerprint };
+  const forbiddenIds = experienceForbiddenIds(db, true);
+  const peopleRows = db.prepare('SELECT * FROM people ORDER BY mention_count DESC, last_ts DESC, person_id ASC').all() as unknown as PersonRow[];
+  const people: ExperienceBatchPerson[] = [];
+  for (const p of peopleRows) {
+    const itemsForPerson = db.prepare(
+      `SELECT i.item_id, i.visibility FROM items i WHERE i.subject = ? AND i.status NOT IN ('archived', 'superseded')`,
+    ).all(personSubject(p.person_id)) as { item_id: string; visibility: Visibility }[];
+    const visibleItems = itemsForPerson.filter((it) => !forbiddenIds.has(it.item_id));
+    if (itemsForPerson.length > 0 && visibleItems.length === 0) continue;
+    if (!local && itemsForPerson.length > 0 && !visibleItems.some((it) => it.visibility === 'open')) continue;
+    if (strictCloud && itemsForPerson.length > 0) {
+      const anyOpenNonSensitive = visibleItems.some((it) => it.visibility === 'open' && !db.prepare(
+        `SELECT 1 FROM item_evidence e JOIN records r USING (record_id) WHERE e.item_id = ? AND r.sensitivity = 'sensitive' LIMIT 1`,
+      ).get(it.item_id));
+      if (!anyOpenNonSensitive) continue;
+    }
+    people.push({
+      person_id: p.person_id,
+      display_name: redact(p.display_name).text,
+      aliases: personAliases(p).map((a) => clip(a, 80)),
+      relation: p.relation ? clip(p.relation, 40) : null,
+      status: p.status,
+    });
+  }
+  const request = { system: SYSTEM, user: JSON.stringify({ records, items, rewrites, ...(people.length && { people }) }) };
+  const fingerprint = createHash('sha256').update(JSON.stringify({ rows, items, rewrites, people, from, to, localFrom, localTo, now, config, generation: forgetGeneration(db) })).digest('hex');
+  return { request, records, items, rewrites, people, from, to, localTo, now, recordLimit, config, fingerprint };
 }
 
 /** Frozen profile for the shared stream. Legacy assistant identity stays in the host prompt. */
@@ -378,6 +416,9 @@ function parseChange(value: unknown, byRecord: ReadonlyMap<string, ExperienceBat
   const gist = field(item.gist, GIST_MAX_CHARS, 'change: gist');
   const condition = optionalText(item.condition, 600, 'change: condition');
   const reason = optionalText(item.reason, 600, 'change: reason');
+  const aboutRaw = optionalText(item.about, 60, 'change: about');
+  const about = aboutRaw && !/^(?:self|user)$/i.test(aboutRaw) ? aboutRaw : undefined;
+  const about_relation = optionalText(item.about_relation, 40, 'change: about_relation');
   const category = item.category == null ? undefined : choice(item.category, PRIVACY_CATEGORIES, 'change: category');
   const visibility = item.visibility == null ? undefined : choice(item.visibility, ['open', 'private', 'sealed'] as const, 'change: visibility');
   const importance = item.importance == null ? undefined : choice(item.importance, [1, 2, 3, 4] as const, 'change: importance');
@@ -391,7 +432,7 @@ function parseChange(value: unknown, byRecord: ReadonlyMap<string, ExperienceBat
       previous = { item_id: field(prev.item_id, 60, 'supersession: previous'), version: Number(prev.version) };
     } else return fail('supersession: previous');
   } else if (item.previous != null) return fail('change: unexpected previous');
-  return { change: { op, id, kind, status, gist, evidence, reason, condition, category, visibility, importance, aliases, previous }, deduped };
+  return { change: { op, id, kind, status, gist, evidence, reason, condition, about, about_relation, category, visibility, importance, aliases, previous }, deduped };
 }
 
 function supportsSubject(quote: string, item: ItemRow): boolean {
@@ -579,9 +620,28 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
       const { context, base, needsConsent, confidential } = assessed;
       // The add a supersession fell back to is never less private than the item it tried to replace.
       const floor = failed ? target?.visibility ?? 'open' : 'open';
-      const visibility = mostPrivate(base, change.visibility ?? 'open', confidential ? 'private' : 'open', old?.visibility ?? 'open', floor);
+      let partition: CreateItemInput['partition'] = EXPERIENCE_PARTITION;
+      let subject = 'user';
+      if (change.about) {
+        const person = upsertPerson(db, {
+          name: change.about,
+          relation: change.about_relation,
+          session_id: origin.session_id,
+          now: origin.ts,
+          tick: origin.tick,
+          config,
+        });
+        partition = 'relation';
+        subject = personSubject(person.person_id);
+      } else if (old && isPersonItem(old)) {
+        partition = old.partition;
+        subject = old.subject ?? 'user';
+      }
+      const personSensitive = partition === 'relation' && !!change.category && config.privacy_mode !== 'local';
+      const visibility = mostPrivate(base, personSensitive ? 'private' : 'open', change.visibility ?? 'open', confidential ? 'private' : 'open', old?.visibility ?? 'open', floor);
       const item: CreateItemInput = {
-        partition: EXPERIENCE_PARTITION, kind: change.kind, gist: change.gist, detail: change.reason,
+        partition, kind: change.kind, gist: change.gist, detail: change.reason,
+        subject,
         condition: change.condition ?? old?.condition ?? undefined, importance: change.importance ?? old?.importance as CreateItemInput['importance'],
         status: needsConsent ? 'candidate' : change.status, source_type: confirmed ? 'user_stated' : 'assistant_inferred',
         visibility, aliases: change.aliases ?? (old && aliasesOf(old)),

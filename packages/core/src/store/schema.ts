@@ -353,4 +353,23 @@ CREATE TABLE migrate_imports (
 ) STRICT;
 CREATE INDEX migrate_imports_record ON migrate_imports(record_id);
 `,
+  // PERSON-1: structured item subject ('user' or 'person:<person_id>') and person cards (docs/10).
+  `
+ALTER TABLE items ADD COLUMN subject TEXT NOT NULL DEFAULT 'user' CHECK (subject = 'user' OR subject LIKE 'person:%');
+CREATE INDEX items_subject ON items(subject);
+CREATE TABLE people (
+    person_id     TEXT PRIMARY KEY,
+    display_name  TEXT NOT NULL,
+    aliases       TEXT NOT NULL DEFAULT '[]',
+    relation      TEXT,
+    status        TEXT NOT NULL DEFAULT 'tentative' CHECK (status IN ('tentative', 'confirmed')),
+    mention_count INTEGER NOT NULL DEFAULT 1,
+    first_ts      INTEGER NOT NULL,
+    last_ts       INTEGER NOT NULL,
+    last_tick     INTEGER NOT NULL,
+    session_ids   TEXT NOT NULL DEFAULT '[]',
+    entity_id     TEXT
+) STRICT;
+CREATE INDEX people_status ON people(status, mention_count DESC);
+`,
 ];

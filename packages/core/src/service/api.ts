@@ -21,6 +21,8 @@ import { reconcileScheduleCalendar, runSchedule, type ScheduleCalendarEvent, typ
 import { preTurn, postTurn, renderProfile, sessionInjections, type InjectionView, type ToolEvent } from './turn.ts';
 import { frozenProfile, profilePicks, type FrozenProfile } from '../compile/profile.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
+import { formatPersonIndexLine, indexEligiblePeople, isPersonItem, matchMentionedPeople } from '../store/people.ts';
+import { userIsSubject } from '../retrieve/experience-policy.ts';
 import { HandleMap, neutralizeTags, oneLine, renderMemoryBlock, STATIC_INSTRUCTIONS } from '../retrieve/render.ts';
 import { canRead, evaluate } from '../iam/policy.ts';
 import { MAIN, mainPrincipal, type MainPolicy } from '../iam/builtin.ts';
@@ -264,7 +266,7 @@ export class MemoryService {
     const includes = (item: ItemRow) => item.partition !== 'self' && item.kind !== 'persona' && item.scope === 'global' && !excluded.has(item.item_id);
     const budget = this.budgets.profile_tokens;
     if (budget === 0) return { profile: '', snapshot_id: null, profileItemIds: [] };
-    const snap = frozenProfile(this.db, budget, includes);
+    const snap = frozenProfile(this.db, budget, includes, { excludedItemIds: excluded });
     if (estimateTokens(snap.profile) <= budget) return snap;
     const lines: string[] = [];
     const ids: string[] = [];
@@ -274,6 +276,8 @@ export class MemoryService {
       lines.push(line);
       ids.push(i.item_id);
     }
+    const indexLine = formatPersonIndexLine(indexEligiblePeople(this.db, { excludedItemIds: excluded }));
+    if (indexLine && estimateTokens([...lines, indexLine].join('\n')) <= budget) lines.push(indexLine);
     return { profile: lines.join('\n'), snapshot_id: null, profileItemIds: ids };
   }
 
@@ -464,7 +468,8 @@ export class MemoryService {
       if (!s) return { ...x, trigger, gate: x.via ? 'sibling' : 'standing' };
       const p = scoreParts(s.item, 0, s.tick, cfg);
       const rest = cfg.w_imp * p.importance + cfg.w_ev * p.evidence + cfg.w_use * p.use + cfg.w_rec * p.recency;
-      const relevance = cfg.w_rel > 0 ? Math.max(0, Math.min(1, (x.score - rest) / cfg.w_rel)) : 0;
+      const rawScore = isPersonItem(s.item) && cfg.person_gain > 0 ? x.score / cfg.person_gain : x.score;
+      const relevance = cfg.w_rel > 0 ? Math.max(0, Math.min(1, (rawScore - rest) / cfg.w_rel)) : 0;
       const round = (n: number) => Math.round(n * 1000) / 1000;
       return {
         ...x, trigger,
@@ -533,6 +538,14 @@ export class MemoryService {
     return { s: this.db.prepare('SELECT * FROM v2_sessions WHERE session_id = ?').get(next) as unknown as V2Session, handoff, rolled: true };
   }
 
+  #suppressCare(text: string): boolean {
+    const clean = redact(text).text;
+    const frame = hybridTopicFrame(clean);
+    if (frame.suppressCare) return true;
+    const mentioned = matchMentionedPeople(this.db, clean);
+    return mentioned.length > 0 && !userIsSubject(clean);
+  }
+
   /** A repeated host message: the context of its first call, recomputed from the stored turn; nothing written. */
   #replay(recordId: string | null, now: number): TurnContextResult {
     if (!recordId) return { context: '', injection_id: null };
@@ -540,7 +553,7 @@ export class MemoryService {
       { session_id: string; injection_id: string | null; remember_status: string | null } | undefined;
     const record = getRecord(this.db, recordId);
     if (!turn?.injection_id || !record) return { context: '', injection_id: null };
-    const suppressCare = hybridTopicFrame(redact(record.content).text).suppressCare;
+    const suppressCare = this.#suppressCare(record.content);
     return tx(this.db, () => this.#context(turn.session_id, record, turn.injection_id!, turn.remember_status, now, suppressCare));
   }
 
@@ -563,7 +576,7 @@ export class MemoryService {
       this.#touch(s.session_id, now);
       s = this.#frozen(s.session_id, now);
       const policy = this.#mainPolicy(s.agent);
-      const suppressCare = hybridTopicFrame(redact(text).text).suppressCare;
+      const suppressCare = this.#suppressCare(text);
       const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
       const profileItemIds = JSON.parse(s.profile_items) as string[];
       const previousUserRecordId = this.#lastUserRecord(s.session_id);

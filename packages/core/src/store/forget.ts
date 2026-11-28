@@ -230,12 +230,51 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
   runIn(db, 'UPDATE injections SET snapshot_id = NULL WHERE snapshot_id IN', snapshots);
   runIn(db, 'DELETE FROM profile_snapshots WHERE snapshot_id IN', snapshots);
 
+  const deletedPeopleSubjects = deleted.length
+    ? selectIn<{ subject: string }>(db, "SELECT DISTINCT subject FROM items WHERE subject LIKE 'person:%' AND item_id IN", deleted).map((r) => r.subject)
+    : [];
+
   runIn(db, 'UPDATE items SET parent_id = NULL, updated_ts = ' + nowTs() + ', version = version + 1 WHERE item_id IN', [...detach]);
   runIn(db, 'UPDATE items SET supersedes_id = NULL WHERE supersedes_id IN', deleted);
   runIn(db, 'UPDATE intake SET promoted_item_id = NULL WHERE promoted_item_id IN', deleted);
   runIn(db, 'DELETE FROM audit_log WHERE target IN', deleted);
   runIn(db, 'DELETE FROM rewrite_queue WHERE item_id IN', deleted);
   runIn(db, 'DELETE FROM items WHERE item_id IN', deleted);
+
+  let peopleChanged = false;
+  for (const subj of deletedPeopleSubjects) {
+    const pid = subj.slice(7);
+    const left = db.prepare('SELECT 1 FROM items WHERE subject = ? LIMIT 1').get(subj);
+    if (!left && db.prepare('DELETE FROM people WHERE person_id = ?').run(pid).changes > 0) {
+      peopleChanged = true;
+    }
+  }
+  if (matchesText) {
+    const remainingPeople = db.prepare('SELECT person_id, display_name, aliases, relation FROM people').all() as {
+      person_id: string; display_name: string; aliases: string; relation: string | null;
+    }[];
+    for (const p of remainingPeople) {
+      const aliases = JSON.parse(p.aliases) as string[];
+      const scrubbedAliases = aliases.filter((a) => !matchesText(a));
+      const matchedName = matchesText(p.display_name);
+      const matchedRelation = p.relation ? matchesText(p.relation) : false;
+      if (matchedName) {
+        const hasItems = !!db.prepare('SELECT 1 FROM items WHERE subject = ? LIMIT 1').get(`person:${p.person_id}`);
+        if (!hasItems) {
+          if (db.prepare('DELETE FROM people WHERE person_id = ?').run(p.person_id).changes > 0) peopleChanged = true;
+          continue;
+        }
+      }
+      if (scrubbedAliases.length !== aliases.length || matchedRelation) {
+        db.prepare('UPDATE people SET aliases = ?, relation = ? WHERE person_id = ?').run(
+          JSON.stringify(scrubbedAliases),
+          matchedRelation ? null : p.relation,
+          p.person_id,
+        );
+        peopleChanged = true;
+      }
+    }
+  }
 
   const q = db.prepare(
     `INSERT INTO rewrite_queue (item_id, reason, queued_ts) VALUES (?, ?, ?)
@@ -254,7 +293,7 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
   // Vectors of deleted and tombstoned items were computed from the forgotten text: drop them in the same transaction.
   deleteItemVectors(db, [...deleted, ...queue.keys()]);
   if (matchesText) scrubRetiredAuditText(db, matchesText);
-  if (snapshots.length || tainted.size) setFlag(db, 'profile_dirty', '1');
+  if (snapshots.length || tainted.size || peopleChanged) setFlag(db, 'profile_dirty', '1');
 
   // FTS5 deletes are markers until segments merge; merge so no old tokens remain on disk.
   if (recordIds.length) db.exec("INSERT INTO records_fts(records_fts) VALUES ('optimize')");

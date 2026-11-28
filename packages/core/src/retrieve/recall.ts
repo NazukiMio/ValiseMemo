@@ -1,7 +1,8 @@
 import type { Db } from '../store/db.ts';
 import { aliasesOf, type ItemRow } from '../store/items.ts';
+import { isPersonItem, matchMentionedPeople, personAliases, personIdFromSubject } from '../store/people.ts';
 import { experienceForbiddenIds, experienceVisibleRecordText } from '../store/experience.ts';
-import { experiencePersonalTask, experiencePriorUserText, type ExperienceRecallAuthority } from './experience-policy.ts';
+import { experiencePersonalTask, experiencePriorUserText, userIsSubject, type ExperienceRecallAuthority } from './experience-policy.ts';
 import { currentTick } from '../store/records.ts';
 import { resolveConfig, type RetrieveConfig } from './config.ts';
 import { currentRecallRows, REWRITE_FILTER, scopeFilterFor } from './eligible.ts';
@@ -92,6 +93,10 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const taskQuery = ownerTask?.authorized && input.ownerTaskRewrite !== false ? ownerTask.topic : input.query;
   const frame = hybrid && hybridTopicFrame(taskQuery);
   const query = frame?.query ?? taskQuery;
+  const mentionedPeople = matchMentionedPeople(db, query);
+  const mentionedIds = new Set(mentionedPeople.map((p) => p.person_id));
+  const peopleById = new Map(mentionedPeople.map((p) => [p.person_id, p]));
+  const mentionedNonUserOnly = mentionedPeople.length > 0 && !userIsSubject(query);
   // Notebook items (logically forgotten, C5) are hidden on every recall path; the experience path also drops items
   // with sensitive evidence (cloud).
   const blocked = experienceForbiddenIds(db, !!experience);
@@ -138,9 +143,15 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const pool = new Map<string, Pooled>();
   for (const item of rows) {
     if (excluded.has(item.item_id)) continue;
+    const pid = personIdFromSubject(item.subject);
+    if (isPersonItem(item) && (!pid || !mentionedIds.has(pid))) continue;
+    const person = pid ? peopleById.get(pid) : undefined;
+    const personTerms = person && item.visibility === 'open'
+      ? [person.display_name, ...personAliases(person), ...(person.relation ? [person.relation] : [])]
+      : [];
     const aliases = keysOf(item).map((text) => ({ text, analysis: analyze(text) }))
       .filter((a) => item.visibility !== 'private' || !inOpenItem(a.analysis));
-    const text = indexText(item, aliases.map((a) => a.text));
+    const text = indexText(item, [...aliases.map((a) => a.text), ...personTerms]);
     // Equivalence uses the item's own prose. Aliases still go through the ordinary collision check.
     const prose = item.visibility === 'private' && sleepQuery ? indexText(item, []) : '';
     const sleepText = sleepVariants.some((variant) => prose.includes(variant)) ? normalizeSleep(prose) : null;
@@ -201,6 +212,12 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     matched.set(c.item_id, Math.max(matched.get(c.item_id) ?? 0, resemblance));
     observe?.({ stage: 'candidate', channel: 'semantic', item_id: c.item_id, similarity: resemblance, via: c.via ?? 'item' });
   }
+  for (const [id, p] of pool) {
+    if (isPersonItem(p.item) && p.item.visibility === 'open') {
+      const pid = personIdFromSubject(p.item.subject);
+      if (pid && mentionedIds.has(pid)) matched.set(id, Math.max(matched.get(id) ?? 0, 0.5 * cfg.person_gain));
+    }
+  }
 
   const queryWords = hybrid ? chineseWords(query) : [];
   const lexicalTopic = (id: string): boolean => {
@@ -228,13 +245,21 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     return similarity >= threshold;
   };
 
+  const mentionFloorFor = (id: string): number => {
+    const p = pool.get(id)!;
+    if (!isPersonItem(p.item) || p.item.visibility !== 'open') return 0;
+    const pid = personIdFromSubject(p.item.subject);
+    return pid && mentionedIds.has(pid) ? 0.5 * cfg.person_gain : 0;
+  };
+
   const relevanceFor = (id: string): number => {
     const p = pool.get(id)!;
+    const floor = mentionFloorFor(id);
     if (hybrid) {
       const lexical = lexicalTopic(id) || wordTopic(id) ? Math.max(relevanceOf(queryAnalysis, p.text), 0.5) : 0;
-      return Math.max(lexical, semanticTopic(id) ? semantic.get(id)! : 0);
+      return Math.max(lexical, semanticTopic(id) ? semantic.get(id)! : 0, floor);
     }
-    return Math.max(relevanceOf(queryAnalysis, p.text), matched.get(id) ?? 0);
+    return Math.max(relevanceOf(queryAnalysis, p.text), matched.get(id) ?? 0, floor);
   };
 
   // A matched exception brings its parent; a matched parent brings all its exceptions. Orphans are dropped.
@@ -257,19 +282,36 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     const { item } = pool.get(id)!;
     if (frame && !query) return 'intent';
     const direct = isUser && lexicalTopic(id);
+    const pid = personIdFromSubject(item.subject);
+    if (isPersonItem(item)) {
+      if (!pid || !mentionedIds.has(pid)) return 'intent';
+      const personFrameBlocks = frame ? !frame.allowPersonTopic : false;
+      const readable = evaluate(principal, 'memory:Read', item, {
+        surface: 'turn',
+        topical: item.visibility !== 'open' && (direct || semanticTopic(id)),
+        ownerProof: experience ? (ownerTask?.authorized ? 'proved' : 'unproved') : 'none',
+        frameBlocks: personFrameBlocks,
+        strictCloud: !!experience && cfg.privacy_mode === 'strict' && experience.modelLocation !== 'local',
+      }).allow;
+      if (!readable && item.visibility === 'sealed') return 'privacy';
+      if (item.suppressed && (!direct || personFrameBlocks)) return 'suppressed';
+      if (!readable) return 'privacy';
+      return 'pass';
+    }
+    const userFrameBlocks = !!(frame && !frame.personal) || mentionedNonUserOnly;
     // The read decision is the policy's (iam/builtin.ts main-legacy encodes the rules that stood here). This
     // function supplies the context: the topic test, the owner-task proof, the frame and the route.
     const readable = evaluate(principal, 'memory:Read', item, {
       surface: 'turn',
       topical: item.visibility !== 'open' && (direct || semanticTopic(id)),
       ownerProof: experience ? (ownerTask?.authorized ? 'proved' : 'unproved') : 'none',
-      frameBlocks: !!(frame && !frame.personal),
+      frameBlocks: userFrameBlocks,
       strictCloud: !!experience && cfg.privacy_mode === 'strict' && experience.modelLocation !== 'local',
     }).allow;
     // A denied sealed item reports privacy before suppression, as before. Direct evidence can still recover a
     // suppressed item.
     if (!readable && item.visibility === 'sealed') return 'privacy';
-    if (item.suppressed && (!direct || (frame && !frame.personal))) return 'suppressed';
+    if (item.suppressed && (!direct || userFrameBlocks)) return 'suppressed';
     if (!readable) return 'privacy';
     return 'pass';
   };

@@ -47,6 +47,14 @@ export interface RetrieveConfig {
   model_location: ModelLocation;
   /** Per-category overrides of the preset. */
   privacy: Partial<Record<PrivacyCategory, PrivacyLevel>>;
+  /** Score multiplier (< 1) for relation / other-person items so they never outrank comparable user items (docs/10 §10.5). */
+  person_gain: number;
+  /** Shorter recency decay scale (in interaction ticks) for relation / other-person items (docs/10 §10.5). */
+  person_idle_ticks: number;
+  /** Distinct sessions required before a person card enters the resident profile index (docs/10 §10.7). */
+  person_index_min_sessions: number;
+  /** Minimum day span between first and last mention before a person card enters the resident profile index (docs/10 §10.7). */
+  person_index_min_span_days: number;
 }
 
 export type PrivacyMode = 'local' | 'balanced' | 'strict';
@@ -97,6 +105,10 @@ export const DEFAULT_CONFIG: RetrieveConfig = {
   privacy_mode: 'balanced',
   model_location: 'cloud',
   privacy: {},
+  person_gain: 0.7,
+  person_idle_ticks: 300,
+  person_index_min_sessions: 3,
+  person_index_min_span_days: 7,
 };
 
 /** Throws ConfigError for a name Intl does not know, instead of a RangeError on every turn (M-final F11). */
@@ -134,6 +146,18 @@ export function resolveConfig(partial?: Partial<RetrieveConfig>): RetrieveConfig
   for (const [k, v] of Object.entries(cfg.privacy ?? {})) {
     if (!(PRIVACY_CATEGORIES as readonly string[]).includes(k)) throw new ConfigError(`privacy.${k}: unknown category (${PRIVACY_CATEGORIES.join(', ')})`);
     if (!['open', 'private', 'sealed', 'ask'].includes(v as string)) throw new ConfigError(`privacy.${k}: ${JSON.stringify(v)} must be open, private, sealed or ask`);
+  }
+  if (typeof cfg.person_gain !== 'number' || !Number.isFinite(cfg.person_gain) || !(cfg.person_gain > 0 && cfg.person_gain <= 1)) {
+    throw new ConfigError(`person_gain: ${JSON.stringify(cfg.person_gain)} must be a finite number in (0, 1]`);
+  }
+  if (typeof cfg.person_idle_ticks !== 'number' || !Number.isFinite(cfg.person_idle_ticks) || cfg.person_idle_ticks <= 0) {
+    throw new ConfigError(`person_idle_ticks: ${JSON.stringify(cfg.person_idle_ticks)} must be a finite number > 0`);
+  }
+  if (!Number.isInteger(cfg.person_index_min_sessions) || cfg.person_index_min_sessions < 1) {
+    throw new ConfigError(`person_index_min_sessions: ${JSON.stringify(cfg.person_index_min_sessions)} must be an integer >= 1`);
+  }
+  if (typeof cfg.person_index_min_span_days !== 'number' || !Number.isFinite(cfg.person_index_min_span_days) || cfg.person_index_min_span_days < 0) {
+    throw new ConfigError(`person_index_min_span_days: ${JSON.stringify(cfg.person_index_min_span_days)} must be a finite number >= 0`);
   }
   return cfg;
 }
