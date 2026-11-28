@@ -185,11 +185,11 @@ function addStanding(
       .prepare(
         `SELECT * FROM items WHERE kind IN ('directive', 'boundary') AND status = 'confirmed' AND importance >= 3
            AND suppressed = 0 AND scope = 'global' AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
-           ${hybrid ? 'AND (valid_from_ts IS NULL OR valid_from_ts <= ?)' : ''}
+           AND (valid_from_ts IS NULL OR valid_from_ts <= ?)
            AND item_id NOT IN (SELECT item_id FROM rewrite_queue)
          ORDER BY updated_ts DESC, created_tick DESC`,
       )
-      .all(...(hybrid ? [now, now] : [now])) as unknown as ItemRow[]
+      .all(now, now) as unknown as ItemRow[]
   ).filter((i) => !skip.has(i.item_id) && canRead(MAIN, i, { surface: 'standing' }));
   const standing: RecallEntry[] = [];
   let tokens = 0;

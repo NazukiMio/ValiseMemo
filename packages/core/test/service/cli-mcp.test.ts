@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import { runCli } from '../../src/control/cli.ts';
 import { startDaemon } from '../../src/service/daemon.ts';
 import { runMcpServer } from '../../src/service/mcp.ts';
+import { audit } from '../../src/store/audit.ts';
 import { openStore, type Db } from '../../src/store/db.ts';
 import { createItem } from '../../src/store/items.ts';
 import { appendRecord, openSession } from '../../src/store/records.ts';
@@ -190,7 +191,9 @@ test('MCP: two parallel sessions each bind to their own session by host pid; unb
   const init = await ma.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } });
   assert.equal(init.result.serverInfo.name, 'valisememo');
   const list = await ma.rpc('tools/list');
-  assert.deepEqual(list.result.tools.map((x: { name: string }) => x.name), ['memory_search', 'memory_remember', 'memory_forget']);
+  assert.deepEqual(list.result.tools.map((x: { name: string }) => x.name), [
+    'memory_search', 'memory_remember', 'memory_correct', 'memory_forget', 'memory_view', 'archive_lookup',
+  ]);
   // A's current turn asked to remember; B's did not: the binding decides whose words count.
   const [ra, rb] = await Promise.all([ma.tool('memory_remember', { text: '我每天骑车上班' }), mb.tool('memory_remember', { text: '我每天骑车上班' })]);
   assert.deepEqual([ra.binding, ra.status], ['pid', 'remembered']);
@@ -225,6 +228,49 @@ test('valise mcp runs as a stdio subprocess (initialize, tools/list)', async (t)
   const first = JSON.parse((await lines.next()).value as string);
   const second = JSON.parse((await lines.next()).value as string);
   assert.equal(first.result.protocolVersion, '2025-06-18');
-  assert.equal(second.result.tools.length, 3);
+  assert.equal(second.result.tools.length, 6);
   child.stdin!.end();
+});
+
+test('R1-1 & R1-2: MCP exposes memory_correct, memory_view and archive_lookup; valise status surfaces dropped batch counts', async (t) => {
+  const { store } = temp(t);
+  const d = (await startDaemon({ store, idleExitSeconds: 60 }))!;
+  t.after(() => d.close());
+  const svc = d.service;
+  const s = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'host-r1' });
+  svc.bind('claude-code', 51234, 'host-r1');
+  // Seed after sessionOpen so the item is recalled into injections.rendered (profile items are excluded from turn recall).
+  seedItem(svc.db, '周报默认使用蓝灰色主题', 'fact');
+
+  svc.turnUser({ session_id: s.session_id, text: '关于周报主题，平时该注意什么？' });
+  const mcp = mcpPair(store, 51234);
+
+  const viewed = await mcp.tool('memory_view', { turn: 'current' });
+  assert.equal(viewed.binding, 'pid');
+  assert.equal(viewed.status, 'found');
+  assert.match(viewed.memory, /蓝灰色主题/);
+
+  svc.turnUser({ session_id: s.session_id, text: '不对，周报默认使用墨绿色主题，以后都按墨绿色。' });
+  const corrected = await mcp.tool('memory_correct', {
+    target: '周报主题',
+    mode: 'long_term',
+    evidence: '不对，周报默认使用墨绿色主题，以后都按墨绿色。',
+    replacement: '墨绿色主题',
+  });
+  assert.equal(corrected.binding, 'pid');
+  assert.equal(corrected.status, 'corrected');
+
+  const archived = await mcp.tool('archive_lookup', { query: '墨绿色主题' });
+  assert.equal(archived.binding, 'pid');
+  assert.equal(archived.status, 'ok');
+  assert.ok(Array.isArray(archived.results) && archived.results.some((r: { excerpt?: string }) => /墨绿色/.test(r.excerpt ?? '')));
+  await mcp.close();
+
+  audit(svc.db, 'compiler', 'experience_batch', 'compile', undefined, {
+    from_rowid: 0, to_rowid: 1, location: 'cloud', records: 1, created: 0, superseded: 0, rewritten: 0,
+    fallbacks: { supersede_to_add: 0, evidence_dedup: 0, change_dropped: 2, profile_id_dropped: 1 },
+  });
+  const st = await cli(['--db', store, 'status']);
+  assert.equal(st.code, 0, st.err);
+  assert.match(st.out, /batches:\s+last 1: 2 change_dropped\s+1 profile_id_dropped/);
 });

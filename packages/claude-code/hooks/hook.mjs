@@ -30,7 +30,7 @@ async function run(input, store) {
     const hostPid = findHostPid();
     const bind = client.call('bind', { agent: AGENT, pid: hostPid.pid, host_session_id: host }, CALL_MS).catch(() => {});
     const handle = sessionHandle(AGENT, host);
-    const open = () => client.call('session.open', { agent: AGENT, host_session_id: host }, CALL_MS);
+    const open = () => client.call('session.open', { agent: AGENT, host_session_id: host, suppress_care: true }, CALL_MS);
     const withSession = async (fn) => {
       try {
         return await fn();
@@ -50,6 +50,18 @@ async function run(input, store) {
         break;
       case 'PreToolUse':
         result = await client.call('turn.tool', { session_id: handle, tool_name: String(input.tool_name ?? ''), tool_input: input.tool_input ?? {} }, CALL_MS);
+        break;
+      case 'PostToolUseFailure':
+        await withSession(() => client.call('turn.assistant', {
+          session_id: handle,
+          text: '',
+          tool_events: [{
+            name: String(input.tool_name ?? 'tool'),
+            input: input.tool_input ?? {},
+            output: typeof input.error === 'string' ? input.error : JSON.stringify(input.error ?? input.tool_response ?? ''),
+            isError: true,
+          }],
+        }, CALL_MS)).catch(() => {});
         break;
       case 'Stop':
         if (typeof input.last_assistant_message === 'string' && input.last_assistant_message.trim()) {

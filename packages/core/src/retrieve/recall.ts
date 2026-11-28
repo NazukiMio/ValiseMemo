@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Db } from '../store/db.ts';
 import { aliasesOf, type ItemRow } from '../store/items.ts';
 import { isPersonItem, matchMentionedPeople, personAliases, personIdFromSubject } from '../store/people.ts';
@@ -12,6 +13,35 @@ import { hybridTopicFrame, resolveHybridRecall, type HybridRecallConfig } from '
 import { evaluateRule } from './rules.ts';
 import { score } from './score.ts';
 import { TextIndex } from './text-index.ts';
+
+interface CachedTextIndex {
+  key: string;
+  index: TextIndex;
+}
+
+const TEXT_INDEX_CACHE = new WeakMap<Db, { bigrams?: CachedTextIndex; words?: CachedTextIndex }>();
+
+function cachedTextIndex(db: Db, channel: 'bigrams' | 'words', rows: readonly { id: string; text: string }[]): TextIndex {
+  const hash = createHash('sha256');
+  for (const r of rows) {
+    hash.update(r.id);
+    hash.update('\0');
+    hash.update(r.text);
+    hash.update('\n');
+  }
+  const key = hash.digest('hex');
+  let slot = TEXT_INDEX_CACHE.get(db);
+  if (!slot) {
+    slot = {};
+    TEXT_INDEX_CACHE.set(db, slot);
+  }
+  const hit = slot[channel];
+  if (hit && hit.key === key) return hit.index;
+  if (hit) hit.index.close();
+  const index = new TextIndex(rows, channel);
+  slot[channel] = { key, index };
+  return index;
+}
 import { analyze, chineseWords, relevanceOf, topicMatch, type Analysis } from './tokenize.ts';
 import { historyAnchor, historyTopic, supportsHistoryValue } from './history.ts';
 import { renderEntryLines } from './render.ts';
@@ -164,26 +194,18 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const queryAnalysis = analyze(query);
   const matched = new Map<string, number>(); // item_id -> relevance override from supplemental candidates
   const indexedRows = [...pool.values()].map((p) => ({ id: p.item.item_id, text: p.indexText }));
-  const index = new TextIndex(indexedRows);
-  try {
-    for (const hit of index.search(query, cfg.candidate_limit)) {
-      matched.set(hit.id, 0);
-      observe?.({ stage: 'candidate', channel: 'bigrams', item_id: hit.id });
-    }
-  } finally {
-    index.close();
+  const index = cachedTextIndex(db, 'bigrams', indexedRows);
+  for (const hit of index.search(query, cfg.candidate_limit)) {
+    matched.set(hit.id, 0);
+    observe?.({ stage: 'candidate', channel: 'bigrams', item_id: hit.id });
   }
   const words = new Set<string>();
   if (hybrid) {
-    const wordIndex = new TextIndex(indexedRows, 'words');
-    try {
-      for (const hit of wordIndex.searchWords(query, cfg.candidate_limit)) {
-        matched.set(hit.id, 0);
-        words.add(hit.id);
-        observe?.({ stage: 'candidate', channel: 'words', item_id: hit.id });
-      }
-    } finally {
-      wordIndex.close();
+    const wordIndex = cachedTextIndex(db, 'words', indexedRows);
+    for (const hit of wordIndex.searchWords(query, cfg.candidate_limit)) {
+      matched.set(hit.id, 0);
+      words.add(hit.id);
+      observe?.({ stage: 'candidate', channel: 'words', item_id: hit.id });
     }
   }
   // Candidate search on the alternate exact phrase applies only to private rows on a user turn.

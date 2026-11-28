@@ -7,14 +7,14 @@ export function scopeFilterFor(scopes: readonly string[]): string {
   return `(scope = 'global'${scopes.length ? ` OR scope IN (${scopes.map(() => '?').join(',')})` : ''})`;
 }
 
-/** Current rows for recall. Opt-in hybrid recall also excludes rows whose validity has not started. */
-export function currentRecallRows(db: Db, now: number, scopes: readonly string[], hybrid: boolean): ItemRow[] {
+/** Current rows eligible for recall (bounded by both valid_from_ts and valid_to_ts). */
+export function currentRecallRows(db: Db, now: number, scopes: readonly string[], _hybrid?: boolean): ItemRow[] {
   return db.prepare(
     `SELECT * FROM items
      WHERE status IN ('tentative', 'confirmed', 'contested')
        AND ${REWRITE_FILTER}
        AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
-       ${hybrid ? 'AND (valid_from_ts IS NULL OR valid_from_ts <= ?)' : ''}
+       AND (valid_from_ts IS NULL OR valid_from_ts <= ?)
        AND ${scopeFilterFor(scopes)}`,
-  ).all(...(hybrid ? [now, now] : [now]), ...scopes) as unknown as ItemRow[];
+  ).all(now, now, ...scopes) as unknown as ItemRow[];
 }

@@ -58,7 +58,7 @@ test('plugin manifest, hooks.json and .mcp.json have the documented shape', () =
   const plugin = JSON.parse(readFileSync(join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));
   assert.match(plugin.name, /^[a-z0-9-]+$/);
   const hooks = JSON.parse(readFileSync(join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks;
-  assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(hooks).sort(), ['PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   for (const [, entries] of Object.entries(hooks) as [string, { hooks: { command: string; args: string[] }[] }[]][]) {
     assert.equal(entries[0]!.hooks[0]!.command, 'node');
     assert.deepEqual(entries[0]!.hooks[0]!.args, ['--no-warnings', '${CLAUDE_PLUGIN_ROOT}/hooks/hook.mjs']);
@@ -160,5 +160,56 @@ test('a prompt before any SessionStart (daemon was down then) opens the session 
   const db = openStore(store);
   assert.ok(db.prepare("SELECT 1 FROM v2_sessions WHERE host_session_id = 'no-start-seen'").get());
   assert.ok(db.prepare("SELECT 1 FROM records WHERE source = 'user' AND source_agent = 'claude-code'").get());
+  db.close();
+});
+
+test('R1-1: SessionStart physically omits private care items and PostToolUseFailure captures failed tool summaries', async (t) => {
+  const { data, store } = temp(t);
+  const db0 = openStore(store);
+  const s0 = openSession(db0, 'seed-care');
+  const r0 = appendRecord(db0, { session_id: s0, role: 'user', source: 'user', content: '我对芒果严重过敏' });
+  createItem(db0, {
+    partition: 'user',
+    kind: 'boundary',
+    gist: '用户对芒果严重过敏，必须避开芒果成分',
+    source_type: 'user_stated',
+    status: 'confirmed',
+    importance: 4,
+    visibility: 'private',
+    category: 'health',
+    evidence: [r0.record_id],
+  });
+  db0.close();
+
+  const env = { CLAUDE_PLUGIN_DATA: data };
+  const start = await runHook({ ...fixture('session-start'), session_id: 'cc-care-iso' }, env);
+  assert.equal(start.code, 0, start.err);
+  const so = JSON.parse(start.out);
+  assert.doesNotMatch(so.hookSpecificOutput.additionalContext, /芒果|<care>/, 'SessionStart must never freeze irreversible private care');
+
+  const ext = await runHook({
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 'cc-care-iso',
+    prompt: '帮我同事写一封发给客户确认甜品菜单的邮件',
+  }, env);
+  assert.equal(ext.code, 0, ext.err);
+  if (ext.out) assert.doesNotMatch(ext.out, /芒果/);
+
+  const fail = await runHook({
+    hook_event_name: 'PostToolUseFailure',
+    session_id: 'cc-care-iso',
+    tool_name: 'Bash',
+    tool_input: { command: 'npm run build' },
+    error: 'error: ECONNREFUSED 127.0.0.1:8080',
+  }, env);
+  assert.deepEqual([fail.code, fail.out], [0, '']);
+
+  const db = openStore(store);
+  const toolRow = db.prepare("SELECT role, source, content, meta FROM records WHERE role = 'tool' ORDER BY rowid DESC LIMIT 1").get() as
+    { role: string; source: string; content: string; meta: string } | undefined;
+  assert.ok(toolRow);
+  assert.equal(toolRow.source, 'tool:Bash');
+  assert.match(toolRow.content, /ECONNREFUSED/);
+  assert.equal(JSON.parse(toolRow.meta).is_error, true);
   db.close();
 });

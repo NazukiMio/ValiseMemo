@@ -10,13 +10,27 @@ const ENDURING = /以后|今后|往后|从今|从现在|之后(?:都|每|就)|�
 const CHANGE = /不对|错了|记错|记岔|弄错|搞错|说错|^不是|更正|纠正|改(?:成|到|为|期|用)|换(?:成|到|用)|更新|挪到|变成|搬到|不再|别再|不要再|\b(?:actually|correction|wrong|instead|changed? (?:it )?to|switch(?:ed)? to|moved? to|replace|stop|no longer)\b/iu;
 const FORGET = /(?:忘(?:掉|记|了)|(?:删(?:掉|除)|清(?:除|掉|空)|抹掉).{0,20}(?:记忆|记录|存的)|(?:记忆|记录).{0,8}(?:删(?:掉|除)|清除|抹掉)|不要再记|不用再记)|\b(?:forget|(?:delete|remove|erase|clear).{0,30}(?:memory|record)|stop remembering)\b/iu;
 const NON_REQUEST = /(?:能|可以|可不可以|能不能)否?$|^(?:如果|假设|假如|要是|倘若|想象|设想|举例|请问|你说的是|我没说|我没有说|别忘|不要忘)|\b(?:if I (?:asked|said)|I didn['’]t (?:ask|say)|(?:do not|don['’]t|never) forget|what if)\b/iu;
-const FORGET_COMMAND = /^(?:\s*(?:请|麻烦|能不能|可不可以|可以|我(?:想|希望)(?:请|让)?你))*\s*(?:你|帮我|替我)?\s*(?:忘(?:掉|记(?!了))|忘了(?:这|那)个?记忆|(?:把|将).{1,120}?(?:忘(?:掉|记|了)|彻底删除|永久删除|物理删除|删掉|删除|清除)|(?:(?:彻底|永久|物理)\s*)?(?:删(?:掉|除)|清(?:除|掉|空)|抹掉)|(?:别|不要|不用)再记)|^(?:(?:please|can you|could you|would you|I (?:want|need|would like) you to)\s+)*(?:forget|delete|remove|erase|clear|stop remembering)\b/iu;
+const FORGET_OPENER = /(?:(?:[哎哦]?对了|顺便|另外|那个)[，,\s]*)*/u;
+const FORGET_COMMAND = new RegExp(
+  `^(?:${FORGET_OPENER.source})(?:(?:请|麻烦|能不能|可不可以|可以|我(?:想|希望)(?:请|让)?你)\\s*)*(?:你|帮我|替我)?\\s*(?:忘(?:掉|记(?!了))|忘了(?:这|那)个?记忆|(?:把|将).{1,120}?(?:忘(?:掉|记|了)|彻底删除|永久删除|物理删除|删掉|删除|清除)|(?:(?:彻底|永久|物理)\\s*)?(?:删(?:掉|除)|清(?:除|掉|空)|抹掉)|(?:别|不要|不用)再记)` +
+  `|^(?:${FORGET_OPENER.source})(?:之前|刚才|以前).{1,80}?(?:可以|能)?\\s*(?:忘(?:掉|记(?!了))|删(?:掉|除)|清除)` +
+  `|^(?:(?:please|can you|could you|would you|I (?:want|need|would like) you to)\\s+)*(?:forget|delete|remove|erase|clear|stop remembering)\\b`,
+  'iu',
+);
 const REPORTED_FORGET = /(?<![帮让要请替给])我(?:自己)?忘记|(?<![帮让要请替给])(?:我|他|她|他们)(?:刚才|已经|早就)?忘掉|(?:说|问|写|举例|引用|翻译).{0,8}[“「『"]|^[“「『"]|\b(?:I|he|she|they|we) (?:would |might )?forget\b/iu;
 const DURABLE_START = /(?:从|自)?(?:下周|下星期|下个(?:月|星期)|明天|后天)(?:起|开始)|\b(?:starting|from) (?:next week|next month|tomorrow)\b/i;
 const BOUNDED_START = /为期|仅限|只(?:持续|限)|(?:only|for)\s+(?:one|two|three|\d+) (?:day|week|month)/iu;
 const BARE_CORRECTION = /^\s*(?:不对|错了|记错了|记岔了|你(?:记|说|弄|搞)错了|不是(?:这样|这个)?|no\b|actually\b|that['’]s wrong\b)/iu;
 const NEGATIVE_CORRECTION = /不是|不(?:在|是)那|不再|没有|记(?:错|岔)|不要(?:再)?(?:按|用|照)|别(?:再)?(?:按|用|照)|\b(?:not|never|wrong|no longer)\b/iu;
-const REMEMBER_COMMAND = /^\s*(?:(?:请|麻烦|你|帮我|替我)\s*)*(?:(?:长期|以后|今后|一直(?:都)?)\s*)?(?:记住|记下|记得留着|记在记忆里|(?:please\s+)?remember\b(?:\s+(?:that|to)\b)?|(?:please\s+)?save (?:this|the following))\s*[，,:：\s]*([^。！？!?\n]+)[。！!]?\s*$/iu;
+const REMEMBER_VERB = /(?:记住(?!了)|记下(?!了)|记一下|记得留着|记在记忆里|(?:please\s+)?remember\b(?:\s+(?:that|to)\b)?|(?:please\s+)?save (?:this|the following))/iu;
+const REMEMBER_COMMAND = new RegExp(
+  `^\\s*(?:(?:[哎哦]?对了|顺便|另外)[，,\\s]*)*(?:(?:请|麻烦|你|帮我|替我)\\s*)*(?:(?:长期|以后|今后|一直(?:都)?)\\s*)*${REMEMBER_VERB.source}\\s*[，,:：\\s]*([^。！？!?\\n]+)[。！!]?\\s*$`,
+  'iu',
+);
+const REMEMBER_CLAUSE = new RegExp(
+  `(?:^|[，,;；\\s])((?:(?:[哎哦]?对了|顺便|另外|还有|而且|然后)[，,\\s]*)*(?:(?:请|麻烦|你|帮我|替我)\\s*)*(?:(?:长期|以后|今后|一直(?:都)?)\\s*)*${REMEMBER_VERB.source}\\s*[，,:：\\s]*([^。！？!?\\n]+))[。！!]?\\s*$`,
+  'iu',
+);
 const REMEMBER_OWN_TASK = /^(?:只|仅)(?:在|当)我(?:自己)?(?:问起|询问|主动提起|提到)(?:我)?(?:自己(?:的事)?|本人的事)(?:时|的时候)(?:才|再)?(?:用|提|使用|提起|引用)[，,:：\s]+/u;
 const PHYSICAL_FORGET = /物理删除|永久删除|彻底删除|删除(?:原始|原文|原始记录)|删掉(?:原始|原文)|删掉.{0,8}(?:原始记录|原始对话|聊天原文)|\b(?:permanently (?:delete|erase)|(?:delete|erase) (?:the )?(?:original|raw) (?:record|conversation))\b/iu;
 /** C5: the user's message asks to delete (删掉, delete, remove), not only to forget: the Claude Code forget tool then previews a deletion. */
@@ -66,15 +80,18 @@ export function negativeCorrectionRequested(content: string, evidence: string): 
     !/(?:而是|改(?:成|到|为)|应该是|以后(?:是|改)|[，,；;]\s*是|\b(?:instead|rather|but it['’]s)\b)/iu.test(content);
 }
 
-/** A standalone, explicit owner request. The same check is used for the model-facing tool. */
+/** A standalone or conversational-clause explicit owner request. The same check is used for the model-facing tool. */
 export function detectExperienceRemember(text: string): { evidence: string; memory: string; private?: true } | null {
-  const evidence = redact(text.trim()).text;
-  if (NON_REQUEST.test(evidence) || UNCERTAIN.test(evidence) || /[？?]$/u.test(evidence)) return null;
-  const matched = REMEMBER_COMMAND.exec(evidence);
-  const body = matched?.[1]?.trim();
+  const full = redact(text.trim()).text;
+  if (NON_REQUEST.test(full) || UNCERTAIN.test(full) || /[？?]$/u.test(full)) return null;
+  const direct = REMEMBER_COMMAND.exec(full);
+  const clause = direct ? null : REMEMBER_CLAUSE.exec(full);
+  const evidence = direct ? full : clause?.[1]?.replace(/^[，,;；\s]+/u, '').trim();
+  const body = (direct?.[1] ?? clause?.[2])?.trim();
   const privateUsage = body && REMEMBER_OWN_TASK.test(body);
   const memory = body?.replace(REMEMBER_OWN_TASK, '').trim().replace(/[,，;；:\s]+$/u, '');
-  if (!memory || evidenceDuration(evidence, memory) === 'temporary') return null;
+  if (!evidence || !memory || !evidence.includes(memory)) return null;
+  if (evidenceDuration(evidence, memory) === 'temporary') return null;
   return { evidence, memory, ...(privateUsage && { private: true as const }) };
 }
 

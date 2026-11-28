@@ -19,7 +19,7 @@ import { resolveRerank, RerankChannel } from '../retrieve/rerank.ts';
 import { VectorChannel, type BackfillResult } from '../retrieve/vector.ts';
 
 /** Calls that may run while a turn.user waits on its embedding: they write nothing that could be reordered. */
-const QUEUE_BYPASS = new Set(['hello', 'status', 'mcp.search']);
+const QUEUE_BYPASS = new Set(['hello', 'status', 'mcp.search', 'mcp.view', 'mcp.lookup']);
 
 export const PROTOCOL = 1;
 /** Under the hooks' 2.5 s connect timeout, so a cold start behind a stale lock still answers the first turn. */
@@ -304,7 +304,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     bind: (p) => { service.bind(String(p.agent), Number(p.pid), String(p.host_session_id)); return {}; },
     'mcp.search': (p) => service.search(String(p.agent), Number(p.pid) || undefined, String(p.query ?? '')),
     'mcp.remember': (p) => service.remember(String(p.agent), Number(p.pid) || undefined, String(p.text ?? '')),
+    'mcp.correct': (p) => service.correct(String(p.agent), Number(p.pid) || undefined, p),
     'mcp.forget': (p) => service.forget(String(p.agent), Number(p.pid) || undefined, String(p.item_id ?? ''), p.confirmation_id ? String(p.confirmation_id) : undefined),
+    'mcp.view': (p) => service.view(String(p.agent), Number(p.pid) || undefined, p),
+    'mcp.lookup': (p) => service.lookup(String(p.agent), Number(p.pid) || undefined, p),
     'config.reload': () => {
       const prevEmbedding = JSON.stringify(cfg.embedding ?? null);
       const prevRerank = JSON.stringify(cfg.rerank ?? null);

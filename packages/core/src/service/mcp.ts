@@ -1,6 +1,6 @@
-// stdio MCP server (docs/09 §9.3): three tools only, each a thin call to the store's daemon. Newline-delimited
-// JSON-RPC 2.0, as the MCP stdio transport specifies. One server process per host session; it finds its session
-// through the host pid the hooks registered (fallback: the agent's most recently active session).
+// stdio MCP server (docs/09 §9.3, R1-1): host-neutral tools backed by valised. Newline-delimited JSON-RPC 2.0,
+// as the MCP stdio transport specifies. One server process per host session; it finds its session through the host
+// pid the hooks registered (fallback: the agent's most recently active session).
 
 import { createInterface } from 'node:readline';
 import { callService, type ConnectOptions } from './client.ts';
@@ -18,12 +18,47 @@ export const MCP_TOOLS = [
     inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
   },
   {
+    name: 'memory_correct',
+    description: 'Correct or mark a temporary exception to a recalled/profile memory when the user says an earlier memory is wrong or changed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'A #handle from <memory> or concise target phrase.' },
+        mode: { type: 'string', enum: ['long_term', 'temporary', 'ambiguous'] },
+        evidence: { type: 'string', description: 'Exact excerpt from the user\'s current message establishing the change.' },
+        replacement: { type: 'string', description: 'Exact new value excerpted from evidence; omit only for pure retraction.' },
+        condition: { type: 'string' },
+      },
+      required: ['mode', 'evidence'],
+    },
+  },
+  {
     name: 'memory_forget',
     description: 'Forget a memory only when the user asks you to in their message. By default it goes at once to the user\'s notebook, which only they can open. When the user asks to delete it for good (or forgetting deletes in their settings), the first call returns a preview and a confirmation_id: show the preview, and call again with confirmation_id only after the user confirms in a new message.',
     inputSchema: {
       type: 'object',
       properties: { item_id: { type: 'string', description: 'A #handle from <memory> or memory_search, or an item id.' }, confirmation_id: { type: 'string' } },
       required: ['item_id'],
+    },
+  },
+  {
+    name: 'memory_view',
+    description: 'View the memory block prepared for the current or previous user turn.',
+    inputSchema: {
+      type: 'object',
+      properties: { turn: { type: 'string', enum: ['current', 'previous'] } },
+    },
+  },
+  {
+    name: 'archive_lookup',
+    description: 'Search past non-private conversation excerpts or inspect raw records behind a #handle.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        handle: { type: 'string' },
+        query: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 20 },
+      },
     },
   },
 ] as const;
@@ -53,7 +88,20 @@ export async function runMcpServer(opts: McpOptions): Promise<void> {
     switch (name) {
       case 'memory_search': return call('mcp.search', { query: String(args.query ?? '') });
       case 'memory_remember': return call('mcp.remember', { text: String(args.text ?? '') });
+      case 'memory_correct': return call('mcp.correct', {
+        ...(args.target !== undefined && { target: String(args.target) }),
+        mode: String(args.mode ?? ''),
+        evidence: String(args.evidence ?? ''),
+        ...(args.replacement !== undefined && { replacement: String(args.replacement) }),
+        ...(args.condition !== undefined && { condition: String(args.condition) }),
+      });
       case 'memory_forget': return call('mcp.forget', { item_id: String(args.item_id ?? ''), ...(args.confirmation_id ? { confirmation_id: String(args.confirmation_id) } : {}) });
+      case 'memory_view': return call('mcp.view', { ...(args.turn !== undefined && { turn: String(args.turn) }) });
+      case 'archive_lookup': return call('mcp.lookup', {
+        ...(args.handle !== undefined && { handle: String(args.handle) }),
+        ...(args.query !== undefined && { query: String(args.query) }),
+        ...(args.limit !== undefined && { limit: Number(args.limit) }),
+      });
       default: throw Object.assign(new Error(`unknown tool ${name}`), { code: -32602 });
     }
   };

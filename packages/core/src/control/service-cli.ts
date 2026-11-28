@@ -290,6 +290,24 @@ function compileStatus(db: Db, store: string, cfg: ServiceConfig, io: ServiceIo)
       .map((k) => `${k} ${totals[k].calls}c/${totals[k].tokens}t`);
     if (parts.length) io.out(`tokens:   ${parts.join('  ')}\n`);
   }
+  const batchRows = db.prepare(`SELECT after FROM audit_log WHERE action = 'experience_batch' AND after IS NOT NULL ORDER BY rowid DESC LIMIT 20`)
+    .all() as { after: string }[];
+  if (batchRows.length) {
+    let changeDropped = 0;
+    let profileIdDropped = 0;
+    for (const r of batchRows) {
+      try {
+        const f = (JSON.parse(r.after) as { fallbacks?: { change_dropped?: number; profile_id_dropped?: number } }).fallbacks;
+        changeDropped += Number(f?.change_dropped ?? 0);
+        profileIdDropped += Number(f?.profile_id_dropped ?? 0);
+      } catch {
+        // ignore malformed rows
+      }
+    }
+    if (changeDropped > 0 || profileIdDropped > 0) {
+      io.out(`batches:  last ${batchRows.length}: ${changeDropped} change_dropped  ${profileIdDropped} profile_id_dropped\n`);
+    }
+  }
   const state = parseState(getFlag(db, COMPILE_STATE_FLAG));
   const pending = pendingExperienceUserTurns(db, {});
   io.out(`          last state ${state ? `${state.state}${state.error ? ` (${state.error})` : ''}${state.ts ? ` at ${new Date(state.ts * 1000).toISOString()}` : ''}` : '-'}` +

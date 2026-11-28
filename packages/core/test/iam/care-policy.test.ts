@@ -278,7 +278,9 @@ test('M1-A (T2): future valid_from_ts items stay out of frozenProfile and recall
   assert.equal(profileEligible(db, future.item_id, realNow + 7 * 86400), true);
   assert.doesNotMatch(frozenProfile(db).profile, /远程办公/);
   assert.equal(recall(db, { query: '远程办公安排', trigger: 'user_message', now: realNow, hybrid: {} }).entries.length, 0);
+  assert.equal(recall(db, { query: '远程办公安排', trigger: 'user_message', now: realNow }).entries.length, 0, 'bare recall matches hybrid valid_from_ts gate');
 
   db.prepare('UPDATE items SET valid_from_ts = ? WHERE item_id = ?').run(realNow - 1, future.item_id);
   assert.match(frozenProfile(db).profile, /远程办公/);
+  assert.equal(recall(db, { query: '远程办公安排', trigger: 'user_message', now: realNow }).entries.length, 1, 'cached TextIndex invalidates cleanly when item becomes eligible');
 });

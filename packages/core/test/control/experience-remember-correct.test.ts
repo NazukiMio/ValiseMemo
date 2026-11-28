@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { detectExperienceRemember } from '../../src/capture/experience.ts';
+import { detectExperienceRemember, forgetRequested } from '../../src/capture/experience.ts';
 import { applyExperienceBatch, frozenExperienceProfile, prepareExperienceBatch } from '../../src/compile/experience.ts';
 import {
   correctExperience, forgetExperience, lookupExperience, rememberExperience, type ExperienceAccess,
@@ -303,4 +303,26 @@ test('C5 review: Hermes in keepsake mode treats "删除…记忆" and "把…记
     assert.equal(r.status, 'confirm_required', words);
     assert.ok(getItem(db, address.item_id));
   }
+});
+
+test('R1-2: relaxed multi-clause natural Chinese remember/forget requests work while blocking temporary and negative guards', () => {
+  const allergy = detectExperienceRemember('以后回复我的时候尽量简洁一点，另外帮我记住我对海鲜过敏');
+  assert.ok(allergy);
+  assert.equal(allergy.memory, '我对海鲜过敏');
+  assert.equal(allergy.evidence, '另外帮我记住我对海鲜过敏');
+
+  const yoga = detectExperienceRemember('对了，顺便帮我记一下，我平时周三晚上要上瑜伽课，别安排提醒');
+  assert.ok(yoga);
+  assert.equal(yoga.memory, '我平时周三晚上要上瑜伽课，别安排提醒');
+
+  // Guardrails still block questions, hypotheticals, third-party reports, and temporary exceptions.
+  assert.equal(detectExperienceRemember('以后回复简洁一点，另外帮我记住我这周先不吃辣'), null);
+  assert.equal(detectExperienceRemember('你能记住我对海鲜过敏吗？'), null);
+  assert.equal(detectExperienceRemember('刚才他顺便记下了会议纪要'), null);
+
+  const forgetNatural = '哎对了，之前让你记的那个临时密码可以忘掉了，现在用不上了';
+  assert.equal(forgetRequested(forgetNatural, forgetNatural), true);
+  assert.equal(forgetRequested('我忘了带伞', '我忘了带伞'), false);
+  assert.equal(forgetRequested('他说他早就忘掉那件事了', '他说他早就忘掉那件事了'), false);
+  assert.equal(forgetRequested('别忘了周三要开会', '别忘了周三要开会'), false);
 });

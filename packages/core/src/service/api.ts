@@ -1024,6 +1024,37 @@ export class MemoryService {
     });
   }
 
+  #mcpControl(
+    agent: string,
+    hostPid: number | undefined,
+    tool: 'memory_correct' | 'memory_view' | 'archive_lookup',
+    auditAction: string,
+    args: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const r = this.resolve(agent, hostPid);
+    if (!r) return { status: 'no_session', binding: 'none' };
+    const out = this.control({ session_id: r.session.handle, name: tool, args });
+    if (Array.isArray(out)) {
+      this.#mcpAudit(auditAction, r.session, r.binding, { count: out.length });
+      return { status: 'ok', binding: r.binding, results: out };
+    }
+    const obj = (out && typeof out === 'object' ? out : { status: 'denied' }) as Record<string, unknown>;
+    this.#mcpAudit(auditAction, r.session, r.binding, { ...(obj.status !== undefined && { status: obj.status }) });
+    return { ...obj, binding: r.binding };
+  }
+
+  correct(agent: string, hostPid: number | undefined, args: Record<string, unknown>) {
+    return this.#mcpControl(agent, hostPid, 'memory_correct', 'mcp_correct', args);
+  }
+
+  view(agent: string, hostPid: number | undefined, args: Record<string, unknown>) {
+    return this.#mcpControl(agent, hostPid, 'memory_view', 'mcp_view', args);
+  }
+
+  lookup(agent: string, hostPid: number | undefined, args: Record<string, unknown>) {
+    return this.#mcpControl(agent, hostPid, 'archive_lookup', 'mcp_lookup', args);
+  }
+
   /** Read-only summary for `valise status`. */
   summary() {
     const open = (this.db.prepare(`SELECT count(*) n FROM v2_sessions v JOIN sessions s USING (session_id) WHERE s.end_ts IS NULL`).get() as { n: number }).n;
