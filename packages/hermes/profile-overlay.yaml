@@ -11,6 +11,11 @@ agent:
   disabled_toolsets:
     - memory
     - session_search
+# ValiseMemo replaces built-in MEMORY.md/USER.md, so Hermes's turn-based memory nudge is off.
+# Keep Hermes's skill self-improvement (skill_manage, background skill review, curator) active
+# with a tighter tool-iteration cadence for reusable workflows.
+skills:
+  creation_nudge_interval: 6
 platform_toolsets:
   telegram:
     - hermes-telegram

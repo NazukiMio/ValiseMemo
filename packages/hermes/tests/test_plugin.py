@@ -309,6 +309,47 @@ class PluginTest(unittest.TestCase):
         self.assertNotIn("Private care (confirmed, always shown):", selected_external[0]["content"])
         self.assertNotIn("不要给我推荐任何含花生的菜品", selected_external[0]["content"])
 
+    def test_gate_rejects_internal_self_improve_and_curator_contexts(self):
+        import threading
+
+        # Even with a valid bound Telegram DM, internal background_review / curator / cron / subagent forks stay isolated.
+        for ctx in ("cron", "subagent", "curator", "background_review", "refine_review"):
+            with self.subTest(ctx=ctx):
+                sid = f"tg-int-{ctx}"
+                h = self.telegram_session(sid)
+                hs.telegram(sid, 810, chat=CHAT, user=USER)
+                os.environ["HERMES_AGENT_CONTEXT"] = ctx
+                try:
+                    self.assertIsNone(h.send("background skill reflection", platform=810)[1])
+                    self.assertEqual(h.engine.get_tool_schemas(), [])
+                finally:
+                    os.environ.pop("HERMES_AGENT_CONTEXT", None)
+
+        # Detached review fork flags / origin also block gating.
+        h_fork = self.telegram_session("tg-fork")
+        hs.telegram("tg-fork", 811, chat=CHAT, user=USER)
+        h_fork.engine._turn_origin = "background_review"
+        self.assertIsNone(h_fork.send("review fork", platform=811)[1])
+        h_fork.engine._turn_origin = None
+        h_fork.engine._persist_disabled = True
+        self.assertIsNone(h_fork.send("persist disabled fork", platform=812)[1])
+
+        # Named bg-review daemon thread must also be skipped cleanly.
+        seen = []
+        h_thr = self.telegram_session("tg-thr")
+        hs.telegram("tg-thr", 813, chat=CHAT, user=USER)
+
+        def run_in_review_thread():
+            seen.append(h_thr.send("thread check", platform=813)[1])
+            seen.append(h_thr.engine.get_tool_schemas())
+
+        thr = threading.Thread(target=run_in_review_thread, name="bg-review")
+        thr.start()
+        thr.join(timeout=5)
+        self.assertEqual(seen, [None, []])
+        self.assertFalse(self.store.exists(), "blocked internal contexts should never spawn or write a store")
+        self.assertIn("skill_manage", vm._MEMORY_ACTIONS)
+
 
 if __name__ == "__main__":
     logging.basicConfig()

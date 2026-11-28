@@ -40,6 +40,8 @@ export interface PreTurnInput {
   snapshot_id?: string | null;
   /** Items already in the frozen profile; excluded from recall. */
   profileItemIds?: string[];
+  /** Additional item ids already shown in this session; excluded from recall without entering standing skip. */
+  excludeItemIds?: string[];
   /** Handles of the current logical session; replaced by a fresh map on rollover. */
   handles?: HandleMap;
   /** Adapter rules that mark host text or unwrap it (05 §5.1). */
@@ -119,6 +121,9 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
     }
 
     const experience = input.recallOptions?.experience;
+    const recallExclude = input.excludeItemIds?.length
+      ? [...(input.profileItemIds ?? []), ...input.excludeItemIds]
+      : (input.profileItemIds ?? []);
     // Recall on the stored (redacted) text, so a secret in the message is never a search term.
     const recalled = recall(db, {
       ...input.recallOptions,
@@ -128,7 +133,7 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
       now,
       tick: record.tick,
       config,
-      exclude: input.profileItemIds ?? [],
+      exclude: recallExclude,
     });
     if (isUser) countUserTopicUse(db, recalled, config);
     const hybrid = !!input.recallOptions?.hybrid;

@@ -9,6 +9,20 @@ const AGENT = 'claude-code';
 const CONNECT_MS = Number(process.env.VALISE_HOOK_CONNECT_MS ?? 2500);
 const CALL_MS = Number(process.env.VALISE_HOOK_CALL_MS ?? 2000);
 const CONTEXT_EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'PreToolUse']);
+const TASK_NOTIFICATION = /^<(?:task-notification|subagent-notification)\b/i;
+
+function skipReason(input, env = process.env) {
+  if (env.VALISE_ALLOW_HEADLESS !== '1') {
+    if (env.CI === 'true' || env.CI === '1' || env.GITHUB_ACTIONS === 'true') return 'ci';
+    if (env.CLAUDE_CODE_ENTRYPOINT === 'sdk-cli' || env.CLAUDE_CODE_SESSION_ATTENDED === '0') return 'headless';
+    if (env.CONDUCTOR_WORKSPACE_ID || env.CONDUCTOR_SESSION_ID || env.VK_WORKSPACE_ID) return 'orchestrator';
+  }
+  if (input.is_subagent === true || (typeof input.agent_id === 'string' && input.agent_id.trim() !== '')) return 'subagent';
+  if (input.hook_event_name === 'UserPromptSubmit' && TASK_NOTIFICATION.test(String(input.prompt ?? '').trimStart())) {
+    return 'task_notification';
+  }
+  return null;
+}
 
 async function readStdin(limitMs = 2000) {
   const chunks = [];
@@ -46,7 +60,11 @@ async function run(input, store) {
         result = await open();
         break;
       case 'UserPromptSubmit':
-        result = await withSession(() => client.call('turn.user', { session_id: handle, text: String(input.prompt ?? '') }, CALL_MS));
+        result = await withSession(() => client.call('turn.user', {
+          session_id: handle,
+          text: String(input.prompt ?? ''),
+          dedupe_session: true,
+        }, CALL_MS));
         break;
       case 'PreToolUse':
         result = await client.call('turn.tool', { session_id: handle, tool_name: String(input.tool_name ?? ''), tool_input: input.tool_input ?? {} }, CALL_MS);
@@ -71,7 +89,7 @@ async function run(input, store) {
         }
         break;
       case 'PreCompact':
-        await client.call('compile.kick', {}, CALL_MS);
+        await client.call('compile.kick', { session_id: handle }, CALL_MS);
         break;
       case 'SessionEnd':
         await client.call('session.close', { session_id: handle, reason: String(input.reason ?? 'other') }, CALL_MS);
@@ -103,11 +121,15 @@ let out = '';
 let ok = false;
 let error;
 let binding;
+let skipped;
 try {
   const input = JSON.parse(await readStdin());
   event = String(input.hook_event_name ?? 'unknown');
   store = storePath();
-  if (store) {
+  skipped = skipReason(input);
+  if (skipped) {
+    ok = true;
+  } else if (store) {
     const r = await run(input, store);
     binding = r.binding;
     ok = true;
@@ -118,6 +140,6 @@ try {
 } catch (e) {
   error = e?.name ?? 'Error';
 }
-if (store) log(store, { ts: Date.now(), event, ms: Math.round(performance.now() - t0), ok, ...(error && { error }), chars: out ? JSON.parse(out).hookSpecificOutput.additionalContext.length : 0, ...(binding && { binding }) });
+if (store) log(store, { ts: Date.now(), event, ms: Math.round(performance.now() - t0), ok, ...(skipped && { skipped }), ...(error && { error }), chars: out ? JSON.parse(out).hookSpecificOutput.additionalContext.length : 0, ...(binding && { binding }) });
 if (out) process.stdout.write(out);
 process.exit(0);

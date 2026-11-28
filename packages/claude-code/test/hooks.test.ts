@@ -213,3 +213,74 @@ test('R1-1: SessionStart physically omits private care items and PostToolUseFail
   assert.equal(JSON.parse(toolRow.meta).is_error, true);
   db.close();
 });
+
+test('anti-pollution guard skips CI, headless, orchestrator, subagent, and task-notification turns cleanly', async (t) => {
+  const { data, store } = temp(t);
+  openStore(store).close();
+  const baseEnv = { CLAUDE_PLUGIN_DATA: data };
+
+  const blockedCases = [
+    { name: 'ci', input: fixture('user-prompt'), env: { ...baseEnv, CI: 'true' } },
+    { name: 'headless', input: fixture('user-prompt'), env: { ...baseEnv, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' } },
+    { name: 'orchestrator', input: fixture('user-prompt'), env: { ...baseEnv, CONDUCTOR_WORKSPACE_ID: 'ws-1' } },
+    { name: 'subagent', input: { ...fixture('user-prompt'), is_subagent: true }, env: baseEnv },
+    {
+      name: 'task_notification',
+      input: { hook_event_name: 'UserPromptSubmit', session_id: 'notif-sess', prompt: '<task-notification><status>completed</status></task-notification>' },
+      env: baseEnv,
+    },
+  ];
+
+  for (const c of blockedCases) {
+    const r = await runHook(c.input, c.env);
+    assert.deepEqual([r.code, r.out], [0, ''], `${c.name} must exit 0 with no context`);
+  }
+
+  const db = openStore(store);
+  assert.equal((db.prepare('SELECT count(*) AS n FROM records').get() as { n: number }).n, 0);
+  db.close();
+
+  const timing = readFileSync(join(data, 'hook-timing.ndjson'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as { skipped?: string });
+  assert.deepEqual(timing.map((x) => x.skipped), ['ci', 'headless', 'orchestrator', 'subagent', 'task_notification']);
+});
+
+test('Claude Code UserPromptSubmit deduplicates repeated per-turn recalls and resets after PreCompact', async (t) => {
+  const { data, store } = temp(t);
+  const env = { CLAUDE_PLUGIN_DATA: data };
+
+  const start = await runHook({ ...fixture('session-start'), session_id: 'cc-dedupe' }, env);
+  assert.equal(start.code, 0, start.err);
+
+  // Seed after SessionStart so it is recalled per-turn rather than frozen in profile.
+  seed(store, '我每周六早上固定去玉渊潭公园晨跑五公里', 'fact');
+
+  const turn1 = await runHook({
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 'cc-dedupe',
+    prompt: '这周六晨跑想去玉渊潭公园，有什么要注意的？',
+  }, env);
+  assert.equal(turn1.code, 0, turn1.err);
+  assert.match(JSON.parse(turn1.out).hookSpecificOutput.additionalContext, /玉渊潭公园/);
+
+  const turn2 = await runHook({
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 'cc-dedupe',
+    prompt: '对了，这周六去玉渊潭公园晨跑要穿厚点吗？',
+  }, env);
+  assert.equal(turn2.code, 0, turn2.err);
+  assert.equal(turn2.out, '', 'already-recalled fact should not be repeated in the same session');
+
+  const compact = await runHook({ hook_event_name: 'PreCompact', session_id: 'cc-dedupe' }, env);
+  assert.deepEqual([compact.code, compact.out], [0, '']);
+
+  const turn3 = await runHook({
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 'cc-dedupe',
+    prompt: '玉渊潭公园晨跑一般几点出发比较好？',
+  }, env);
+  assert.equal(turn3.code, 0, turn3.err);
+  assert.match(JSON.parse(turn3.out).hookSpecificOutput.additionalContext, /玉渊潭公园/, 'recall should resume after PreCompact');
+});

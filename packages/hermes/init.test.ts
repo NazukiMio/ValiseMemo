@@ -90,6 +90,10 @@ test('valise --help lists the everyday store commands; help advanced lists the h
   assert.match(adv.stdout, /hermes init --profile-dir/);
 });
 
+test('profile template keeps Hermes skill self-improvement enabled with creation_nudge_interval', () => {
+  assert.match(TEMPLATE, /creation_nudge_interval:\s*6/);
+});
+
 test('hermes bind rebinds the store entry list on purpose and refuses malformed ids', (t) => {
   const profile = join(tempRoot(t), 'p');
   initProfile(profile);

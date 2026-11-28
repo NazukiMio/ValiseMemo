@@ -299,8 +299,12 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     // RETIRE-1: a host's own injection viewer (Pi `/memory`); host-neutral.
     'session.injections': (p) => service.sessionInjections(String(p.session_id ?? '')),
     'entries.set': (p) => service.setEntries(String(p.agent ?? ''), p.entries as string[]),
-    /** PreCompact: a light flush, i.e. a forced batch compile in the background. */
-    'compile.kick': () => { driver.schedule({ force: true, immediate: true }); return {}; },
+    /** PreCompact: mark session compacted (for recall dedup) and trigger a forced batch compile. */
+    'compile.kick': (p) => {
+      if (typeof p.session_id === 'string' && p.session_id) service.markCompacted(p.session_id);
+      driver.schedule({ force: true, immediate: true });
+      return {};
+    },
     bind: (p) => { service.bind(String(p.agent), Number(p.pid), String(p.host_session_id)); return {}; },
     'mcp.search': (p) => service.search(String(p.agent), Number(p.pid) || undefined, String(p.query ?? '')),
     'mcp.remember': (p) => service.remember(String(p.agent), Number(p.pid) || undefined, String(p.text ?? '')),

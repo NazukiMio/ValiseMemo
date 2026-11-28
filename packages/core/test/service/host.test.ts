@@ -195,3 +195,23 @@ test('a shadow host with nothing uncompiled holds nothing', () => {
   svc.sessionOpen({ agent: 'hermes', host_session_id: 'cli:s', mode: 'shadow', now: NOW });
   return import('../../src/service/batch-compile.ts').then(({ shadowHold }) => assert.deepEqual(shadowHold(db), []));
 });
+
+test('turnUser dedupe_session skips previously injected items and resets after markCompacted', () => {
+  const { svc } = setup();
+  const s = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'cc-dedupe-unit', now: NOW });
+  svc.turnUser({ session_id: s.session_id, text: '请记住：我周末常去玉渊潭公园散步', now: NOW + 1, dedupe_session: true });
+
+  const t1 = svc.turnUser({ session_id: s.session_id, text: '周末去玉渊潭公园带水吗？', now: NOW + 2, dedupe_session: true });
+  assert.match(t1.context, /玉渊潭公园/);
+
+  const t2 = svc.turnUser({ session_id: s.session_id, text: '去玉渊潭公园穿什么鞋好？', now: NOW + 3, dedupe_session: true });
+  assert.equal(t2.context, '', 'already injected item should be skipped while session is uncompacted');
+
+  // Default behavior without dedupe_session stays unchanged.
+  const tLegacy = svc.turnUser({ session_id: s.session_id, text: '再去玉渊潭公园一次', now: NOW + 4 });
+  assert.match(tLegacy.context, /玉渊潭公园/);
+
+  svc.markCompacted(s.session_id);
+  const t3 = svc.turnUser({ session_id: s.session_id, text: '玉渊潭公园早上开门吗？', now: NOW + 5, dedupe_session: true });
+  assert.match(t3.context, /玉渊潭公园/, 'markCompacted allows recalled facts back in');
+});

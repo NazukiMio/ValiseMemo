@@ -52,7 +52,10 @@ _MEMORY_ACTIONS = (
     "Use schedule for specific dates, recurring arrangements and single-date changes. If a calendar tool is "
     "available, look up the relevant date with it and reconcile against the locally confirmed change. "
     "Mention stale calendar entries when the locally confirmed time differs. Edit an existing calendar only "
-    "when the user explicitly authorizes the calendar edit and exactly one event matches."
+    "when the user explicitly authorizes the calendar edit and exactly one event matches. "
+    "Use ValiseMemo for personal facts, preferences, people, boundaries, private care, and continuity; use "
+    "skill_manage for reusable multi-step workflows, procedures, and troubleshooting playbooks rather than "
+    "duplicating them in memory."
 )
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -377,6 +380,23 @@ class ValiseMemoContextEngine(ContextCompressor):
         mode = self._valise_config.get("mode")
         return mode if mode in {"active", "shadow"} else None
 
+    _INTERNAL_CONTEXTS = frozenset({
+        "cron", "flush", "subagent", "curator", "background_review", "refine_review", "side_question",
+    })
+
+    def _is_internal_fork(self):
+        if getattr(self, "_persist_disabled", False):
+            return True
+        if str(getattr(self, "_turn_origin", "") or "").strip().lower() in self._INTERNAL_CONTEXTS:
+            return True
+        if threading.current_thread().name in {"bg-review", "bg-review-cancel"}:
+            return True
+        if os.environ.get("HERMES_AGENT_CONTEXT", "").strip().lower() in self._INTERNAL_CONTEXTS:
+            return True
+        if str(_bound_session_value("HERMES_AGENT_CONTEXT") or "").strip().lower() in self._INTERNAL_CONTEXTS:
+            return True
+        return False
+
     def _gate(self, session_id=None, *, offering_tools=False):
         """The entry point of this turn, or None: only the bound Telegram DM and the interactive CLI pass.
 
@@ -385,7 +405,7 @@ class ValiseMemoContextEngine(ContextCompressor):
         """
         config = self._valise_config
         session = session_id or getattr(self, "_session_id", "")
-        if not self._mode() or not session or is_delegated_child_process_context():
+        if not self._mode() or not session or is_delegated_child_process_context() or self._is_internal_fork():
             return None
         if _bound_session_value("HERMES_CRON_SESSION"):
             return None

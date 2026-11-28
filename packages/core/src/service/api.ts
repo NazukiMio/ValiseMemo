@@ -67,6 +67,8 @@ export interface TurnUserInput {
   capture_only?: boolean;
   /** The host's current context size and window, for the size rollover triggers. */
   context_tokens?: number; context_window?: number;
+  /** Omit non-profile items already shown earlier in this session (until compaction). */
+  dedupe_session?: boolean;
 }
 export interface TurnControlInput {
   session_id: string;
@@ -399,10 +401,29 @@ export class MemoryService {
       if (!s) return false;
       const reason: EndReason = input.reason === 'clear' ? 'user_new' : 'host_new';
       closeSession(this.db, s.session_id, reason, undefined, true, now);
+      this.db.prepare('DELETE FROM flags WHERE name = ?').run(`compact_after_inj:${s.session_id}`);
       return true;
     });
     if (closed) this.events.batchRecommended?.();
     return {};
+  }
+
+  #sessionShownIds(sessionId: string): string[] {
+    const afterRowid = Number(getFlag(this.db, `compact_after_inj:${sessionId}`) ?? 0) || 0;
+    const rows = this.db.prepare(
+      `SELECT DISTINCT json_extract(j.value, '$.item_id') AS id
+       FROM injections i, json_each(i.item_ids) j
+       WHERE i.session_id = ? AND i.rowid > ?`,
+    ).all(sessionId, afterRowid) as { id: string | null }[];
+    return rows.map((r) => r.id).filter((id): id is string => typeof id === 'string' && id.length > 0);
+  }
+
+  /** Resets per-session recall deduplication after a host context compaction. */
+  markCompacted(handle: string): void {
+    const s = this.#byHandle(String(handle));
+    if (!s) return;
+    const maxRowid = (this.db.prepare('SELECT coalesce(max(rowid), 0) AS m FROM injections WHERE session_id = ?').get(s.session_id) as { m: number }).m;
+    setFlag(this.db, `compact_after_inj:${s.session_id}`, String(maxRowid));
   }
 
   /**
@@ -519,7 +540,8 @@ export class MemoryService {
     const s = this.#byHandle(String(input.session_id));
     if (!s) return this.turnUser(input); // throws UnknownSession as before
     // The current profile is a hint only: if the turn rolls over or re-freezes, recall's own exclusion wins.
-    const exclude = JSON.parse(s.profile_items) as string[];
+    const baseExclude = JSON.parse(s.profile_items) as string[];
+    const exclude = input.dedupe_session ? [...baseExclude, ...this.#sessionShownIds(s.session_id)] : baseExclude;
     const text = String(input.text ?? '');
     const now = input.now ?? nowTs();
     const vec = this.vectors ? await this.vectors.candidates(text, { now, exclude }) : undefined;
@@ -597,12 +619,15 @@ export class MemoryService {
       const suppressCare = this.#suppressCare(text);
       const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
       const profileItemIds = JSON.parse(s.profile_items) as string[];
+      const excludeItemIds = input.dedupe_session ? this.#sessionShownIds(s.session_id) : [];
       const previousUserRecordId = this.#lastUserRecord(s.session_id);
       const seen = new Map<string, { item: ItemRow; tick: number; channels: Set<string>; gate?: string }>();
       const tickNow = () => (this.db.prepare('SELECT tick FROM clock WHERE id = 1').get() as { tick: number }).tick;
       const extraCandidates = [...(vec?.candidates ?? []), ...(rr?.candidates ?? [])];
       const result = preTurn(this.db, {
-        session_id: s.session_id, text, now, snapshot_id: s.snapshot_id, profileItemIds, handles, config,
+        session_id: s.session_id, text, now, snapshot_id: s.snapshot_id, profileItemIds,
+        ...(excludeItemIds.length && { excludeItemIds }),
+        handles, config,
         skipRolloverCheck: true,
         recallOptions: {
           hybrid: { ...(this.vectors ? this.vectors.hybrid : {}), ...(this.reranker ? this.reranker.hybrid : {}) },
