@@ -427,7 +427,8 @@ class ValiseMemoContextEngine(ContextCompressor):
         db = getattr(self, "_session_db", None)
         try:
             row = db.get_session(session) if db is not None else None
-        except Exception:
+        except Exception as error:
+            logger.warning("ValiseMemo session lookup unavailable (%s)", type(error).__name__)
             row = None
         if (not row and not offering_tools) or (row and row.get("source") != "cli"):
             return None

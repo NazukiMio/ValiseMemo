@@ -414,7 +414,7 @@ def main():
             for daemon in list(getattr(plugin, "_DAEMONS", {}).values()):
                 try:
                     daemon.call("shutdown", {})
-                except Exception:
+                except (plugin.ServiceDown, plugin.ServiceError):
                     pass
             stub.shutdown()
             stub.server_close()

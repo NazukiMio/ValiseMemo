@@ -89,7 +89,7 @@ class PluginTest(unittest.TestCase):
         for daemon in list(vm._DAEMONS.values()):
             try:
                 daemon.call("shutdown", {})
-            except Exception:
+            except (vm.ServiceDown, vm.ServiceError):
                 pass
         vm._DAEMONS.clear()
         time.sleep(0.2)
