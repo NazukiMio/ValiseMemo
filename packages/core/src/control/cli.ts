@@ -1,10 +1,11 @@
 import { parseArgs } from 'node:util';
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { openStore, nowTs, tx, setFlag, type Db } from '../store/db.ts';
 import { exportAll, writeExport } from '../store/export.ts';
 import type { ForgetResult } from '../store/forget.ts';
 import { listItems, showItem, listInjections, getInjection, currentProfile, listQueue, type ItemSummary } from './inspect.ts';
+import { buildAuditSnapshot, renderDashboardHtml, startDashboardServer } from './dashboard.ts';
 import { frozenProfile, PROFILE_DIRTY } from '../compile/profile.ts';
 import { approveItem, getItem, updateItem, type Visibility } from '../store/items.ts';
 import { localParts } from '../retrieve/time.ts';
@@ -43,7 +44,7 @@ Everyday:
   status                         is it running, what is set, what is degraded
   preset [warm|careful|light]    show the presets, or switch (logged)
   privacy show | explain         what the current settings do; where each kind of memory goes
-  inspect items|injections       what it remembers about you; what it showed the assistant, turn by turn
+  inspect items|injections|web   what it remembers, why it recalled it, or open the local audit view
   forget item <item_id>          forget one memory (preset warm: into your notebook; else deleted)
   notebook [restore|delete] ...  what you forgot: list, bring back, or delete for good
   doctor                         can this machine run it? (exit 1 on a failure)
@@ -53,13 +54,15 @@ More commands: valise help advanced
 
 export const ADVANCED_USAGE = `Advanced (valise [--db <path>] [--tz <zone>] <command>):
 
-  mcp                                                stdio MCP server (memory_search, memory_remember, memory_forget)
+  mcp                                                stdio MCP server (search, remember, correct, forget, view, archive_lookup)
   model [local|cloud] [--yes]                        the compile model; register it as local (only if it runs on a machine you control)
   inspect items [--partition P] [--kind K] [--status S] [--text T] [--visibility open|private|sealed] [--limit N]
   inspect item <item_id>
   inspect injection <injection_id>
   inspect profile
   inspect queue
+  inspect report [--json] [--out <file>] [--include-private] [--limit N]
+  inspect web [--port N] [--include-private] [--limit N]   read-only local audit dashboard on 127.0.0.1
   tier <item_id> open|private|sealed [--dry-run]     change where a memory may show up (06 §6.2)
   approve <item_id> [--tier open|private|sealed]     confirm a candidate held for your approval
   approve --all-pending [--yes]                      confirm every pending candidate, after a list
@@ -173,6 +176,9 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
         gist: { type: 'string' },
         category: { type: 'string' },
         private: { type: 'boolean' },
+        json: { type: 'boolean' },
+        port: { type: 'string' },
+        'include-private': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -221,7 +227,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
     if (cmd === 'status') return await serviceStatus(path, sio);
     db = openStore(path);
 
-    if (cmd === 'inspect') return inspect(db, io, sub, rest, values);
+    if (cmd === 'inspect') return await inspect(db, path, io, sub, rest, values);
     if (cmd === 'iam') {
       try {
         return iamCli(db, io, sub, rest, values);
@@ -270,6 +276,7 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
 type Flags = {
   partition?: string; kind?: string; status?: string; text?: string; limit?: string; session?: string;
   from?: string; to?: string; yes?: boolean; visibility?: string; tier?: string; 'dry-run'?: boolean; 'all-pending'?: boolean; all?: boolean;
+  out?: string; json?: boolean; port?: string; 'include-private'?: boolean;
 };
 
 // ---- privacy (M-priv-2, 06 §6.2): tier, approve, privacy show ----
@@ -337,7 +344,7 @@ async function approve(db: Db, io: CliIo, id: string | undefined, rest: string[]
 
 // ---- inspect ----
 
-function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: Flags): number {
+async function inspect(db: Db, storePath: string, io: CliIo, sub: string | undefined, rest: string[], f: Flags): Promise<number> {
   switch (sub) {
     case 'items': {
       const visibility = f.visibility === undefined ? undefined : visibilityArg(f.visibility, '--visibility');
@@ -436,6 +443,58 @@ function inspect(db: Db, io: CliIo, sub: string | undefined, rest: string[], f: 
         io.out(`${e.reason === 'forget_locked' ? 'NEEDS YOU' : 'rewrite  '}  ${e.item_id}  ${e.reason}  queued ${fmtTs(e.queued_ts)}${e.locked ? '  [locked]' : ''}  ${e.gist}\n`);
       }
       if (q.some((e) => e.reason === 'forget_locked')) io.out('forget_locked: the compiler cannot change these; edit or forget them yourself.\n');
+      return EXIT_OK;
+    }
+    case 'report': {
+      if (rest.length) throw new UsageError('inspect report takes options (--json, --out, --include-private, --limit), not positional arguments');
+      const limit = parseLimit(f.limit);
+      const snap = buildAuditSnapshot(db, storePath, {
+        includePrivate: !!f['include-private'],
+        ...(limit ? { itemLimit: limit, injectionLimit: limit } : {}),
+        env: io.env,
+      });
+      const body = f.json ? JSON.stringify(snap, null, 2) + '\n' : renderDashboardHtml(snap);
+      if (f.out) {
+        writeFileSync(f.out, body, { encoding: 'utf8', mode: 0o600 });
+        chmodSync(f.out, 0o600);
+        io.out(`Wrote read-only audit ${f.json ? 'JSON' : 'HTML'} report to ${f.out} (owner-only permissions)\n`);
+        return EXIT_OK;
+      }
+      io.out(body);
+      return EXIT_OK;
+    }
+    case 'web': {
+      if (rest.length) throw new UsageError('inspect web takes options (--port, --include-private, --limit), not positional arguments');
+      const limit = parseLimit(f.limit);
+      let port: number | undefined;
+      if (f.port !== undefined) {
+        port = Number(f.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port: ${f.port}`);
+      }
+      if (db.isOpen) db.close();
+      const srv = await startDashboardServer(storePath, {
+        ...(port !== undefined && { port }),
+        includePrivate: !!f['include-private'],
+        ...(limit ? { itemLimit: limit, injectionLimit: limit } : {}),
+        env: io.env,
+      });
+      io.out(`Read-only local audit dashboard listening on 127.0.0.1:${srv.port}\n`);
+      io.out(`Open: ${srv.url}\n`);
+      io.out(
+        f['include-private']
+          ? 'Privacy: private memories visible (sealed still hidden).\n'
+          : 'Privacy: private and sealed memories masked (pass --include-private to reveal private).\n',
+      );
+      io.out('Press Ctrl+C to stop.\n');
+      await new Promise<void>((resolveWait) => {
+        const stop = () => {
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+          void srv.close().finally(resolveWait);
+        };
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+      });
       return EXIT_OK;
     }
     default:
