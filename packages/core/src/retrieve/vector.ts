@@ -120,7 +120,7 @@ export class VectorChannel {
   }
 
   /** Thresholds recall applies to semantic candidates, per channel. */
-  get hybrid(): Required<HybridRecallConfig> {
+  get hybrid(): Pick<Required<HybridRecallConfig>, 'openSimilarity' | 'privateSimilarity' | 'cueOpenSimilarity' | 'cuePrivateSimilarity'> {
     return {
       openSimilarity: this.cfg.open_similarity, privateSimilarity: this.cfg.private_similarity,
       cueOpenSimilarity: this.cfg.cue_open_similarity, cuePrivateSimilarity: this.cfg.cue_private_similarity,

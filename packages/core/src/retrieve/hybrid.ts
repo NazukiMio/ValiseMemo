@@ -25,8 +25,8 @@ export interface RecallCandidate {
   /** Binds a builder result to the exact stored row and redacted query used by the pre-turn hook. */
   rowKey?: string;
   queryKey?: string;
-  /** Which vector matched (P4-cue-1): the item's own text or one of its cues. Picks the threshold pair. */
-  via?: 'item' | 'cue';
+  /** Which channel scored this candidate (item embedding, cue embedding, or Cross-Encoder rerank). */
+  via?: 'item' | 'cue' | 'rerank';
 }
 
 export type Embedder = (inputs: readonly string[], signal: AbortSignal) => Promise<readonly (readonly number[])[]>;

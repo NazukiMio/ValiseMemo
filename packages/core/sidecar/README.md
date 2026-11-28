@@ -53,3 +53,18 @@ If you already run an embedding server on loopback, set `"endpoint": "http://127
 - A restart re-embeds nothing that did not change.
 - A change of model, dimension or document settings drops the old vectors and rebuilds them.
 - `forget` deletes an item's vector in the same transaction.
+
+## Optional Cross-Encoder reranker (`valise_rerank.py`)
+
+To improve zero-word-overlap implicit recall (alone or paired with `embedding`), add a `rerank` block in `valise.json` reusing the same Python venv:
+
+```json
+{
+  "rerank": {
+    "preset": "bge-reranker-v2-m3",
+    "sidecar": { "python": "/Users/you/.valise/embed-venv/bin/python", "device": "mps", "dtype": "bf16" }
+  }
+}
+```
+
+It serves `POST /v1/rerank` and `GET /health` on `127.0.0.1`, scores a widened Top-20 coarse candidate pool under a fail-open `timeout_ms` (default 400 ms), and never downloads models at runtime (`HF_HUB_OFFLINE=1`). If you run your own loopback `/v1/rerank` server, set `"endpoint": "http://127.0.0.1:<port>/v1/rerank"` instead of `sidecar`.

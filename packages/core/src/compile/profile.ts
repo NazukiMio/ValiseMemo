@@ -29,7 +29,18 @@ export function profileEligible(db: Db, itemId: string, now = nowTs()): boolean 
   return !!item && profileReadable(item);
 }
 
-/** Items the profile is built from, in priority order: locked self items and importance ≥ 3, then up to 8 others. */
+/** High-impact resident hard constraints that stay anchored in the profile's top slot. */
+export function isHardConstraint(item: Pick<ItemRow, 'kind' | 'importance'>): boolean {
+  return item.kind === 'boundary' || item.kind === 'directive' || (item.kind === 'style' && item.importance >= 2);
+}
+
+const constraintRank = (item: Pick<ItemRow, 'kind' | 'importance'>): number => {
+  if (item.kind === 'boundary' || item.kind === 'directive') return 2;
+  if (isHardConstraint(item)) return 1;
+  return 0;
+};
+
+/** Items the profile is built from, in priority order: locked self, hard constraints, importance ≥ 3, then up to 8 others. */
 export function profilePicks(db: Db, now = nowTs(), includes?: (item: ItemRow) => boolean): ItemRow[] {
   const items = db
     .prepare(
@@ -39,8 +50,62 @@ export function profilePicks(db: Db, now = nowTs(), includes?: (item: ItemRow) =
     .all(now, now) as unknown as ItemRow[];
   const readable = items.filter(profileReadable);
   const eligible = includes ? readable.filter(includes) : readable;
-  const core = (i: ItemRow) => i.importance >= 3 || (i.partition === 'self' && i.locked === 1);
-  return [...eligible.filter(core), ...eligible.filter((i) => !core(i)).slice(0, 8)];
+  const core = (i: ItemRow) => (i.partition === 'self' && i.locked === 1) || isHardConstraint(i) || i.importance >= 3;
+  const coreItems = eligible.filter(core).sort((a, b) =>
+    Number(b.partition === 'self' && b.locked === 1) - Number(a.partition === 'self' && a.locked === 1)
+    || constraintRank(b) - constraintRank(a)
+    || b.importance - a.importance
+    || b.evidence_count - a.evidence_count
+    || a.created_tick - b.created_tick,
+  );
+  return [...coreItems, ...eligible.filter((i) => !core(i)).slice(0, 8)];
+}
+
+/** Deterministic compact profile render with a `Constraints:` slot when hard constraints are present. */
+export function renderDeterministicProfile(items: readonly ItemRow[], budget: number): { lines: string[]; ids: string[] } {
+  const formatLine = (i: ItemRow) => `- ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`;
+  const constraints = items.filter(isHardConstraint);
+  const general = items.filter((i) => !isHardConstraint(i));
+  if (constraints.length === 0) {
+    const lines: string[] = [];
+    const ids: string[] = [];
+    for (const i of items) {
+      const line = formatLine(i);
+      if (estimateTokens([...lines, line].join('\n')) > budget) break;
+      lines.push(line);
+      ids.push(i.item_id);
+    }
+    return { lines, ids };
+  }
+  const lines: string[] = [];
+  const ids: string[] = [];
+  const pushSection = (header: string, list: readonly ItemRow[]) => {
+    if (!list.length) return;
+    let addedHeader = false;
+    for (const i of list) {
+      const line = formatLine(i);
+      const next = addedHeader ? [...lines, line] : [...lines, header, line];
+      if (estimateTokens(next.join('\n')) > budget) break;
+      if (!addedHeader) {
+        lines.push(header);
+        addedHeader = true;
+      }
+      lines.push(line);
+      ids.push(i.item_id);
+    }
+  };
+  pushSection('Constraints:', constraints);
+  pushSection('Profile:', general);
+  // Tight budget fallback: drop section headers so at least high-priority bullet(s) fit.
+  if (ids.length === 0 && items.length > 0) {
+    for (const i of items) {
+      const line = formatLine(i);
+      if (estimateTokens([...lines, line].join('\n')) > budget) break;
+      lines.push(line);
+      ids.push(i.item_id);
+    }
+  }
+  return { lines, ids };
 }
 
 export interface FrozenProfile {
@@ -52,9 +117,9 @@ export interface FrozenProfile {
 
 /**
  * The profile a new logical session freezes. The latest snapshot if it is still valid: the profile is not dirty
- * and every item in it is still eligible. Otherwise a deterministic render of the current eligible items, one
- * plain line each, within the budget, with no model call; it is not stored, so the snapshot table only ever
- * holds model-written profiles, and the next compile rebuilds the real one.
+ * and every item in it is still eligible. Otherwise a deterministic render of the current eligible items, within
+ * the budget, with no model call; it is not stored, so the snapshot table only ever holds model-written profiles,
+ * and the next compile rebuilds the real one.
  */
 export function frozenProfile(
   db: Db,
@@ -76,13 +141,6 @@ export function frozenProfile(
   })) {
     return { profile: withIndex(snap.content), snapshot_id: snap.snapshot_id, profileItemIds: snap.item_ids };
   }
-  const lines: string[] = [];
-  const ids: string[] = [];
-  for (const i of profilePicks(db, now, includes)) {
-    const line = `- ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`;
-    if (estimateTokens([...lines, line].join('\n')) > budget) break;
-    lines.push(line);
-    ids.push(i.item_id);
-  }
+  const { lines, ids } = renderDeterministicProfile(profilePicks(db, now, includes), budget);
   return { profile: withIndex(lines.join('\n')), snapshot_id: null, profileItemIds: ids };
 }

@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync } from '
 import { dirname, join } from 'node:path';
 import type { ModelLocation } from '../retrieve/config.ts';
 import { resolveEmbedding, type EmbeddingConfig } from '../retrieve/embedding.ts';
+import { resolveRerank, type RerankConfig } from '../retrieve/rerank.ts';
 import { MAIN_POLICIES, type MainPolicy } from '../iam/builtin.ts';
 import { isPresetName, PRESET_NAMES, resolvePreset, type ForgetMode } from './presets.ts';
 
@@ -100,6 +101,8 @@ export interface ServiceConfig {
    * open threshold minus 0.01, as P2-recall-1 applied it); 400 ms fail-open timeout.
    */
   embedding?: EmbeddingConfig;
+  /** Optional local Cross-Encoder reranker for widened Top-K coarse recall (M2). */
+  rerank?: RerankConfig;
   /** MIGRATE-1: `valise migrate import` may run without a dry-run token when its estimated calls are at most this. */
   migrate?: { max_calls?: number };
 }
@@ -213,6 +216,7 @@ export function loadServiceConfig(storePath: string): ServiceConfig {
   const fm = (parsed as ServiceConfig).forget?.mode;
   if (fm !== undefined && fm !== 'keepsake' && fm !== 'simple') throw new Error(`${path}: forget.mode: must be keepsake or simple, got ${JSON.stringify(fm)}`);
   if ((parsed as ServiceConfig).embedding !== undefined) resolveEmbedding((parsed as ServiceConfig).embedding, `${path}: embedding`);
+  if ((parsed as ServiceConfig).rerank !== undefined) resolveRerank((parsed as ServiceConfig).rerank, `${path}: rerank`);
   const mc = (parsed as ServiceConfig).migrate?.max_calls;
   if (mc !== undefined && (!Number.isInteger(mc) || mc < 0)) throw new Error(`${path}: migrate.max_calls must be a whole number >= 0`);
   return parsed as ServiceConfig;

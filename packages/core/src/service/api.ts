@@ -19,7 +19,7 @@ import { detectExperienceRemember, markExperienceControl } from '../capture/expe
 import { secrecyRequested } from '../compile/faithful.ts';
 import { reconcileScheduleCalendar, runSchedule, type ScheduleCalendarEvent, type ScheduleRequest } from '../control/schedule/schedule.ts';
 import { preTurn, postTurn, renderProfile, sessionInjections, type InjectionView, type ToolEvent } from './turn.ts';
-import { frozenProfile, profilePicks, type FrozenProfile } from '../compile/profile.ts';
+import { frozenProfile, profilePicks, renderDeterministicProfile, type FrozenProfile } from '../compile/profile.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
 import { formatPersonIndexLine, indexEligiblePeople, isPersonItem, matchMentionedPeople } from '../store/people.ts';
 import { userIsSubject } from '../retrieve/experience-policy.ts';
@@ -44,6 +44,7 @@ import { resolvePreset } from './presets.ts';
 import { agentOptions, BUDGETS, resolveBudgets, type Budgets, type ServiceConfig } from './config.ts';
 import { sessionHandle } from './handle.ts';
 import { resolveEmbedding } from '../retrieve/embedding.ts';
+import { resolveRerank, RerankChannel, type Reranker, type RerankOutcome } from '../retrieve/rerank.ts';
 import { VectorChannel, type VectorEmbedder, type VectorOutcome } from '../retrieve/vector.ts';
 import { ensurePrivacyDefault, privacyRetrieveConfig, privacyState } from './privacy.ts';
 
@@ -200,21 +201,35 @@ export class MemoryService {
   /** The local vector channel for turn.user; null when `embedding` is not configured. */
   vectors: VectorChannel | null;
 
+  /** The local Cross-Encoder reranker for widened Top-K coarse recall; null when `rerank` is not configured. */
+  reranker: RerankChannel | null;
+
   /** HERMES-V2: the store's schedule file (`turn.control` schedule); null disables the schedule tool. */
   schedulePath: string | null;
 
-  constructor(db: Db, cfg: ServiceConfig = {}, events: ServiceEvents = {}, opts: { embedder?: VectorEmbedder; schedulePath?: string } = {}) {
+  constructor(
+    db: Db,
+    cfg: ServiceConfig = {},
+    events: ServiceEvents = {},
+    opts: { embedder?: VectorEmbedder; reranker?: Reranker; schedulePath?: string } = {},
+  ) {
     this.db = db;
     this.cfg = cfg;
     this.events = events;
     this.schedulePath = opts.schedulePath ?? null;
     ensurePrivacyDefault(db);
     this.vectors = cfg.embedding ? new VectorChannel(db, resolveEmbedding(cfg.embedding), opts) : null;
+    this.reranker = cfg.rerank ? new RerankChannel(db, resolveRerank(cfg.rerank), opts) : null;
   }
 
   /** The daemon swaps the channel when `embedding` changes on config.reload. */
   configureVectors(channel: VectorChannel | null): void {
     this.vectors = channel;
+  }
+
+  /** The daemon swaps the reranker when `rerank` changes on config.reload. */
+  configureReranker(channel: RerankChannel | null): void {
+    this.reranker = channel;
   }
 
   // ---- config ----
@@ -268,14 +283,7 @@ export class MemoryService {
     if (budget === 0) return { profile: '', snapshot_id: null, profileItemIds: [] };
     const snap = frozenProfile(this.db, budget, includes, { excludedItemIds: excluded });
     if (estimateTokens(snap.profile) <= budget) return snap;
-    const lines: string[] = [];
-    const ids: string[] = [];
-    for (const i of profilePicks(this.db, nowTs(), includes)) {
-      const line = `- ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`;
-      if (estimateTokens([...lines, line].join('\n')) > budget) break;
-      lines.push(line);
-      ids.push(i.item_id);
-    }
+    const { lines, ids } = renderDeterministicProfile(profilePicks(this.db, nowTs(), includes), budget);
     const indexLine = formatPersonIndexLine(indexEligiblePeople(this.db, { excludedItemIds: excluded }));
     if (indexLine && estimateTokens([...lines, indexLine].join('\n')) <= budget) lines.push(indexLine);
     return { profile: lines.join('\n'), snapshot_id: null, profileItemIds: ids };
@@ -500,19 +508,20 @@ export class MemoryService {
   }
 
   /**
-   * turn.user with the vector channel: the query embedding and the vector candidates are computed before the
-   * synchronous transaction, then passed to `turnUser`. Without a channel this is `turnUser`. Fails open: any
-   * channel failure is a lexical-only turn (state in `status` and in the `recall_vector` audit row).
+   * turn.user with the local vector and/or Cross-Encoder reranker channels: query scoring runs before the synchronous
+   * transaction and feeds fail-open `extraCandidates` into `turnUser`. Without either channel this is `turnUser`.
    */
   async turnUserAsync(input: TurnUserInput): Promise<TurnContextResult> {
-    const channel = this.vectors;
-    if (!channel) return this.turnUser(input);
+    if (!this.vectors && !this.reranker) return this.turnUser(input);
     const s = this.#byHandle(String(input.session_id));
     if (!s) return this.turnUser(input); // throws UnknownSession as before
     // The current profile is a hint only: if the turn rolls over or re-freezes, recall's own exclusion wins.
     const exclude = JSON.parse(s.profile_items) as string[];
-    const vec = await channel.candidates(String(input.text ?? ''), { now: input.now ?? nowTs(), exclude });
-    return this.turnUser(input, vec);
+    const text = String(input.text ?? '');
+    const now = input.now ?? nowTs();
+    const vec = this.vectors ? await this.vectors.candidates(text, { now, exclude }) : undefined;
+    const rr = this.reranker ? await this.reranker.rerank(text, { now, exclude, vectorCandidates: vec?.candidates }) : undefined;
+    return this.turnUser(input, vec, rr);
   }
 
   /** HERMES-V2: the agent's earlier record for this host message id, if any (undefined: never seen). */
@@ -557,7 +566,7 @@ export class MemoryService {
     return tx(this.db, () => this.#context(turn.session_id, record, turn.injection_id!, turn.remember_status, now, suppressCare));
   }
 
-  turnUser(input: TurnUserInput, vec?: VectorOutcome): TurnContextResult {
+  turnUser(input: TurnUserInput, vec?: VectorOutcome, rr?: RerankOutcome): TurnContextResult {
     const now = input.now ?? nowTs();
     const text = String(input.text ?? '');
     const hostId = input.host_message_id ? String(input.host_message_id) : null;
@@ -582,12 +591,13 @@ export class MemoryService {
       const previousUserRecordId = this.#lastUserRecord(s.session_id);
       const seen = new Map<string, { item: ItemRow; tick: number; channels: Set<string>; gate?: string }>();
       const tickNow = () => (this.db.prepare('SELECT tick FROM clock WHERE id = 1').get() as { tick: number }).tick;
+      const extraCandidates = [...(vec?.candidates ?? []), ...(rr?.candidates ?? [])];
       const result = preTurn(this.db, {
         session_id: s.session_id, text, now, snapshot_id: s.snapshot_id, profileItemIds, handles, config,
         skipRolloverCheck: true,
         recallOptions: {
-          hybrid: this.vectors ? this.vectors.hybrid : {},
-          ...(vec?.candidates.length && { extraCandidates: vec.candidates }),
+          hybrid: { ...(this.vectors ? this.vectors.hybrid : {}), ...(this.reranker ? this.reranker.hybrid : {}) },
+          ...(extraCandidates.length && { extraCandidates }),
           observe: this.#observer(seen, tickNow),
           experience: { authorized: true, modelLocation: config.model_location ?? 'cloud', ...(previousUserRecordId && { previousUserRecordId }) },
           // §11.8: under topic and care, main reads private memory on topicality; the owner channel stays for its
@@ -612,6 +622,12 @@ export class MemoryService {
         const viaCue = vec.candidates.filter((c) => c.via === 'cue').length;
         audit(this.db, 'compiler', 'recall_vector', result.injection_id, undefined,
           { state: vec.state, ms: vec.ms, candidates: vec.candidates.length, accepted, missing: vec.missing, ...(viaCue && { via_cue: viaCue }) });
+      }
+      if (rr) {
+        const accepted = [...seen.values()].filter((x) => x.channels.has('rerank')).length;
+        audit(this.db, 'compiler', 'recall_rerank', result.injection_id, undefined, {
+          state: rr.state, ms: rr.ms, coarse: rr.coarse, candidates: rr.candidates.length, accepted,
+        });
       }
       return { s, record: result.record, injection_id: result.injection_id, suppressCare };
     });
@@ -970,6 +986,7 @@ export class MemoryService {
     return {
       open_sessions: open, privacy: privacyState(this.db), compile_state: getFlag(this.db, 'service_compile_state') ?? null,
       ...(this.vectors && { embedding: this.vectors.status() }),
+      ...(this.reranker && { rerank: this.reranker.status() }),
       hosts: this.#hosts(),
     };
   }

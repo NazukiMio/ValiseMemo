@@ -10,11 +10,20 @@ export interface HybridRecallConfig {
   cueOpenSimilarity?: number;
   /** As privateSimilarity for a cue-vector match. Default: privateSimilarity. */
   cuePrivateSimilarity?: number;
+  /** Minimum Cross-Encoder probability for open candidates (`via: 'rerank'`). Default 0.55. */
+  rerankOpenThreshold?: number;
+  /** Minimum Cross-Encoder probability for private candidates (`via: 'rerank'`). Default 0.70. */
+  rerankPrivateThreshold?: number;
 }
 
 export const HYBRID_RECALL_DEFAULTS: Readonly<{ openSimilarity: number; privateSimilarity: number }> = Object.freeze({
   openSimilarity: 0.53,
   privateSimilarity: 0.52,
+});
+
+export const RERANK_DEFAULTS: Readonly<{ rerankOpenThreshold: number; rerankPrivateThreshold: number }> = Object.freeze({
+  rerankOpenThreshold: 0.55,
+  rerankPrivateThreshold: 0.70,
 });
 
 export function resolveHybridRecall(config: HybridRecallConfig): Required<HybridRecallConfig> {
@@ -24,6 +33,8 @@ export function resolveHybridRecall(config: HybridRecallConfig): Required<Hybrid
     openSimilarity, privateSimilarity,
     cueOpenSimilarity: config.cueOpenSimilarity ?? openSimilarity,
     cuePrivateSimilarity: config.cuePrivateSimilarity ?? privateSimilarity,
+    rerankOpenThreshold: config.rerankOpenThreshold ?? RERANK_DEFAULTS.rerankOpenThreshold,
+    rerankPrivateThreshold: config.rerankPrivateThreshold ?? RERANK_DEFAULTS.rerankPrivateThreshold,
   };
   for (const [key, value] of Object.entries(result)) {
     if (!Number.isFinite(value) || value < 0 || value > 1) throw new ConfigError(`hybrid.${key} must be in [0, 1]`);

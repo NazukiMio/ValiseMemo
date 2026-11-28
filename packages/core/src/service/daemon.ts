@@ -13,7 +13,9 @@ import { BatchDriver, compileRoute, localRegistration } from './batch-compile.ts
 import { effectiveCues, effectiveUse, loadServiceConfig, SERVICE_DEFAULTS, type ServiceConfig } from './config.ts';
 import { ensureSocketDir, lockPathFor, serviceBuildId, socketPathFor } from './paths.ts';
 import { EmbedSidecar } from './embed-sidecar.ts';
+import { RerankSidecar } from './rerank-sidecar.ts';
 import { resolveEmbedding } from '../retrieve/embedding.ts';
+import { resolveRerank, RerankChannel } from '../retrieve/rerank.ts';
 import { VectorChannel, type BackfillResult } from '../retrieve/vector.ts';
 
 /** Calls that may run while a turn.user waits on its embedding: they write nothing that could be reordered. */
@@ -241,6 +243,24 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
   };
   setupVectors(cfg);
 
+  // ---- local Cross-Encoder reranker (opt-in: `rerank` in valise.json, M2) ----
+  let rerankSidecar: RerankSidecar | null = null;
+  const setupRerank = (c: ServiceConfig): void => {
+    if (rerankSidecar) { const old = rerankSidecar; rerankSidecar = null; void old.stop(); }
+    if (!c.rerank) { service.configureReranker(null); return; }
+    const resolved = resolveRerank(c.rerank);
+    const channel = new RerankChannel(db, resolved);
+    service.configureReranker(channel);
+    if (resolved.sidecar) {
+      rerankSidecar = new RerankSidecar(resolved, (endpoint, state) => {
+        if (service.reranker !== channel) return;
+        channel.setEndpoint(endpoint, state);
+      });
+      rerankSidecar.start();
+    }
+  };
+  setupRerank(cfg);
+
   const started = Date.now();
   let lastCall = Date.now();
   let calls = 0;
@@ -260,6 +280,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
       driver.defer();
       if (idleCompileTimer) clearTimeout(idleCompileTimer);
       sidecar?.ensure();
+      rerankSidecar?.ensure();
       const result = await service.turnUserAsync(p as never);
       if (service.vectors?.last && service.vectors.lastMissing > 0) backfill();
       return result;
@@ -281,11 +302,13 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     'mcp.forget': (p) => service.forget(String(p.agent), Number(p.pid) || undefined, String(p.item_id ?? ''), p.confirmation_id ? String(p.confirmation_id) : undefined),
     'config.reload': () => {
       const prevEmbedding = JSON.stringify(cfg.embedding ?? null);
+      const prevRerank = JSON.stringify(cfg.rerank ?? null);
       cfg = loadServiceConfig(opts.store);
       service.cfg = cfg;
       driver.shutdown();
       driver = driverFor(cfg);
       if (JSON.stringify(cfg.embedding ?? null) !== prevEmbedding) setupVectors(cfg);
+      if (JSON.stringify(cfg.rerank ?? null) !== prevRerank) setupRerank(cfg);
       return { compile_enabled: driver.enabled };
     },
     shutdown: () => { setImmediate(() => void close()); return {}; },
@@ -337,6 +360,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
       closingVectors = true;
       driver.shutdown();
       await sidecar?.stop();
+      await rerankSidecar?.stop();
       // Only our own lock and socket. A daemon that lost its lock (taken over while it hung) must not close its server:
       // closing a Unix socket server unlinks its path, which by now is the new owner's socket. It stops listening when
       // the process exits instead.

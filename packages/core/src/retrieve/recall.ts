@@ -21,7 +21,7 @@ import { canRead, evaluate, type Principal } from '../iam/policy.ts';
 import { MAIN } from '../iam/builtin.ts';
 
 export type RecallObservation =
-  | { stage: 'candidate'; channel: 'bigrams' | 'words' | 'semantic' | 'history' | 'cue'; item_id: string; similarity?: number; via?: 'item' | 'cue' }
+  | { stage: 'candidate'; channel: 'bigrams' | 'words' | 'semantic' | 'history' | 'cue' | 'rerank'; item_id: string; similarity?: number; via?: 'item' | 'cue' | 'rerank' }
   | { stage: 'gate'; item_id: string; decision: 'pass' | 'ineligible' | 'intent' | 'privacy' | 'suppressed' | 'relevance' };
 
 export interface RecallOptions {
@@ -198,6 +198,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   }
   const semantic = new Map<string, number>();
   const semanticVia = new Map<string, 'item' | 'cue'>();
+  const rerank = new Map<string, number>();
   const boundQueryKey = (input.extraCandidates?.length ?? 0) > 0 ? queryKey(input.query) : undefined;
   for (const c of input.extraCandidates ?? []) {
     const pooled = pool.get(c.item_id);
@@ -207,6 +208,12 @@ export function recall(db: Db, input: RecallInput): RecallResult {
       continue;
     }
     const resemblance = hybrid ? Math.min(1, Math.max(0, c.relevance)) : c.relevance;
+    if (c.via === 'rerank') {
+      rerank.set(c.item_id, Math.max(rerank.get(c.item_id) ?? 0, resemblance));
+      matched.set(c.item_id, Math.max(matched.get(c.item_id) ?? 0, resemblance));
+      observe?.({ stage: 'candidate', channel: 'rerank', item_id: c.item_id, similarity: resemblance, via: 'rerank' });
+      continue;
+    }
     if (resemblance >= (semantic.get(c.item_id) ?? -Infinity)) semanticVia.set(c.item_id, c.via ?? 'item');
     semantic.set(c.item_id, Math.max(semantic.get(c.item_id) ?? 0, resemblance));
     matched.set(c.item_id, Math.max(matched.get(c.item_id) ?? 0, resemblance));
@@ -233,7 +240,17 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     return shared.size >= 2;
   };
 
+  const rerankTopic = (id: string): boolean => {
+    const scoreVal = rerank.get(id);
+    if (!hybrid || !isUser || scoreVal === undefined) return false;
+    const { item } = pool.get(id)!;
+    if (item.suppressed || item.visibility === 'sealed' || pastTopic) return false;
+    const threshold = item.visibility === 'private' ? hybrid.rerankPrivateThreshold : hybrid.rerankOpenThreshold;
+    return scoreVal >= threshold;
+  };
+
   const semanticTopic = (id: string): boolean => {
+    if (rerank.has(id)) return rerankTopic(id);
     const similarity = semantic.get(id);
     if (!hybrid || !isUser || similarity === undefined) return false;
     const { item } = pool.get(id)!;
@@ -257,7 +274,10 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     const floor = mentionFloorFor(id);
     if (hybrid) {
       const lexical = lexicalTopic(id) || wordTopic(id) ? Math.max(relevanceOf(queryAnalysis, p.text), 0.5) : 0;
-      return Math.max(lexical, semanticTopic(id) ? semantic.get(id)! : 0, floor);
+      const sem = rerank.has(id)
+        ? (rerankTopic(id) ? rerank.get(id)! : 0)
+        : (semanticTopic(id) ? semantic.get(id)! : 0);
+      return Math.max(lexical, sem, floor);
     }
     return Math.max(relevanceOf(queryAnalysis, p.text), matched.get(id) ?? 0, floor);
   };
