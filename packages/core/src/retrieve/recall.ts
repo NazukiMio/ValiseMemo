@@ -51,7 +51,7 @@ import { canRead, evaluate, type Principal } from '../iam/policy.ts';
 import { MAIN } from '../iam/builtin.ts';
 
 export type RecallObservation =
-  | { stage: 'candidate'; channel: 'bigrams' | 'words' | 'semantic' | 'history' | 'cue' | 'rerank'; item_id: string; similarity?: number; via?: 'item' | 'cue' | 'rerank' }
+  | { stage: 'candidate'; channel: 'bigrams' | 'words' | 'semantic' | 'history' | 'cue' | 'rerank' | 'mesh'; item_id: string; similarity?: number; via?: 'item' | 'cue' | 'rerank' }
   | { stage: 'gate'; item_id: string; decision: 'pass' | 'ineligible' | 'intent' | 'privacy' | 'suppressed' | 'relevance' };
 
 export interface RecallOptions {
@@ -163,7 +163,8 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     ...(query.includes(SLEEP_LONG) ? [SLEEP_SHORT] : []),
   ] : [];
   const sleepQuery = sleepVariants.length ? normalizeSleep(query) : null;
-  // Eligible open rows include profile items excluded from recall. Their terms gate private aliases everywhere.
+  // Eligible open rows include profile items excluded from recall. Under legacy/restricted roles, their terms gate private aliases.
+  const legacyPrivateAliasGuard = principal.id !== 'main' || principal.groups.some((g) => g.name === 'main-legacy');
   let openTerms: Set<string>[] | null = null;
   const inOpenItem = (alias: Analysis): boolean => {
     openTerms ??= rows.filter((r) => r.visibility === 'open').map((r) => new Set(analyze(indexText(r, keysOf(r))).terms.map((t) => t.term)));
@@ -180,7 +181,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
       ? [person.display_name, ...personAliases(person), ...(person.relation ? [person.relation] : [])]
       : [];
     const aliases = keysOf(item).map((text) => ({ text, analysis: analyze(text) }))
-      .filter((a) => item.visibility !== 'private' || !inOpenItem(a.analysis));
+      .filter((a) => item.visibility !== 'private' || !legacyPrivateAliasGuard || !inOpenItem(a.analysis));
     const text = indexText(item, [...aliases.map((a) => a.text), ...personTerms]);
     // Equivalence uses the item's own prose. Aliases still go through the ordinary collision check.
     const prose = item.visibility === 'private' && sleepQuery ? indexText(item, []) : '';
@@ -292,32 +293,19 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     return pid && mentionedIds.has(pid) ? 0.5 * cfg.person_gain : 0;
   };
 
+  const meshRelevance = new Map<string, number>();
+
   const relevanceFor = (id: string): number => {
     const p = pool.get(id)!;
     const floor = mentionFloorFor(id);
+    const mesh = meshRelevance.get(id) ?? 0;
     if (hybrid) {
       const lexical = lexicalTopic(id) || wordTopic(id) ? Math.max(relevanceOf(queryAnalysis, p.text), 0.5) : 0;
       const sem = Math.max(rerankTopic(id) ? rerank.get(id)! : 0, vectorTopic(id) ? semantic.get(id)! : 0);
-      return Math.max(lexical, sem, floor);
+      return Math.max(lexical, sem, floor, mesh);
     }
-    return Math.max(relevanceOf(queryAnalysis, p.text), matched.get(id) ?? 0, floor);
+    return Math.max(relevanceOf(queryAnalysis, p.text), matched.get(id) ?? 0, floor, mesh);
   };
-
-  // A matched exception brings its parent; a matched parent brings all its exceptions. Orphans are dropped.
-  const childrenOf = new Map<string, string[]>();
-  for (const p of pool.values()) {
-    if (p.item.parent_id) {
-      const list = childrenOf.get(p.item.parent_id) ?? [];
-      list.push(p.item.item_id);
-      childrenOf.set(p.item.parent_id, list);
-    }
-  }
-  const roots = new Set<string>();
-  for (const id of matched.keys()) {
-    const parentId = pool.get(id)!.item.parent_id;
-    if (parentId === null) roots.add(id);
-    else if (pool.has(parentId)) roots.add(parentId);
-  }
 
   const gate = (id: string): Extract<RecallObservation, { stage: 'gate' }>['decision'] => {
     const { item } = pool.get(id)!;
@@ -356,6 +344,99 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     if (!readable) return 'privacy';
     return 'pass';
   };
+
+  // Lightweight 1-hop personal-lexicon mesh expansion (open -> open only, <= 4 additions).
+  if (isUser && pool.size >= 4) {
+    const termItems = new Map<string, Set<string>>();
+    const aliasTermsById = new Map<string, Set<string>>();
+    const openRootTerms = new Map<string, Set<string>>();
+    let openCount = 0;
+    for (const [id, p] of pool) {
+      if (p.item.visibility !== 'open' || p.item.suppressed || p.item.parent_id !== null) continue;
+      openCount++;
+      const terms = new Set<string>();
+      for (const t of p.text.terms) if (t.term.length >= 2) terms.add(t.term);
+      const aTerms = new Set<string>();
+      for (const a of p.aliases) {
+        for (const t of a.terms) {
+          if (t.term.length >= 2) {
+            terms.add(t.term);
+            aTerms.add(t.term);
+          }
+        }
+      }
+      openRootTerms.set(id, terms);
+      if (aTerms.size) aliasTermsById.set(id, aTerms);
+      for (const term of terms) {
+        let bucket = termItems.get(term);
+        if (!bucket) {
+          bucket = new Set();
+          termItems.set(term, bucket);
+        }
+        bucket.add(id);
+      }
+    }
+    if (openCount >= 4) {
+      const maxDf = Math.max(4, Math.floor(openCount * 0.15));
+      const seeds = [...matched.keys()]
+        .filter((id) => {
+          const p = pool.get(id);
+          return p && p.item.visibility === 'open' && !p.item.suppressed && p.item.parent_id === null
+            && relevanceFor(id) >= 0.5 && gate(id) === 'pass';
+        })
+        .sort((a, b) => relevanceFor(b) - relevanceFor(a))
+        .slice(0, 3);
+      let added = 0;
+      for (const seedId of seeds) {
+        if (added >= 4) break;
+        const seedRel = relevanceFor(seedId);
+        const seedTerms = openRootTerms.get(seedId);
+        if (!seedTerms?.size) continue;
+        const seedAliases = aliasTermsById.get(seedId);
+        const scores = new Map<string, { shared: number; aliasShared: number }>();
+        for (const term of seedTerms) {
+          const peers = termItems.get(term);
+          if (!peers || peers.size < 2 || peers.size > maxDf) continue;
+          const seedIsAlias = !!seedAliases?.has(term);
+          for (const candId of peers) {
+            if (candId === seedId || (matched.has(candId) && relevanceFor(candId) > 0)) continue;
+            const slot = scores.get(candId) ?? { shared: 0, aliasShared: 0 };
+            slot.shared++;
+            if (seedIsAlias || aliasTermsById.get(candId)?.has(term)) slot.aliasShared++;
+            scores.set(candId, slot);
+          }
+        }
+        const picked = [...scores.entries()]
+          .filter(([candId, s]) => (s.shared >= 2 || s.aliasShared >= 1) && gate(candId) === 'pass')
+          .sort((a, b) => (b[1].shared + b[1].aliasShared) - (a[1].shared + a[1].aliasShared) || (a[0] < b[0] ? -1 : 1))
+          .slice(0, 2);
+        const rel = Math.min(0.65, seedRel * 0.78);
+        for (const [candId] of picked) {
+          if (added >= 4) break;
+          meshRelevance.set(candId, Math.max(meshRelevance.get(candId) ?? 0, rel));
+          matched.set(candId, Math.max(matched.get(candId) ?? 0, rel));
+          observe?.({ stage: 'candidate', channel: 'mesh', item_id: candId });
+          added++;
+        }
+      }
+    }
+  }
+
+  // A matched exception brings its parent; a matched parent brings all its exceptions. Orphans are dropped.
+  const childrenOf = new Map<string, string[]>();
+  for (const p of pool.values()) {
+    if (p.item.parent_id) {
+      const list = childrenOf.get(p.item.parent_id) ?? [];
+      list.push(p.item.item_id);
+      childrenOf.set(p.item.parent_id, list);
+    }
+  }
+  const roots = new Set<string>();
+  for (const id of matched.keys()) {
+    const parentId = pool.get(id)!.item.parent_id;
+    if (parentId === null) roots.add(id);
+    else if (pool.has(parentId)) roots.add(parentId);
+  }
   const relevant = (id: string): boolean => !hybrid || relevanceFor(id) > 0;
 
   const toEntry = (id: string): RecallEntry => {

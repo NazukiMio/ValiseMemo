@@ -5,7 +5,7 @@
 // remember / dont after a probe of ordinary chat; see handoff/reports/M1-3.md). A small-model fallback can plug in later; M1 makes no calls.
 
 import { redact } from './redact.ts';
-import { GIST_MAX_CHARS } from '../store/items.ts';
+import { clipGist, GIST_MAX_CHARS, GIST_MAX_RAW_CHARS, gistFits } from '../store/items.ts';
 
 export interface Directive {
   /** The clause that carries the instruction, redacted, at most 120 characters. */
@@ -92,7 +92,7 @@ export function directiveKind(text: string): 'directive' | 'boundary' {
   return 'directive';
 }
 
-/** Cuts to `max` chars at the last clause boundary inside the limit; hard cut with an ellipsis if there is none. */
+/** Cuts to `max` raw chars at the last clause boundary inside the limit; hard cut with an ellipsis if there is none. */
 export function clipAtClause(text: string, max = GIST_MAX_CHARS): string {
   const chars = [...text];
   if (chars.length <= max) return text;
@@ -101,4 +101,16 @@ export function clipAtClause(text: string, max = GIST_MAX_CHARS): string {
     if (/[，。；！？、,.;!?：:]/.test(head[i]!)) return head.slice(0, i).join('').trim();
   }
   return `${chars.slice(0, max - 1).join('')}…`;
+}
+
+/** Clip a directive fallback gist within the script-aware `120` CJK / `240` Latin unit limit. */
+export function clipDirectiveGist(text: string): string {
+  const first = clipAtClause(text, GIST_MAX_RAW_CHARS);
+  if (gistFits(first)) return first;
+  const bounded = clipGist(first);
+  const chars = [...bounded];
+  for (let i = chars.length - 1; i >= Math.floor(chars.length / 3); i--) {
+    if (/[，。；！？、,.;!?：:]/.test(chars[i]!)) return chars.slice(0, i).join('').trim();
+  }
+  return `${clipGist(text, GIST_MAX_CHARS - 0.5)}…`;
 }

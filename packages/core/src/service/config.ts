@@ -108,6 +108,8 @@ export interface AgentOptions {
   empty_time_line?: boolean;
   /** Per-host override of `privacy.main_policy`. */
   main_policy?: MainPolicy;
+  /** Optional IAM principal/role id (e.g. `worker`, `external`, or custom role name) bound to this agent. */
+  role?: string;
 }
 
 /**
@@ -174,12 +176,16 @@ export interface ResolvedAgentOptions {
   model_location: ModelLocation;
   empty_time_line: boolean;
   main_policy: MainPolicy;
+  role?: string;
 }
 
 /** Throws a clear message for an invalid `privacy` block or per-agent `main_policy`. */
 export function validatePrivacy(cfg: ServiceConfig, where = 'valise.json'): void {
   const check = (v: unknown, at: string) => {
     if (v !== undefined && !(MAIN_POLICIES as readonly unknown[]).includes(v)) throw new Error(`${where}: ${at}: must be one of ${MAIN_POLICIES.join(', ')}, got ${JSON.stringify(v)}`);
+  };
+  const checkRole = (v: unknown, at: string) => {
+    if (v !== undefined && (typeof v !== 'string' || !v.trim())) throw new Error(`${where}: ${at}: must be a non-empty string, got ${JSON.stringify(v)}`);
   };
   const p = cfg.privacy as unknown;
   if (p !== undefined) {
@@ -188,7 +194,11 @@ export function validatePrivacy(cfg: ServiceConfig, where = 'valise.json'): void
     check((p as ServicePrivacyConfig).main_policy, 'privacy.main_policy');
   }
   check(cfg.default_agent?.main_policy, 'default_agent.main_policy');
-  for (const [agent, o] of Object.entries(cfg.agents ?? {})) check(o?.main_policy, `agents.${agent}.main_policy`);
+  checkRole(cfg.default_agent?.role, 'default_agent.role');
+  for (const [agent, o] of Object.entries(cfg.agents ?? {})) {
+    check(o?.main_policy, `agents.${agent}.main_policy`);
+    checkRole(o?.role, `agents.${agent}.role`);
+  }
 }
 
 export const SERVICE_DEFAULTS = {
@@ -291,7 +301,12 @@ export function agentOptions(cfg: ServiceConfig, agent: string): ResolvedAgentOp
   const loc = o.model_location ?? 'cloud';
   if (loc !== 'local' && loc !== 'cloud') throw new Error(`model_location for ${agent}: must be local or cloud`);
   validatePrivacy(cfg);
-  return { model_location: loc, empty_time_line: o.empty_time_line ?? false, main_policy: o.main_policy ?? resolvePreset(cfg).values.main_policy };
+  return {
+    model_location: loc,
+    empty_time_line: o.empty_time_line ?? false,
+    main_policy: o.main_policy ?? resolvePreset(cfg).values.main_policy,
+    ...(o.role !== undefined && { role: o.role.trim() }),
+  };
 }
 
 /** Compile is configured when base_url and model are set; the key variable is optional (C4: keyless local routes). */

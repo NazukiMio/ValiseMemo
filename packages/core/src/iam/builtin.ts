@@ -63,12 +63,39 @@ export const MAIN_CARE: PolicyGroup = replaceTurnPrivate('main-care', [
   { sid: 'care-kind', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'private', subject: 'user', kind: ['boundary', 'directive'] }, context: { surface: 'care', strictCloud: false } },
 ]);
 
+/** Built-in restricted role for background / worker subagents: open non-sensitive memory only, no care, no forget. */
+export const WORKER_GROUP: PolicyGroup = {
+  name: 'worker-open',
+  statements: [
+    { sid: 'deny-private-sealed', effect: 'deny', actions: ['memory:Read', 'memory:Forget'], resource: { visibility: ['private', 'sealed'] } },
+    { sid: 'deny-sensitive-category', effect: 'deny', actions: ['memory:Read'], resource: { category: ['health', 'money', 'intimacy', 'trauma', 'others'] } },
+    { sid: 'deny-care', effect: 'deny', actions: ['memory:Read'], context: { surface: 'care' } },
+    { sid: 'deny-forget', effect: 'deny', actions: ['memory:Forget'] },
+    { sid: 'allow-open-work', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'open', category: null }, context: { surface: ['profile', 'standing', 'turn', 'sibling', 'tool', 'vector-doc'], markedSource: false } },
+  ],
+};
+
+/** Built-in restricted role for external / group-facing agents: open uncateg. user items only, no person cards or care. */
+export const EXTERNAL_GROUP: PolicyGroup = {
+  name: 'external-open',
+  statements: [
+    { sid: 'deny-private-sealed', effect: 'deny', actions: ['memory:Read', 'memory:Forget'], resource: { visibility: ['private', 'sealed'] } },
+    { sid: 'deny-sensitive-category', effect: 'deny', actions: ['memory:Read'], resource: { category: ['health', 'money', 'intimacy', 'trauma', 'others'] } },
+    { sid: 'deny-internal-surfaces', effect: 'deny', actions: ['memory:Read'], context: { surface: ['care', 'history', 'lookup', 'mcp', 'tool'] } },
+    { sid: 'deny-forget', effect: 'deny', actions: ['memory:Forget'] },
+    { sid: 'allow-open-user', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'open', subject: 'user', category: null }, context: { surface: ['profile', 'standing', 'turn'], markedSource: false } },
+  ],
+};
+
 export type MainPolicy = 'care' | 'topic' | 'legacy';
 export const MAIN_POLICIES: readonly MainPolicy[] = ['care', 'topic', 'legacy'];
 
 export const OWNER: Principal = { id: 'owner', kind: 'owner', groups: [OWNER_GROUP] };
 /** `main` under the legacy group: the default for every caller that does not choose (v1 hooks, the MCP tools and direct library callers; service turns, Hermes included, pass their main policy). */
 export const MAIN: Principal = { id: 'main', kind: 'admin', groups: [MAIN_LEGACY] };
+export const WORKER: Principal = { id: 'worker', kind: 'role', groups: [WORKER_GROUP] };
+export const EXTERNAL: Principal = { id: 'external', kind: 'role', groups: [EXTERNAL_GROUP] };
+export const BUILTIN_ROLE_IDS: ReadonlySet<string> = new Set(['worker', 'external']);
 const MAIN_BY_POLICY: Readonly<Record<MainPolicy, Principal>> = {
   legacy: MAIN,
   topic: { id: 'main', kind: 'admin', groups: [MAIN_TOPIC] },
@@ -79,5 +106,5 @@ export const mainPrincipal = (policy: MainPolicy): Principal => MAIN_BY_POLICY[p
 /** §11.6 rule 5: actions no non-owner may ever grant. memory:Relabel counts unless the statement limits it to tighten. */
 export const HIGH_RISK_ACTIONS = ['memory:Unseal', 'memory:Export', 'memory:BulkForget', 'egress:Cloud', 'audit:Write'] as const;
 
-export const BUILTIN_GROUPS: readonly PolicyGroup[] = [OWNER_GROUP, MAIN_LEGACY, MAIN_TOPIC, MAIN_CARE];
-export const BUILTIN_PRINCIPALS: readonly Principal[] = [OWNER, MAIN];
+export const BUILTIN_GROUPS: readonly PolicyGroup[] = [OWNER_GROUP, MAIN_LEGACY, MAIN_TOPIC, MAIN_CARE, WORKER_GROUP, EXTERNAL_GROUP];
+export const BUILTIN_PRINCIPALS: readonly Principal[] = [OWNER, MAIN, WORKER, EXTERNAL];

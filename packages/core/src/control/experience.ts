@@ -15,7 +15,7 @@ import { type Db, newId, setFlag, truncateWal, tx } from '../store/db.ts';
 import { createHash } from 'node:crypto';
 import { experienceHasMarkedSource, experienceRecordPrivacy, experienceVisibleRecordText, invalidateExperienceInjections, invalidateExperienceProfiles, isExperienceForgotten } from '../store/experience.ts';
 import type { ForgetResult } from '../store/forget.ts';
-import { addEvidence, aliasesOf, createItem, getItem, GIST_MAX_CHARS, isInjectable, PENDING_REWRITE, setStatus, supersede, updateItem, type CreateItemInput, type ItemRow, type Kind } from '../store/items.ts';
+import { addEvidence, aliasesOf, createItem, getItem, GIST_MAX_RAW_CHARS, gistFits, isInjectable, PENDING_REWRITE, setStatus, supersede, updateItem, type CreateItemInput, type ItemRow, type Kind } from '../store/items.ts';
 import { getRecord, type RecordRow } from '../store/records.ts';
 import { executeForget, previewForget, type ForgetPreview } from './forget.ts';
 import { applyLogicalForget, experienceLineage, lineageSources } from './experience-forget.ts';
@@ -246,18 +246,18 @@ function splicePriorValue(gist: string, replacement: string): string | null {
 /** Preserve the subject when the assistant selected a bare new value from a full correction. */
 function correctedGist(replacement: string, evidence: string, previous: ItemRow, target: string, config: RetrieveConfig, short: boolean): string {
   const preserved = short && splicePriorValue(previous.gist, replacement);
-  if (preserved && [...preserved].length <= GIST_MAX_CHARS) return preserved;
+  if (preserved && gistFits(preserved)) return preserved;
   const name = normalize(target);
   const named = (phrase: string) => (!!name && name[0] !== '#' && includesTopic(normalize(phrase), name)) || matchesTopic(phrase, previous, config);
   if (named(replacement)) return replacement;
   const containingClause = evidence.split(/[，,。！？；;\n]/u)
-    .find((part) => part.includes(replacement) && [...part.trim()].length <= GIST_MAX_CHARS && named(part));
+    .find((part) => part.includes(replacement) && gistFits(part.trim()) && named(part));
   if (containingClause) return containingClause.trim();
   const alias = aliasesOf(previous).find((word) => normalize(word) !== normalize(previous.gist));
   const label = previous.gist.split(/(?:固定|通常|原先|原来|每(?:天|周)|(?:周|星期)[一二三四五六日天]|(?:早上|上午|下午|晚上)\d|\b(?:every|at|on)\b)/iu)[0]?.trim();
   const subject = alias ?? (label && label !== previous.gist && [...label].length >= 2 ? label : undefined);
   const qualified = subject ? `${subject}: ${replacement}` : replacement;
-  return [...qualified].length <= GIST_MAX_CHARS ? qualified : replacement;
+  return gistFits(qualified) ? qualified : replacement;
 }
 
 function referencesOldValue(evidence: string, replacement: string): boolean {
@@ -273,8 +273,8 @@ export function rememberExperience(db: Db, access: ExperienceAccess, input: Expe
     if (!live) return { status: 'denied' };
     const command = detectExperienceRemember(live.record.content);
     const evidence = command && exactQuote(live.record.content, input?.evidence);
-    const memory = command && exactQuote(command.memory, input?.memory, GIST_MAX_CHARS);
-    if (!command || !evidence || memory !== command.memory || !evidence.includes(command.memory)) return { status: 'clarify' };
+    const memory = command && exactQuote(command.memory, input?.memory, GIST_MAX_RAW_CHARS);
+    if (!command || !evidence || !memory || memory !== command.memory || !gistFits(memory) || !evidence.includes(command.memory)) return { status: 'clarify' };
     const kind = input.kind ?? (detectDirective(memory) ? 'directive' : 'fact');
     if (!REMEMBER_KINDS.has(kind)) return { status: 'clarify' };
     // One explicitly accepted source can be processed by the ordinary-turn shortcut and the model tool.
@@ -337,9 +337,9 @@ export function correctExperience(db: Db, access: ExperienceAccess, input: Exper
     const mode = short && duration === 'enduring' && input.mode === 'temporary' ? 'long_term' : input.mode;
     if ((mode === 'temporary' && duration !== 'temporary') || (mode === 'long_term' && duration !== 'enduring') ||
       !['temporary', 'long_term'].includes(mode)) return { status: 'clarify' };
-    const replacement = exactQuote(evidence, input.replacement, GIST_MAX_CHARS);
+    const replacement = exactQuote(evidence, input.replacement, GIST_MAX_RAW_CHARS);
     const condition = input.condition == null ? null : exactQuote(evidence, input.condition, 400);
-    if ((input.replacement != null && !replacement) || (replacement && referencesOldValue(evidence, replacement)) ||
+    if ((input.replacement != null && (!replacement || !gistFits(replacement))) || (replacement && referencesOldValue(evidence, replacement)) ||
       (input.condition != null && !condition && !short)) return { status: 'clarify' };
     const previous = correctionTarget(db, access, live, evidence, target);
     if (!previous) return { status: 'clarify' };

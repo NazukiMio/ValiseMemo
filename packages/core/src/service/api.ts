@@ -25,8 +25,9 @@ import { experienceForbiddenIds } from '../store/experience.ts';
 import { formatPersonIndexLine, indexEligiblePeople, isPersonItem, matchMentionedPeople } from '../store/people.ts';
 import { userIsSubject } from '../retrieve/experience-policy.ts';
 import { HandleMap, neutralizeTags, oneLine, renderMemoryBlock, STATIC_INSTRUCTIONS } from '../retrieve/render.ts';
-import { canRead, evaluate } from '../iam/policy.ts';
-import { MAIN, mainPrincipal, type MainPolicy } from '../iam/builtin.ts';
+import { canRead, evaluate, type Principal } from '../iam/policy.ts';
+import { BUILTIN_ROLE_IDS, mainPrincipal, type MainPolicy } from '../iam/builtin.ts';
+import { principalFor } from '../iam/store.ts';
 import { careText, dropNoteOnlySection, mainGuide, noteTurnBlock, selectCare, stripCare, withCare } from '../retrieve/care.ts';
 import { hybridTopicFrame } from '../retrieve/hybrid-policy.ts';
 import { recall, type RecallObservation } from '../retrieve/recall.ts';
@@ -280,16 +281,25 @@ export class MemoryService {
     this.db.prepare('UPDATE v2_sessions SET last_active_ts = ? WHERE session_id = ?').run(now, sessionId);
   }
 
+  /** Resolve the IAM principal bound to `agent` (configured role, built-in restricted role id, or main policy). */
+  #principal(agent: string): Principal {
+    const role = agentOptions(this.cfg, agent).role;
+    if (role) return principalFor(this.db, role);
+    if (BUILTIN_ROLE_IDS.has(agent)) return principalFor(this.db, agent);
+    return mainPrincipal(this.#mainPolicy(agent));
+  }
+
   /** Profile within the §9.4 budget: a valid snapshot if it fits, else a deterministic render of eligible items. */
-  #profile(): FrozenProfile {
+  #profile(principal: Principal): FrozenProfile {
     const excluded = experienceForbiddenIds(this.db, true);
     const includes = (item: ItemRow) => item.partition !== 'self' && item.kind !== 'persona' && item.scope === 'global' && !excluded.has(item.item_id);
     const budget = this.budgets.profile_tokens;
     if (budget === 0) return { profile: '', snapshot_id: null, profileItemIds: [] };
-    const snap = frozenProfile(this.db, budget, includes, { excludedItemIds: excluded });
+    const tzConfig = this.cfg.timezone ? { timezone: this.cfg.timezone } : undefined;
+    const snap = frozenProfile(this.db, budget, includes, { config: tzConfig, excludedItemIds: excluded, principal });
     if (estimateTokens(snap.profile) <= budget) return snap;
-    const { lines, ids } = renderDeterministicProfile(profilePicks(this.db, nowTs(), includes), budget);
-    const indexLine = formatPersonIndexLine(indexEligiblePeople(this.db, { excludedItemIds: excluded }));
+    const { lines, ids } = renderDeterministicProfile(profilePicks(this.db, nowTs(), includes, principal), budget, tzConfig?.timezone);
+    const indexLine = principal.id === 'external' ? '' : formatPersonIndexLine(indexEligiblePeople(this.db, { excludedItemIds: excluded }));
     if (indexLine && estimateTokens([...lines, indexLine].join('\n')) <= budget) lines.push(indexLine);
     return { profile: lines.join('\n'), snapshot_id: null, profileItemIds: ids };
   }
@@ -314,12 +324,13 @@ export class MemoryService {
     const read = () => this.db.prepare('SELECT * FROM v2_sessions WHERE session_id = ?').get(sessionId) as unknown as V2Session;
     const prev = read();
     if (prev.generation === forgetGeneration(this.db)) return prev;
-    const p = this.#profile();
+    const principal = this.#principal(prev.agent);
+    const p = this.#profile(principal);
     let profile = p.profile.trim() ? renderProfile(neutralizeTags(p.profile)) : '';
     let ids = p.profileItemIds;
     let careIds: string[] = [];
-    if (this.#mainPolicy(prev.agent) === 'care' && !this.#strictCloud(prev.agent)) {
-      const care = selectCare(this.db, mainPrincipal('care'), now, this.budgets.care_tokens);
+    if (principal.id === 'main' && this.#mainPolicy(prev.agent) === 'care' && !this.#strictCloud(prev.agent)) {
+      const care = selectCare(this.db, principal, now, this.budgets.care_tokens, this.cfg.timezone);
       profile = withCare(profile, careText(care));
       careIds = care.items.map((i) => i.item_id);
       ids = [...ids, ...careIds];
@@ -356,9 +367,11 @@ export class MemoryService {
       return this.#frozen(cur.session_id, now);
     });
     if (ended || activated) this.events.batchRecommended?.();
-    const profile = input.suppress_care ? stripCare(s.profile) : s.profile;
+    const principal = this.#principal(s.agent);
+    const profile = input.suppress_care || principal.id !== 'main' ? stripCare(s.profile) : s.profile;
     // profile_tokens 0 means no resident profile and no guide; only a care area (when there is one) is sent then.
-    const context = this.budgets.profile_tokens === 0 ? profile : [mainGuide(this.#mainPolicy(s.agent)), profile].filter(Boolean).join('\n\n');
+    const guide = principal.id === 'main' ? mainGuide(this.#mainPolicy(s.agent)) : STATIC_INSTRUCTIONS;
+    const context = this.budgets.profile_tokens === 0 ? profile : [guide, profile].filter(Boolean).join('\n\n');
     return { session_id: s.handle, context };
   }
 
@@ -616,7 +629,8 @@ export class MemoryService {
       this.#touch(s.session_id, now);
       s = this.#frozen(s.session_id, now);
       const policy = this.#mainPolicy(s.agent);
-      const suppressCare = this.#suppressCare(text);
+      const principal = this.#principal(s.agent);
+      const suppressCare = principal.id !== 'main' || this.#suppressCare(text);
       const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
       const profileItemIds = JSON.parse(s.profile_items) as string[];
       const excludeItemIds = input.dedupe_session ? this.#sessionShownIds(s.session_id) : [];
@@ -634,10 +648,9 @@ export class MemoryService {
           ...(extraCandidates.length && { extraCandidates }),
           observe: this.#observer(seen, tickNow),
           experience: { authorized: true, modelLocation: config.model_location ?? 'cloud', ...(previousUserRecordId && { previousUserRecordId }) },
-          // §11.8: under topic and care, main reads private memory on topicality; the owner channel stays for its
-          // other duties (forgotten and sensitive items, session directives, the private-injection mark).
-          principal: mainPrincipal(policy),
-          ...(policy !== 'legacy' && { ownerTaskRewrite: false }),
+          // §11.8: under topic and care, main reads private memory on topicality; restricted roles use their bound principal.
+          principal,
+          ...(principal.id === 'main' && policy !== 'legacy' && { ownerTaskRewrite: false }),
         },
       });
       this.db.prepare('UPDATE v2_sessions SET handles = ? WHERE session_id = ?').run(JSON.stringify(handles.export()), s.session_id);
@@ -773,7 +786,7 @@ export class MemoryService {
     const carry = handoff && this.#canCarry(handoff) ? this.#renderHandoff(handoff) : '';
     const rendered = injection?.rendered ?? '';
     // Under `care` the usage note heads the turn's private section (the lab R2 placement).
-    const raw = this.#mainPolicy(s.agent) === 'care' ? noteTurnBlock(rendered) : rendered;
+    const raw = this.#principal(s.agent).id === 'main' && this.#mainPolicy(s.agent) === 'care' ? noteTurnBlock(rendered) : rendered;
     const block = raw ? raw.replace('</memory>', `${carry}${notes}${receipt}</memory>`) : '';
     const res = this.#finish(s.agent, block, now, injection ? injectionId : null);
     return suppressCare ? { ...res, suppress_care: true } : res;
@@ -794,12 +807,13 @@ export class MemoryService {
         FROM injections i, json_each(i.item_ids) j WHERE i.session_id = ?`).all(s.session_id) as { id: string }[]).map((r) => r.id));
       const seen = new Map<string, { item: ItemRow; tick: number; channels: Set<string>; gate?: string }>();
       const tick = (this.db.prepare('SELECT tick FROM clock WHERE id = 1').get() as { tick: number }).tick;
+      const principal = this.#principal(s.agent);
       const recalled = recall(this.db, {
         query: toolQuery(String(input.tool_name ?? ''), input.tool_input), trigger: 'other', now, config,
-        exclude: profileItemIds, hybrid: {}, observe: this.#observer(seen, () => tick),
+        exclude: profileItemIds, hybrid: {}, principal, observe: this.#observer(seen, () => tick),
         experience: { authorized: true, modelLocation: cfg.model_location, sessionId: s.session_id, previousUserRecordId: recordId },
       });
-      const keep = (e: RecallEntry) => TOOL_KINDS.has(e.item.kind) && canRead(MAIN, e.item, { surface: 'tool' }) && !shown.has(e.item.item_id);
+      const keep = (e: RecallEntry) => TOOL_KINDS.has(e.item.kind) && canRead(principal, e.item, { surface: 'tool' }) && !shown.has(e.item.item_id);
       recalled.entries = recalled.entries.filter(keep).map((e) => ({ ...e, children: e.children.filter(keep) }));
       if (!recalled.entries.length) return { context: '', injection_id: null };
       const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
@@ -943,12 +957,13 @@ export class MemoryService {
       if (!r) return { status: 'no_session' as const, binding: 'none' as const, results: [] };
       const { session: s, binding } = r;
       const config = this.retrieveConfig(s.agent);
+      const principal = this.#principal(s.agent);
       const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
       const q = [...String(query ?? '').trim()].slice(0, 300).join('');
-      const recalled = q ? recall(this.db, { query: q, trigger: 'other', now, config, hybrid: {} }) : { entries: [] as RecallEntry[] };
+      const recalled = q ? recall(this.db, { query: q, trigger: 'other', now, config, hybrid: {}, principal }) : { entries: [] as RecallEntry[] };
       // Private and sealed items never answer an agent's own query in P1 (`standard` injects them only on the user's
       // topic): main's policy allows only open items on the mcp surface.
-      const hits = allEntries(recalled).filter((e) => canRead(MAIN, e.item, { surface: 'mcp' }));
+      const hits = allEntries(recalled).filter((e) => canRead(principal, e.item, { surface: 'mcp' }));
       const ids = hits.map((e) => e.item.item_id);
       countAssistantUse(this.db, ids, 'search');
       const results = hits.map((e) => ({ handle: handles.assign(e.item.item_id), kind: e.item.kind, text: oneLine(e.item.gist), ...(e.item.condition && { condition: oneLine(e.item.condition) }) }));
@@ -990,7 +1005,8 @@ export class MemoryService {
       const ref = String(itemRef ?? '').trim();
       const itemId = handles.resolve(ref) ?? ref;
       const item = getItem(this.db, itemId);
-      if (!item || !evaluate(MAIN, 'memory:Forget', item, { surface: 'forget-preview' }).allow) {
+      const principal = this.#principal(s.agent);
+      if (!item || !evaluate(principal, 'memory:Forget', item, { surface: 'forget-preview' }).allow) {
         this.#mcpAudit('mcp_forget', s, binding, { status: 'not_found' });
         return { status: 'not_found', binding };
       }
@@ -1009,7 +1025,7 @@ export class MemoryService {
         this.#mcpAudit('mcp_forget', s, binding, { status: 'notebook', item_id: itemId });
         return {
           status: 'forgotten', binding, kept_in_notebook: true,
-          forgot: canRead(MAIN, item, { surface: 'forget-preview' }) ? oneLine(item.gist) : '[private memory]',
+          forgot: canRead(principal, item, { surface: 'forget-preview' }) ? oneLine(item.gist) : '[private memory]',
           next: 'Tell the user it is forgotten: kept in their notebook, which only they can open (valise notebook). To remove it for good they can say "delete" it.',
         };
       }
@@ -1025,7 +1041,7 @@ export class MemoryService {
         this.#mcpAudit('mcp_forget', s, binding, { status: 'confirm_required', item_id: itemId });
         const show = (b: { item_id: string; gist: string }) => {
           const it = getItem(this.db, b.item_id);
-          return { handle: handles.assign(b.item_id), text: it && canRead(MAIN, it, { surface: 'forget-preview' }) ? oneLine(b.gist) : '[private memory]' };
+          return { handle: handles.assign(b.item_id), text: it && canRead(principal, it, { surface: 'forget-preview' }) ? oneLine(b.gist) : '[private memory]' };
         };
         this.db.prepare('UPDATE v2_sessions SET handles = ? WHERE session_id = ?').run(JSON.stringify(handles.export()), s.session_id);
         return {

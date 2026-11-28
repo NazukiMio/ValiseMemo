@@ -67,3 +67,39 @@ export function formatDate(ts: number, nowTs: number, tz: string): string {
   const md = `${two(p.month)}-${two(p.day)}`;
   return p.year === cur.year ? md : `${p.year}-${md}`;
 }
+
+/** `YYYY-MM-DD` in `tz`. */
+export function formatIsoDate(ts: number, tz: string): string {
+  const p = localParts(ts, tz);
+  return `${p.year}-${two(p.month)}-${two(p.day)}`;
+}
+
+/** `YYYY-MM-DD Mon` in `tz`. */
+export function formatDateWithWeekday(ts: number, tz: string): string {
+  const p = localParts(ts, tz);
+  return `${p.year}-${two(p.month)}-${two(p.day)} ${p.weekday}`;
+}
+
+/** Parse strict `YYYY-MM-DD` into local noon (`12:00`) Unix seconds in `tz`, or `null` if invalid. */
+export function parseLocalDateToNoonTs(ymd: string, tz: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+  const targetUtcNoon = Date.UTC(year, month - 1, day, 12, 0, 0) / 1000;
+  let ts = targetUtcNoon;
+  for (let i = 0; i < 2; i++) {
+    const p = localParts(ts, tz);
+    const seenAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, 0) / 1000;
+    const diff = targetUtcNoon - seenAsUtc;
+    if (diff === 0) break;
+    ts += diff;
+  }
+  const final = localParts(ts, tz);
+  if (final.year !== year || final.month !== month || final.day !== day) return null;
+  return ts;
+}

@@ -11,6 +11,7 @@
 import type { Db } from '../store/db.ts';
 import type { ItemRow } from '../store/items.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
+import { formatProfileLine } from '../compile/profile.ts';
 import { canRead, type Principal } from '../iam/policy.ts';
 import type { MainPolicy } from '../iam/builtin.ts';
 import { neutralizeTags, STATIC_INSTRUCTIONS } from './render.ts';
@@ -36,8 +37,6 @@ export interface CareSelection {
   eligible: number;
 }
 
-const line = (i: ItemRow) => `- ${i.gist}${i.condition ? ` | if: ${i.condition}` : ''}`;
-
 /**
  * C3: alternate "who you are" items (health, trauma) with "how to act" items (boundaries, directives), each in the
  * profile's order, so a run of instructions cannot crowd out a condition such as depression (lab M-label-1 / LBL-1:
@@ -54,7 +53,7 @@ function balanced(rows: ItemRow[]): ItemRow[] {
   return out;
 }
 
-export function selectCare(db: Db, principal: Principal, now: number, budget = CARE_BUDGET): CareSelection {
+export function selectCare(db: Db, principal: Principal, now: number, budget = CARE_BUDGET, tz?: string): CareSelection {
   const forbidden = experienceForbiddenIds(db, true);
   const rows = (db.prepare(`SELECT * FROM items WHERE status = 'confirmed' AND suppressed = 0 AND parent_id IS NULL
     AND (valid_to_ts IS NULL OR valid_to_ts > ?) AND (valid_from_ts IS NULL OR valid_from_ts <= ?)
@@ -65,7 +64,7 @@ export function selectCare(db: Db, principal: Principal, now: number, budget = C
   const items: ItemRow[] = [];
   const lines: string[] = [];
   for (const i of balanced(rows)) {
-    const l = line(i);
+    const l = formatProfileLine(i, tz);
     if (estimateTokens([CARE_HEADER, CARE_NOTE, ...lines, l].join('\n')) > budget) continue;
     lines.push(l);
     items.push(i);

@@ -32,10 +32,10 @@ test('prompt defines each category and the visibility default; hash pinned', () 
   for (const re of [/Category marks a sensitive item; omit it otherwise\./, /- health: a medical condition/, /"vegetarian" is not/,
     /- money: the user's own income/, /a supplier's terms/, /- intimacy: /, /- trauma: /, /- others: sensitive, but none of the above\./,
     /Visibility: open is the default\./, /Plain work, schedule and preference items stay open\./, /job search hidden from an employer/,
-    /about \("self" or omitted/]) {
+    /about \("self" or omitted/, /Each record carries its local date/, /ordinary open community volunteering/]) {
     assert.match(system, re);
   }
-  assert.equal(EXPERIENCE_PROMPT_HASH, '850774636d5e');
+  assert.equal(EXPERIENCE_PROMPT_HASH, '3f7c2f0728f4');
 });
 
 test('balanced: lifestyle and business pairs stay open with no category; sensitive pairs are private', () => {

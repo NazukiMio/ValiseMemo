@@ -2,6 +2,7 @@ import { type Db, tx, newId, nowTs } from './db.ts';
 import { audit, type Actor } from './audit.ts';
 import { currentTick, getRecord } from './records.ts';
 import { redact } from '../capture/redact.ts';
+import { isCjk } from '../retrieve/tokenize.ts';
 import { deleteItemVectors } from './vectors.ts';
 import type { PrivacyCategory } from '../retrieve/config.ts';
 
@@ -25,6 +26,37 @@ export const KINDS: readonly Kind[] = [
   'style', 'procedure', 'commitment', 'rule', 'environment', 'pointer',
 ];
 export const GIST_MAX_CHARS = 120;
+export const GIST_MAX_RAW_CHARS = GIST_MAX_CHARS * 2;
+
+function gistHalfUnits(text: string): number {
+  let total = 0;
+  for (const ch of text) total += isCjk(ch) ? 2 : 1;
+  return total;
+}
+
+/** Script-aware gist length in CJK-equivalent units (`1.0` per CJK char, `0.5` per non-CJK char). */
+export function gistUnits(text: string): number {
+  return gistHalfUnits(text) / 2;
+}
+
+/** True when `text` fits inside `maxUnits` CJK-equivalent units (`120` CJK / `240` Latin chars by default). */
+export function gistFits(text: string, maxUnits = GIST_MAX_CHARS): boolean {
+  return gistHalfUnits(text) <= maxUnits * 2;
+}
+
+/** Clip `text` by code point so it fits within `maxUnits` CJK-equivalent units. */
+export function clipGist(text: string, maxUnits = GIST_MAX_CHARS): string {
+  const limit = maxUnits * 2;
+  let used = 0;
+  let out = '';
+  for (const ch of text) {
+    const cost = isCjk(ch) ? 2 : 1;
+    if (used + cost > limit) break;
+    used += cost;
+    out += ch;
+  }
+  return out;
+}
 
 export interface ItemRow {
   item_id: string;
@@ -152,7 +184,7 @@ export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compi
     throw new Error(`invalid item subject: ${JSON.stringify(input.subject)}`);
   }
   const gist = redact(input.gist).text;
-  if ([...gist].length > GIST_MAX_CHARS) throw new Error(`gist longer than ${GIST_MAX_CHARS} chars`);
+  if (!gistFits(gist)) throw new Error(`gist longer than ${GIST_MAX_CHARS} CJK / ${GIST_MAX_RAW_CHARS} Latin chars`);
   if (input.locked && actor !== 'user') throw new LockedItem('only the user can create locked (canon) items');
   if (input.source_type === 'subagent' && input.status && input.status !== 'tentative' && input.status !== 'candidate') {
     throw new Error('subagent-sourced items can only start as tentative or candidate');
@@ -267,7 +299,7 @@ export function updateItem(db: Db, itemId: string, expectedVersion: number, patc
       const v = clean[k];
       if (typeof v === 'string') clean[k] = redact(v).text;
     }
-    if (clean.gist !== undefined && [...clean.gist].length > GIST_MAX_CHARS) throw new Error(`gist longer than ${GIST_MAX_CHARS} chars`);
+    if (clean.gist !== undefined && !gistFits(clean.gist)) throw new Error(`gist longer than ${GIST_MAX_CHARS} CJK / ${GIST_MAX_RAW_CHARS} Latin chars`);
     const keys = Object.keys(clean) as (keyof ItemPatch)[];
     const stored = (k: keyof ItemPatch) => (k === 'aliases' ? cleanAliases(clean.aliases) : (clean[k] ?? null));
     if (keys.length === 0) return before;
