@@ -172,7 +172,7 @@ test('M2 loopback HTTP reranker and fail-open behavior on error/timeout', async 
 
 // ---------------- Pillar 3: Widened Top-20 + 6-scenario zero-overlap E1 baseline + hybrid veto + privacy/person gates ----------------
 
-test('M2 6/6 zero-word-overlap implicit recall without vectors + hybrid marginal promotion & veto', async () => {
+test('M2 6/6 zero-word-overlap implicit recall without vectors + hybrid marginal promotion & additive preservation', async () => {
   const { db } = freshStore();
   // Seed 12 items (exceeding default tight budgets if unfiltered, within Top-20 coarse pool) including 6 E1-style zero-overlap implicit cases.
   const e1Pairs: { query: string; gist: string; key: string }[] = [
@@ -213,7 +213,8 @@ test('M2 6/6 zero-word-overlap implicit recall without vectors + hybrid marginal
   }
   assert.equal(hits, 6);
 
-  // With Embedding ON + Rerank ON: marginal cosine hit (0.31 < 0.375) is promoted; noisy hit (0.48 >= 0.375) is vetoed.
+  // With Embedding ON + Rerank ON: marginal cosine hit (0.31 < 0.375) is promoted ahead of moderate hit (0.48 >= 0.375),
+  // while the valid vector hit is preserved rather than vetoed when Cross-Encoder scores low literals (0.11).
   const pnpmItem = seedItem(db, '项目依赖统一用 pnpm lockfile 管理', { kind: 'fact' });
   const noisyItem = seedItem(db, '办公室装修嘈杂噪声导致效率低', { kind: 'fact' });
   const dim = 8;
@@ -235,8 +236,11 @@ test('M2 6/6 zero-word-overlap implicit recall without vectors + hybrid marginal
   const s2 = hybridSvc.sessionOpen({ agent: 'hermes', host_session_id: 'hybrid-rr', now: NOW + 50 });
   const t2 = await hybridSvc.turnUserAsync({ session_id: s2.session_id, text: '帮我查一下这个工程怎么安装第三方依赖', now: NOW + 51 });
   const trace2 = injectedTrace(db, t2.injection_id);
-  assert.ok(trace2.some((t) => t.item_id === pnpmItem.item_id), 'marginal vector hit promoted by Cross-Encoder');
-  assert.ok(!trace2.some((t) => t.item_id === noisyItem.item_id), 'noisy vector hit vetoed by Cross-Encoder');
+  const pnpmPos = trace2.findIndex((t) => t.item_id === pnpmItem.item_id);
+  const noisyPos = trace2.findIndex((t) => t.item_id === noisyItem.item_id);
+  assert.ok(pnpmPos !== -1, 'marginal vector hit promoted by Cross-Encoder');
+  assert.ok(noisyPos !== -1, 'valid vector hit is preserved rather than vetoed');
+  assert.ok(pnpmPos < noisyPos, 'Cross-Encoder-promoted hit ranks ahead of moderate vector hit');
 });
 
 test('M2 reranker preserves sealed, private, external-draft, and unmentioned person gates', async () => {

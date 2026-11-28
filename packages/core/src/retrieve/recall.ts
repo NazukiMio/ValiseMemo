@@ -271,8 +271,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     return scoreVal >= threshold;
   };
 
-  const semanticTopic = (id: string): boolean => {
-    if (rerank.has(id)) return rerankTopic(id);
+  const vectorTopic = (id: string): boolean => {
     const similarity = semantic.get(id);
     if (!hybrid || !isUser || similarity === undefined) return false;
     const { item } = pool.get(id)!;
@@ -283,6 +282,8 @@ export function recall(db: Db, input: RecallInput): RecallResult {
       : (cue ? hybrid.cueOpenSimilarity : hybrid.openSimilarity);
     return similarity >= threshold;
   };
+
+  const semanticTopic = (id: string): boolean => rerankTopic(id) || vectorTopic(id);
 
   const mentionFloorFor = (id: string): number => {
     const p = pool.get(id)!;
@@ -296,9 +297,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     const floor = mentionFloorFor(id);
     if (hybrid) {
       const lexical = lexicalTopic(id) || wordTopic(id) ? Math.max(relevanceOf(queryAnalysis, p.text), 0.5) : 0;
-      const sem = rerank.has(id)
-        ? (rerankTopic(id) ? rerank.get(id)! : 0)
-        : (semanticTopic(id) ? semantic.get(id)! : 0);
+      const sem = Math.max(rerankTopic(id) ? rerank.get(id)! : 0, vectorTopic(id) ? semantic.get(id)! : 0);
       return Math.max(lexical, sem, floor);
     }
     return Math.max(relevanceOf(queryAnalysis, p.text), matched.get(id) ?? 0, floor);
