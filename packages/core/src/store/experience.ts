@@ -1,6 +1,8 @@
 import { type Db, setFlag } from './db.ts';
 import { forgetGeneration, FORGET_GENERATION } from './forget.ts';
 import type { RecordRow } from './records.ts';
+import { aliasesOf, type ItemRow } from './items.ts';
+import { copiedFrom } from '../compile/content-keys.ts';
 import type { ExperienceSpan } from '../capture/experience.ts';
 
 export function isExperienceForgotten(db: Db, itemId: string): boolean {
@@ -50,7 +52,7 @@ export function invalidateExperienceInjections(db: Db, itemIds: readonly string[
                           WHERE ids.value IN (SELECT value FROM json_each(?)))`).run(JSON.stringify(itemIds), JSON.stringify(itemIds));
 }
 
-type ExperienceSource = Pick<RecordRow, 'record_id' | 'session_id' | 'tick' | 'source' | 'sensitivity'>;
+type ExperienceSource = Pick<RecordRow, 'record_id' | 'session_id' | 'tick' | 'source' | 'sensitivity'> & { content?: string };
 
 /** Request-turn echoes inherit the user's protected source and any private memory shown on that turn. */
 export function experienceRecordPrivacy(db: Db, record: ExperienceSource): 'open' | 'private' | 'sealed' {
@@ -68,5 +70,44 @@ export function experienceRecordPrivacy(db: Db, record: ExperienceSource): 'open
           AND json_extract(entry.value, '$.visibility') = 'private'))) AS protected`).get(
     record.record_id, Number(inherited), record.session_id, record.tick, Number(inherited), Number(inherited), Number(inherited), Number(inherited),
   ) as { sealed: number; protected: number };
-  return protection.sealed ? 'sealed' : protection.protected || record.sensitivity === 'sensitive' ? 'private' : 'open';
+  if (protection.sealed) return 'sealed';
+  if (protection.protected || record.sensitivity === 'sensitive') return 'private';
+  if (inherited) {
+    const row = db.prepare(`SELECT t.frozen_ids, s.care_items
+      FROM records r
+      LEFT JOIN v2_turns t ON t.record_id = r.record_id
+      LEFT JOIN v2_sessions s ON s.session_id = r.session_id
+      WHERE r.session_id = ? AND r.tick = ? AND r.source = 'user'
+      ORDER BY r.rowid DESC LIMIT 1`).get(record.session_id, record.tick) as { frozen_ids: string | null; care_items: string | null } | undefined;
+    let careIds: string[] = [];
+    if (row?.frozen_ids != null) {
+      try {
+        const parsed = JSON.parse(row.frozen_ids) as { care?: unknown };
+        if (Array.isArray(parsed.care)) careIds = parsed.care.filter((id): id is string => typeof id === 'string');
+      } catch {
+        careIds = [];
+      }
+    } else if (row?.care_items) {
+      try {
+        const parsed = JSON.parse(row.care_items) as unknown;
+        if (Array.isArray(parsed)) careIds = parsed.filter((id): id is string => typeof id === 'string');
+      } catch {
+        careIds = [];
+      }
+    }
+    if (careIds.length) {
+      const content = record.content ?? (db.prepare('SELECT content FROM records WHERE record_id = ?').get(record.record_id) as { content: string } | undefined)?.content ?? '';
+      if (content.trim()) {
+        const lower = content.toLowerCase();
+        const items = db.prepare(`SELECT gist, detail, condition, aliases FROM items
+          WHERE item_id IN (SELECT value FROM json_each(?))
+            AND item_id NOT IN (SELECT item_id FROM experience_forgotten_items)`).all(JSON.stringify(careIds)) as Pick<ItemRow, 'gist' | 'detail' | 'condition' | 'aliases'>[];
+        for (const item of items) {
+          if (copiedFrom(content, item)) return 'private';
+          if (aliasesOf(item).some((a) => [...a].length >= 2 && lower.includes(a.toLowerCase()))) return 'private';
+        }
+      }
+    }
+  }
+  return 'open';
 }

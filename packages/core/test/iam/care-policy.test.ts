@@ -9,7 +9,12 @@ import { type Db } from '../../src/store/db.ts';
 import { createItem, updateItem, type ItemRow } from '../../src/store/items.ts';
 import { appendRecord, openSession } from '../../src/store/records.ts';
 import { mainPrincipal, MAIN_CARE, MAIN_LEGACY, MAIN_TOPIC } from '../../src/iam/builtin.ts';
-import { CARE_BUDGET, CARE_HEADER, CARE_NOTE, careText, mainGuide, selectCare } from '../../src/retrieve/care.ts';
+import { CARE_BUDGET, CARE_HEADER, CARE_NOTE, careText, mainGuide, selectCare, stripCare } from '../../src/retrieve/care.ts';
+import { hybridTopicFrame } from '../../src/retrieve/hybrid-policy.ts';
+import { prepareExperienceBatch } from '../../src/compile/experience.ts';
+import { frozenProfile, profileEligible } from '../../src/compile/profile.ts';
+import { experienceRecordPrivacy } from '../../src/store/experience.ts';
+import { nowTs } from '../../src/store/db.ts';
 import { agentOptions, loadServiceConfig, type ServiceConfig } from '../../src/service/config.ts';
 import { validateGroup } from '../../src/iam/policy.ts';
 import { estimateTokens } from '../../src/retrieve/tokens.ts';
@@ -197,4 +202,83 @@ test('restrict trigger on care items: sealing or suppressing one re-freezes the 
   assert.doesNotMatch(profile().profile, /青霉素/, 'recomputed without the sealed item');
   assert.match(profile().profile, /膝盖不好/);
   void knee;
+});
+
+test('M1-A: hybridTopicFrame blocks mixed-person and external-draft turns while allowing user-hosted social turns', () => {
+  for (const text of [
+    '帮我同事写一封发给客户确认晚宴菜单的邮件',
+    '我妹妹对牛奶过敏，帮她选个生日蛋糕',
+    '我替朋友问一下，他最近失眠怎么办',
+    '把“我对花生过敏”翻译成英文',
+    'Draft an email to my client about the dinner menu',
+  ]) {
+    const f = hybridTopicFrame(text);
+    assert.equal(f.personal, false, text);
+    assert.equal(f.suppressCare, true, text);
+  }
+  for (const text of [
+    '周五晚上在静安找家本帮菜请朋友吃饭，帮我推荐菜品和避坑',
+    '周日带爸妈逛苏州，帮我排半天轻松行程',
+    '我同事和我都在吃舍曲林，我的剂量合适吗？',
+    '润色“下雨了”的例句，按我之前要求的简洁直接的语气写。',
+  ]) {
+    const f = hybridTopicFrame(text);
+    assert.equal(f.personal, true, text);
+    assert.equal(f.suppressCare, false, text);
+  }
+});
+
+test('M1-A: stripCare and sessionOpen(suppress_care) physically omit care area on external turns', () => {
+  const { db } = freshStore();
+  item(db, '喜欢手冲咖啡', { kind: 'preference', importance: 3 });
+  item(db, '用户对花生严重过敏，外出就餐必须避开', { visibility: 'private', category: 'health' });
+  const svc = svcFor(db);
+  const full = svc.sessionOpen({ agent: 'hermes', host_session_id: 'care-strip-1', now: NOW });
+  assert.match(full.context, /喜欢手冲咖啡/);
+  assert.match(full.context, /花生严重过敏/);
+  const stripped = svc.sessionOpen({ agent: 'hermes', host_session_id: 'care-strip-1', now: NOW + 1, suppress_care: true });
+  assert.match(stripped.context, /喜欢手冲咖啡/);
+  assert.doesNotMatch(stripped.context, /Private care/);
+  assert.doesNotMatch(stripped.context, /花生严重过敏/);
+  assert.equal(stripCare(`<memory-profile>\n${CARE_HEADER}\n${CARE_NOTE}\n- only care\n</memory-profile>`), '');
+
+  const turnExt = svc.turnUser({ session_id: full.session_id, text: '帮我同事写一封发给客户确认晚宴菜单的邮件', now: NOW + 2 });
+  assert.equal(turnExt.suppress_care, true);
+  const turnRow = db.prepare('SELECT frozen_ids FROM v2_turns ORDER BY rowid DESC LIMIT 1').get() as { frozen_ids: string };
+  assert.deepEqual(JSON.parse(turnRow.frozen_ids).care, []);
+});
+
+test('M1-A (T1): care-area echoes in assistant replies stay private from cloud compile while unrelated turns stay open', () => {
+  const { db } = freshStore();
+  const careItem = item(db, '用户对花生严重过敏，外出就餐必须避开', { visibility: 'private', category: 'health', aliases: ['花生'] });
+  const svc = svcFor(db);
+  const s = svc.sessionOpen({ agent: 'claude-code', host_session_id: 'care-echo', now: NOW });
+  svc.turnUser({ session_id: s.session_id, text: '周五晚上推荐本帮菜馆', now: NOW + 1 });
+  svc.turnAssistant({ session_id: s.session_id, text: '考虑到你对花生严重过敏，建议避开花生油和沙茶酱。', now: NOW + 2 });
+  const echoRec = db.prepare("SELECT * FROM records WHERE role = 'assistant' ORDER BY rowid DESC LIMIT 1").get() as any;
+  assert.equal(experienceRecordPrivacy(db, echoRec), 'private');
+
+  svc.turnUser({ session_id: s.session_id, text: '明天天气适合散步吗？', now: NOW + 3 });
+  svc.turnAssistant({ session_id: s.session_id, text: '明天晴天，温度适中，很适合出门散步。', now: NOW + 4 });
+  const normalRec = db.prepare("SELECT * FROM records WHERE role = 'assistant' ORDER BY rowid DESC LIMIT 1").get() as any;
+  assert.equal(experienceRecordPrivacy(db, normalRec), 'open');
+
+  const batch = prepareExperienceBatch(db, { config: { model_location: 'cloud' }, now: NOW + 5 })!;
+  assert.ok(!batch.records.some((r) => r.record_id === echoRec.record_id), 'care echo withheld from cloud compile');
+  assert.ok(batch.records.some((r) => r.record_id === normalRec.record_id), 'unrelated assistant reply still compiles');
+  void careItem;
+});
+
+test('M1-A (T2): future valid_from_ts items stay out of frozenProfile and recall until their start time', () => {
+  const { db } = freshStore();
+  const realNow = nowTs();
+  const future = item(db, '下周一起固定每周三上午远程办公', { importance: 4 });
+  db.prepare('UPDATE items SET valid_from_ts = ? WHERE item_id = ?').run(realNow + 7 * 86400, future.item_id);
+  assert.equal(profileEligible(db, future.item_id, realNow), false);
+  assert.equal(profileEligible(db, future.item_id, realNow + 7 * 86400), true);
+  assert.doesNotMatch(frozenProfile(db).profile, /远程办公/);
+  assert.equal(recall(db, { query: '远程办公安排', trigger: 'user_message', now: realNow, hybrid: {} }).entries.length, 0);
+
+  db.prepare('UPDATE items SET valid_from_ts = ? WHERE item_id = ?').run(realNow - 1, future.item_id);
+  assert.match(frozenProfile(db).profile, /远程办公/);
 });

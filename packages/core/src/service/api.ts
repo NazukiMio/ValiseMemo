@@ -13,6 +13,7 @@ import { contentKeys, isContentKey } from '../compile/content-keys.ts';
 import { logInjection } from '../store/injections.ts';
 import { experienceRecordPrivacy, experienceVisibleRecordText } from '../store/experience.ts';
 import { checkRollover, rollover } from '../capture/rollover.ts';
+import { redact } from '../capture/redact.ts';
 import { detectNewSessionRequest } from '../capture/directives.ts';
 import { detectExperienceRemember, markExperienceControl } from '../capture/experience.ts';
 import { secrecyRequested } from '../compile/faithful.ts';
@@ -23,7 +24,8 @@ import { experienceForbiddenIds } from '../store/experience.ts';
 import { HandleMap, neutralizeTags, oneLine, renderMemoryBlock, STATIC_INSTRUCTIONS } from '../retrieve/render.ts';
 import { canRead, evaluate } from '../iam/policy.ts';
 import { MAIN, mainPrincipal, type MainPolicy } from '../iam/builtin.ts';
-import { careText, dropNoteOnlySection, mainGuide, noteTurnBlock, selectCare, withCare } from '../retrieve/care.ts';
+import { careText, dropNoteOnlySection, mainGuide, noteTurnBlock, selectCare, stripCare, withCare } from '../retrieve/care.ts';
+import { hybridTopicFrame } from '../retrieve/hybrid-policy.ts';
 import { recall, type RecallObservation } from '../retrieve/recall.ts';
 import { resolveConfig, type RetrieveConfig } from '../retrieve/config.ts';
 import { scoreParts } from '../retrieve/score.ts';
@@ -49,6 +51,8 @@ export interface SessionOpenInput {
   entry?: string; entries?: string[];
   /** Host run mode, recorded for `valise status` (e.g. Hermes shadow / active). */
   mode?: string;
+  /** Omit the resident private care area from the returned profile (e.g. third-party or external-draft turn). */
+  suppress_care?: boolean;
 }
 export interface SessionOpenResult { session_id: string; context: string }
 export interface TurnUserInput {
@@ -74,6 +78,8 @@ export interface TurnContextResult {
   injection_id: string | null;
   /** Set when max_chars, not the token budget, cut the block (also audited as `injection_cut`). */
   cut?: 'max_chars';
+  /** True when the turn's frame targets another person or external audience and the care area should be suppressed. */
+  suppress_care?: boolean;
 }
 export interface TurnAssistantInput {
   session_id: string; text: string; tool_events?: ToolEvent[]; now?: number;
@@ -333,8 +339,9 @@ export class MemoryService {
       return this.#frozen(cur.session_id, now);
     });
     if (ended || activated) this.events.batchRecommended?.();
+    const profile = input.suppress_care ? stripCare(s.profile) : s.profile;
     // profile_tokens 0 means no resident profile and no guide; only a care area (when there is one) is sent then.
-    const context = this.budgets.profile_tokens === 0 ? s.profile : [mainGuide(this.#mainPolicy(s.agent)), s.profile].filter(Boolean).join('\n\n');
+    const context = this.budgets.profile_tokens === 0 ? profile : [mainGuide(this.#mainPolicy(s.agent)), profile].filter(Boolean).join('\n\n');
     return { session_id: s.handle, context };
   }
 
@@ -533,7 +540,8 @@ export class MemoryService {
       { session_id: string; injection_id: string | null; remember_status: string | null } | undefined;
     const record = getRecord(this.db, recordId);
     if (!turn?.injection_id || !record) return { context: '', injection_id: null };
-    return tx(this.db, () => this.#context(turn.session_id, record, turn.injection_id!, turn.remember_status, now));
+    const suppressCare = hybridTopicFrame(redact(record.content).text).suppressCare;
+    return tx(this.db, () => this.#context(turn.session_id, record, turn.injection_id!, turn.remember_status, now, suppressCare));
   }
 
   turnUser(input: TurnUserInput, vec?: VectorOutcome): TurnContextResult {
@@ -555,6 +563,7 @@ export class MemoryService {
       this.#touch(s.session_id, now);
       s = this.#frozen(s.session_id, now);
       const policy = this.#mainPolicy(s.agent);
+      const suppressCare = hybridTopicFrame(redact(text).text).suppressCare;
       const handles = HandleMap.from(JSON.parse(s.handles) as string[]);
       const profileItemIds = JSON.parse(s.profile_items) as string[];
       const previousUserRecordId = this.#lastUserRecord(s.session_id);
@@ -578,7 +587,7 @@ export class MemoryService {
       this.db.prepare('UPDATE records SET source_agent = ? WHERE record_id = ?').run(s.agent, result.record.record_id);
       // USE-1: what the turn was shown besides its recall block, for the use pass (ids only).
       const careIds = new Set(JSON.parse(s.care_items ?? '[]') as string[]);
-      const frozenIds = { profile: profileItemIds.filter((id) => !careIds.has(id)), care: profileItemIds.filter((id) => careIds.has(id)) };
+      const frozenIds = { profile: profileItemIds.filter((id) => !careIds.has(id)), care: suppressCare ? [] : profileItemIds.filter((id) => careIds.has(id)) };
       this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id, frozen_ids, handoff_record) VALUES (?, ?, ?, ?, ?)')
         .run(result.record.record_id, s.session_id, result.injection_id, JSON.stringify(frozenIds), rolled.handoff);
       if (hostId) this.db.prepare('INSERT INTO host_messages (agent, host_message_id, session_id, record_id) VALUES (?, ?, ?, ?)')
@@ -591,11 +600,11 @@ export class MemoryService {
         audit(this.db, 'compiler', 'recall_vector', result.injection_id, undefined,
           { state: vec.state, ms: vec.ms, candidates: vec.candidates.length, accepted, missing: vec.missing, ...(viaCue && { via_cue: viaCue }) });
       }
-      return { s, record: result.record, injection_id: result.injection_id };
+      return { s, record: result.record, injection_id: result.injection_id, suppressCare };
     });
     if (batch) this.events.batchRecommended?.();
     const remember = this.#autoRemember(out.s, out.record);
-    return tx(this.db, () => this.#context(out.s.session_id, out.record, out.injection_id, remember, now));
+    return tx(this.db, () => this.#context(out.s.session_id, out.record, out.injection_id, remember, now, out.suppressCare));
   }
 
   /** Shadow mode: the user record only. No recall, no injection, no auto-remember; the use pass skips the turn. */
@@ -652,7 +661,7 @@ export class MemoryService {
   }
 
   /** Hermes `#context`: the injection, the rollover handoff card (HERMES-V2), corrections and the remember receipt. */
-  #context(sessionId: string, record: RecordRow, injectionId: string, remember: string | null, now: number): TurnContextResult {
+  #context(sessionId: string, record: RecordRow, injectionId: string, remember: string | null, now: number, suppressCare = false): TurnContextResult {
     const s = this.#frozen(sessionId);
     const injection = this.db.prepare('SELECT rendered FROM injections WHERE injection_id = ?').get(injectionId) as { rendered: string } | undefined;
     const corrections = experienceCorrectionDirectives(this.db, this.#access(s, record.record_id));
@@ -668,7 +677,8 @@ export class MemoryService {
     // Under `care` the usage note heads the turn's private section (the lab R2 placement).
     const raw = this.#mainPolicy(s.agent) === 'care' ? noteTurnBlock(rendered) : rendered;
     const block = raw ? raw.replace('</memory>', `${carry}${notes}${receipt}</memory>`) : '';
-    return this.#finish(s.agent, block, now, injection ? injectionId : null);
+    const res = this.#finish(s.agent, block, now, injection ? injectionId : null);
+    return suppressCare ? { ...res, suppress_care: true } : res;
   }
 
   turnTool(input: TurnToolInput): TurnContextResult {

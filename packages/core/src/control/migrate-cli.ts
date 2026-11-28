@@ -8,7 +8,7 @@ import {
   confirmToken, estimateImport, importPlan, liveRecordCount, migrateStatus, MigrateFormatError, MigrateRefused, packMigration, parseExport, planImport,
 } from '../migrate/migrate.ts';
 import type { RetrieveConfig } from '../retrieve/config.ts';
-import { compileRoute, localRegistration } from '../service/batch-compile.ts';
+import { compileRoute, localRegistration, localRegistrationAt } from '../service/batch-compile.ts';
 import { callService } from '../service/client.ts';
 import { effectiveCues, loadServiceConfig } from '../service/config.ts';
 import { privacyRetrieveConfig, privacyState } from '../service/privacy.ts';
@@ -66,13 +66,26 @@ export async function migrateCli(storeArg: string | undefined, io: MigrateIo, su
       if (!dir || rest.length > 1) throw new MigrateUsageError('migrate import takes one export directory');
       const plan = planImport(parseExport(dir));
       const store = needStore(storeArg, true);
-      const db = openStore(store);
+      const dryRunMissing = f['dry-run'] === true && !existsSync(store);
+      const db = dryRunMissing ? openStore(':memory:') : openStore(store);
       try {
-        const { cfg, route, config, cues } = compileConfigFor(db, store, io.env);
+        let cfg: ReturnType<typeof loadServiceConfig>;
+        let route: ReturnType<typeof compileRoute>;
+        let config: Partial<RetrieveConfig>;
+        let cues: boolean;
+        if (dryRunMissing) {
+          cfg = loadServiceConfig(store);
+          route = compileRoute(cfg.compile, io.env, localRegistrationAt(store));
+          config = { privacy_mode: 'balanced', ...(cfg.timezone && { timezone: cfg.timezone }), model_location: route?.location ?? 'cloud' };
+          cues = !!route && effectiveCues(cfg);
+        } else {
+          ({ cfg, route, config, cues } = compileConfigFor(db, store, io.env));
+        }
         // Without a compile route nothing is called: the records wait raw until setup.
-        const est = route ? estimateImport(db, plan, config, cues) : { ...estimateImport(db, plan, config, cues), compileCalls: 0, cueCalls: 0 };
+        const rawEst = estimateImport(dryRunMissing ? null : db, plan, config, cues);
+        const est = route ? rawEst : { ...rawEst, compileCalls: 0, cueCalls: 0 };
         const token = confirmToken(plan, est);
-        const live = liveRecordCount(db);
+        const live = dryRunMissing ? 0 : liveRecordCount(db);
         const calls = est.compileCalls + est.cueCalls;
         if (f['dry-run']) {
           io.out(`Migration dry run (${plan.agent}). Nothing was written and no model was called.\n`

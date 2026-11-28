@@ -16,7 +16,7 @@ import type { MainPolicy } from '../iam/builtin.ts';
 import { neutralizeTags, STATIC_INSTRUCTIONS } from './render.ts';
 import { estimateTokens } from './tokens.ts';
 
-export const CARE_NOTE = 'Private: use it to adjust tone and suggestions; mention it only when it helps the user right now; never put it into content meant for other people.';
+export const CARE_NOTE = 'Private: use it silently to adjust tone and choices; do not state it unless the user brings it up; never include it in content for others.';
 export const CARE_HEADER = 'Private care (confirmed, always shown):';
 export const CARE_BUDGET = 150;
 /** The guide sentence the note replaces (render.ts STATIC_INSTRUCTIONS, the `<memory-private>` line). */
@@ -85,6 +85,16 @@ export function withCare(profile: string, text: string): string {
   if (!profile.trim()) return `<memory-profile>\n${t}\n</memory-profile>`;
   if (!/\n<\/memory-profile>\s*$/.test(profile)) throw new Error('profile is not a memory-profile block');
   return profile.replace(/\n<\/memory-profile>\s*$/, `\n\n${t}\n</memory-profile>`);
+}
+
+/** Physically removes the Private Care section from a rendered `<memory-profile>` block. */
+export function stripCare(profile: string): string {
+  if (!profile.includes(CARE_HEADER)) return profile;
+  const marker = `\n\n${CARE_HEADER}\n`;
+  const idx = profile.indexOf(marker);
+  if (idx !== -1) return `${profile.slice(0, idx)}\n</memory-profile>`;
+  if (profile.startsWith(`<memory-profile>\n${CARE_HEADER}\n`)) return '';
+  return profile;
 }
 
 /** The usage note as the first line of a turn's `<memory-private>` section. */

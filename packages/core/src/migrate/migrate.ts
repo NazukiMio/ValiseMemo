@@ -396,21 +396,41 @@ export function liveRecordCount(db: Db): number {
 
 const seen = (db: Db, hash: string) => !!db.prepare('SELECT 1 FROM migrate_imports WHERE hash = ?').get(hash);
 
+/** Drops hashes already in `migrate_imports` (if `db` is given) and intra-batch duplicates, sharing one dedup rule between estimate and import. */
+function dedupPlan(db: Db | null, plan: MigrationPlan): { plan: MigrationPlan; skipped: number } {
+  const batchSeen = new Set<string>();
+  const keep = (hash: string) => {
+    if (batchSeen.has(hash) || (db !== null && seen(db, hash))) return false;
+    batchSeen.add(hash);
+    return true;
+  };
+  let skipped = 0;
+  const sessions = plan.sessions.map((s) => {
+    const messages = s.messages.filter((m) => keep(m.hash));
+    skipped += s.messages.length - messages.length;
+    return { ...s, messages };
+  }).filter((s) => s.messages.length > 0);
+  const entries = plan.entries.filter((e) => keep(e.hash));
+  skipped += plan.entries.length - entries.length;
+  return { plan: { ...plan, sessions, entries }, skipped };
+}
+
 /**
  * Writes the plan: one closed session per export session (records in time order on the interaction clock, original
- * time kept in `meta.migrate`), then one intake carrier session. Lines already imported (by hash) are skipped.
- * Refused when the store already holds live records, unless `afterUse` (see the MIGRATE-1 report on ordering).
+ * time kept in `meta.migrate`), then one intake carrier session. Lines already imported (by hash) or duplicated
+ * within the batch are skipped. Refused when the store already holds live records, unless `afterUse` (see the
+ * MIGRATE-1 report on ordering).
  */
 export function importPlan(db: Db, plan: MigrationPlan, opts: { afterUse?: boolean; now?: number } = {}): ImportCounts {
   if (!opts.afterUse && liveRecordCount(db) > 0) {
     throw new MigrateRefused('this store already has records from daily use; import before daily use, or pass --after-use (old history then sorts after new on the interaction clock)');
   }
   const now = opts.now ?? nowTs();
-  const counts: ImportCounts = { sessions: 0, records: { user: 0, assistant: 0, tool: 0 }, skipped: 0, intake: { memory: 0, failure: 0 }, redactions: {} };
+  const deduped = dedupPlan(db, plan);
+  const counts: ImportCounts = { sessions: 0, records: { user: 0, assistant: 0, tool: 0 }, skipped: deduped.skipped, intake: { memory: 0, failure: 0 }, redactions: {} };
   const mark = db.prepare('INSERT INTO migrate_imports (hash, kind, record_id, created_ts) VALUES (?, ?, ?, ?)');
-  for (const s of plan.sessions) {
-    const fresh = s.messages.filter((m) => !seen(db, m.hash));
-    counts.skipped += s.messages.length - fresh.length;
+  for (const s of deduped.plan.sessions) {
+    const fresh = s.messages;
     if (!fresh.length) continue;
     tx(db, () => {
       const sid = openSession(db, `${MIGRATE_SESSION_PREFIX}${plan.agent}:${s.session_id}`, fresh[0]!.epoch);
@@ -426,8 +446,7 @@ export function importPlan(db: Db, plan: MigrationPlan, opts: { afterUse?: boole
       counts.sessions++;
     });
   }
-  const entries = plan.entries.filter((e) => !seen(db, e.hash));
-  counts.skipped += plan.entries.length - entries.length;
+  const entries = deduped.plan.entries;
   if (entries.length) {
     tx(db, () => {
       const sid = openSession(db, `${MIGRATE_SESSION_PREFIX}${plan.agent}:intake`, now);
@@ -484,8 +503,8 @@ export interface ImportEstimate {
  * The real batch planner on a throwaway in-memory store: nothing touches the user's store or its WAL. Each batch is
  * applied with an empty reply, which advances the watermark exactly as a compiled batch does.
  */
-export function estimateImport(db: Db, plan: MigrationPlan, compileConfig: Partial<RetrieveConfig>, cues: boolean): ImportEstimate {
-  const unseen: MigrationPlan = { ...plan, sessions: plan.sessions.map((s) => ({ ...s, messages: s.messages.filter((m) => !seen(db, m.hash)) })), entries: plan.entries.filter((e) => !seen(db, e.hash)) };
+export function estimateImport(db: Db | null, plan: MigrationPlan, compileConfig: Partial<RetrieveConfig>, cues: boolean): ImportEstimate {
+  const { plan: unseen, skipped } = dedupPlan(db, plan);
   const mem = openStore(':memory:');
   try {
     const counts = importPlan(mem, unseen, { afterUse: true });
@@ -497,9 +516,7 @@ export function estimateImport(db: Db, plan: MigrationPlan, compileConfig: Parti
       applyExperienceBatch(mem, work, { changes: [] });
       if (calls > 100_000) throw new Error('estimate did not converge');
     }
-    const all = plan.sessions.reduce((n, s) => n + s.messages.length, 0) + plan.entries.length;
-    const written = counts.records.user + counts.records.assistant + counts.records.tool + counts.intake.memory + counts.intake.failure;
-    return { records: counts.records, sessions: counts.sessions, cronSessionsSkipped: plan.cronSessions, intake: counts.intake, skipped: all - written,
+    return { records: counts.records, sessions: counts.sessions, cronSessionsSkipped: plan.cronSessions, intake: counts.intake, skipped: skipped + counts.skipped,
       compileCalls: calls, cueCalls: cues ? calls : 0, redactions: counts.redactions };
   } finally {
     mem.close();

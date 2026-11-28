@@ -422,11 +422,14 @@ class ValiseMemoContextEngine(ContextCompressor):
             raise ServiceDown("node")
         return daemon.call(method, params, timeout)
 
-    def _open(self, gate):
-        result = self._call("session.open", {
+    def _open(self, gate, *, suppress_care=False):
+        params = {
             "agent": AGENT, "host_session_id": self._host_session(gate), "entry": gate.entry,
             "entries": _entries(self._valise_config), "mode": self._mode(),
-        })
+        }
+        if suppress_care:
+            params["suppress_care"] = True
+        result = self._call("session.open", params)
         return result["session_id"], result.get("context") or ""
 
     def _fail(self, where, error):
@@ -507,7 +510,7 @@ class ValiseMemoContextEngine(ContextCompressor):
                 return None
             active, result = turn
             # The profile of the logical session this turn landed in (a rollover freezes a new one).
-            _, profile = self._open(gate)
+            _, profile = self._open(gate, suppress_care=bool(result.get("suppress_care")))
             masks = self._call("history.masks", {"session_id": active.handle})
         except Exception as error:
             self._fail("request memory", error)

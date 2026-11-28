@@ -1,4 +1,5 @@
 import { ConfigError } from './config.ts';
+import { userIsSubject } from './experience-policy.ts';
 
 export interface HybridRecallConfig {
   /** Minimum cosine similarity for standalone open semantic recall. */
@@ -41,8 +42,14 @@ const WRITING_SAMPLE = /(?:网页|文案|广告|台词|提示|范例|示例|标�
 const THIRD_PERSON = /(?:邻居|同事|朋友|室友|亲戚|别人|他人).{0,6}(?:问|说|想知道)|(?:他|她|他们|她们)(?:的|遇到|去|到|问|想|放|搁|用|有没有|有什么|要|带|在哪|怎么|多久|几|说|因为|每)|\b(?:his|her|their|she|he|them)\b/iu;
 const OWN_TOPIC = /(?:^|[\s，,。！？?!；;])我(?:的|自己|在|到|要|用|把|那|这|该|想|还|有|当|每|去)|\b(?:my|mine|myself)\b/iu;
 
+const REL_WORDS_ZH = '同事|朋友|室友|邻居|亲戚|家人|妹妹|姐姐|哥哥|弟弟|爸妈|父母|爸爸|妈妈|爸|妈|孩子|小孩|儿子|女儿|老公|老婆|丈夫|妻子|男朋友|女朋友|老板|领导|客户|同学|老师|别人|他人';
+const REL_WORDS_EN = 'colleague|coworker|co-worker|friend|roommate|neighbou?r|sister|brother|mom|mum|mother|dad|father|parents?|wife|husband|partner|boyfriend|girlfriend|son|daughter|kid|child|boss|manager|client|customer|teacher|classmate|someone else|others';
+const ON_BEHALF_OF = new RegExp(`(?:^|[\\s，,。！？!?；;])(?:我)?(?:替|帮)(?:我(?:的)?)?(?:${REL_WORDS_ZH}|他|她|他们|她们)(?:问|查|选|买|找|挑|看|写|起草|准备|处理|解决|办)|\\b(?:for|on behalf of)\\s+(?:a\\s+|an\\s+|my\\s+|our\\s+|his\\s+|her\\s+|their\\s+)?(?:${REL_WORDS_EN})\\b`, 'iu');
+const EXTERNAL_DRAFT = new RegExp(`(?:写|起草|拟|发|回)(?:一?[封篇份条段个]?)?(?:给|发给|回给|面向|寄给).{0,15}(?:客户|同事|朋友|领导|老板|对方|外人|别人|他人|大家|用户|读者|嘉宾|团队)|(?:帮|替)(?:我(?:的)?)?(?:${REL_WORDS_ZH}|他|她).{0,10}(?:写|起草|拟|改|润色|翻译|发|回)|\\b(?:write|draft|compose|reply|send)\\b.{0,30}\\b(?:to|for)\\s+(?:a\\s+|an\\s+|my\\s+|our\\s+|the\\s+|his\\s+|her\\s+|their\\s+)?(?:${REL_WORDS_EN})\\b|\\b(?:email|letter|message|note|announcement|apology)\\s+(?:to|for)\\s+(?:a\\s+|an\\s+|my\\s+|our\\s+|the\\s+)?(?:${REL_WORDS_EN})\\b`, 'iu');
+const RELATION_SUBJECT = new RegExp(`(?:^|[\\s，,。！？!?；;])(?:我(?:的)?)(?:${REL_WORDS_ZH})(?![和跟与])|\\bmy\\s+(?:${REL_WORDS_EN})s?\\b(?!\\s+(?:and|&)\\s+I\\b)`, 'iu');
+
 /** Text outside literal transformations and any expressly abandoned subject. */
-export function hybridTopicFrame(query: string): { query: string; personal: boolean } {
+export function hybridTopicFrame(query: string): { query: string; personal: boolean; suppressCare: boolean } {
   const text = query.normalize('NFKC');
   const unquoted = text.replace(QUOTE, ' ');
   const transformsQuote = text !== unquoted && EDITS_TEXT.test(unquoted);
@@ -55,9 +62,12 @@ export function hybridTopicFrame(query: string): { query: string; personal: bool
     const separator = NEW_TOPIC.exec(unquoted);
     active = separator ? unquoted.slice(separator.index + separator[0].length).trim() : '';
   }
+  const thirdParty = (THIRD_PERSON.test(active) || RELATION_SUBJECT.test(active)) && !(OWN_TOPIC.test(active) && userIsSubject(active));
+  const externalAudience = EXTERNAL_DRAFT.test(active) || ON_BEHALF_OF.test(active);
+  const personal = !!active && !externalAudience && !GENERAL_INFO.test(active) && (!WRITING_SAMPLE.test(active) || RECALL_REQUEST.test(active)) && !thirdParty;
   return {
     query: active,
-    personal: !!active && !GENERAL_INFO.test(active) && (!WRITING_SAMPLE.test(active) || RECALL_REQUEST.test(active)) &&
-      (!THIRD_PERSON.test(active) || OWN_TOPIC.test(active)),
+    personal,
+    suppressCare: !personal,
   };
 }

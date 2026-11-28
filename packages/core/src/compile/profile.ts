@@ -13,15 +13,16 @@ import { MAIN } from '../iam/builtin.ts';
 export const PROFILE_DIRTY = 'profile_dirty';
 export const DEFAULT_PROFILE_BUDGET = 2000;
 
-/** SQL condition on `items` for profile eligibility; one `?` parameter: now (unix seconds). */
+/** SQL condition on `items` for profile eligibility; two `?` parameters: now (unix seconds). */
 const ELIGIBLE = `status = 'confirmed' AND suppressed = 0 AND parent_id IS NULL
+  AND (valid_from_ts IS NULL OR valid_from_ts <= ?)
   AND (valid_to_ts IS NULL OR valid_to_ts > ?) AND item_id NOT IN (SELECT item_id FROM rewrite_queue)`;
 
 /** May `main` read this item in its resident profile? */
 export const profileReadable = (item: ItemRow): boolean => canRead(MAIN, item, { surface: 'profile' });
 
 export function profileEligible(db: Db, itemId: string, now = nowTs()): boolean {
-  const item = db.prepare(`SELECT * FROM items WHERE item_id = ? AND ${ELIGIBLE}`).get(itemId, now) as unknown as ItemRow | undefined;
+  const item = db.prepare(`SELECT * FROM items WHERE item_id = ? AND ${ELIGIBLE}`).get(itemId, now, now) as unknown as ItemRow | undefined;
   return !!item && profileReadable(item);
 }
 
@@ -32,7 +33,7 @@ export function profilePicks(db: Db, now = nowTs(), includes?: (item: ItemRow) =
       `SELECT * FROM items WHERE ${ELIGIBLE}
        ORDER BY (partition = 'self' AND locked = 1) DESC, importance DESC, evidence_count DESC, created_tick ASC`,
     )
-    .all(now) as unknown as ItemRow[];
+    .all(now, now) as unknown as ItemRow[];
   const readable = items.filter(profileReadable);
   const eligible = includes ? readable.filter(includes) : readable;
   const core = (i: ItemRow) => i.importance >= 3 || (i.partition === 'self' && i.locked === 1);

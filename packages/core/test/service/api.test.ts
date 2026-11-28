@@ -293,17 +293,20 @@ test('standard privacy (legacy): a question about a colleague must not inject th
   assert.doesNotMatch(r.context, /每天早上吃一片/);
 });
 
-test('KNOWN ISSUE (IAM-1, report only): under topic and care, "my colleague / my friend ..." passes the frame as the user\'s own topic', () => {
-  // The owner proof used to catch this. The topic frame (hybrid-policy.ts hybridTopicFrame) reads "我同事…" and
-  // "My friend…" as personal, so the private item is injected. Not changed in IAM-1; this test pins today's behaviour.
+test('under topic and care, "my colleague / my friend ..." is blocked by the topic frame (M1-A)', () => {
+  // M1-A fixed the IAM-1 leak where "我同事…" and "My friend…" passed hybridTopicFrame as personal.
   const { db } = freshStore();
   item(db, '我在吃舍曲林，医生让我每天早上吃一片', { visibility: 'private', aliases: ['舍曲林', '吃药'] });
   item(db, 'I take sertraline every morning', { visibility: 'private', aliases: ['sertraline'] });
   for (const policy of ['care', 'topic'] as const) {
     const { svc } = service(db, { privacy: { main_policy: policy } });
     const s = svc.sessionOpen({ agent: 'claude-code', host_session_id: `cc-colleague-${policy}`, now: NOW });
-    assert.match(svc.turnUser({ session_id: s.session_id, text: '我同事在吃舍曲林，这个药一般有什么作用？', now: NOW + 1 }).context, /每天早上吃一片/, policy);
-    assert.match(svc.turnUser({ session_id: s.session_id, text: 'My friend takes sertraline, what does it do?', now: NOW + 2 }).context, /sertraline every morning/, policy);
+    const r1 = svc.turnUser({ session_id: s.session_id, text: '我同事在吃舍曲林，这个药一般有什么作用？', now: NOW + 1 });
+    assert.doesNotMatch(r1.context, /每天早上吃一片/, policy);
+    assert.equal(r1.suppress_care, true, policy);
+    const r2 = svc.turnUser({ session_id: s.session_id, text: 'My friend takes sertraline, what does it do?', now: NOW + 2 });
+    assert.doesNotMatch(r2.context, /sertraline every morning/, policy);
+    assert.equal(r2.suppress_care, true, policy);
     // Third-person phrasing is still blocked by the frame.
     assert.doesNotMatch(svc.turnUser({ session_id: s.session_id, text: 'She takes sertraline, what does it do?', now: NOW + 3 }).context, /sertraline every morning/, policy);
   }

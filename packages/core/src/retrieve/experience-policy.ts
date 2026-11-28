@@ -65,7 +65,7 @@ export function experiencePriorUserText(db: Db, tick: number, authority: Experie
 }
 
 /** True when the user is a subject of their own clause. Relation phrases ("我同事", "my mom") never count, so a possessive on someone else does not authorize. */
-function userIsSubject(text: string): boolean {
+export function userIsSubject(text: string): boolean {
   const base = text.replace(POLITE, ' ');
   return hasUserSubject(base.replace(RELATION_POSSESSED, ' ').replace(OBJECT_ME, ' '));
 }

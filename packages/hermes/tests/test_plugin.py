@@ -285,6 +285,30 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(env["VM_TEST_KEY"], "fixture-key")
         self.assertNotIn("UNRELATED_SECRET", env)
 
+    def test_external_draft_turn_physically_strips_private_care_from_system_prompt(self):
+        h = self.cli_session("cli-care-strip")
+        msg = "请长期记住，仅在我问起我自己的事时用，不要给我推荐任何含花生的菜品。"
+        h.send(msg)
+        self.assertEqual(
+            self.call_tool(h, "memory_remember", {
+                "evidence": msg,
+                "memory": "不要给我推荐任何含花生的菜品",
+                "kind": "directive",
+            })["status"],
+            "remembered",
+        )
+        h.reply("记下了。")
+
+        # New session freezes the private care area into its profile.
+        h2 = self.cli_session("cli-care-strip-2")
+        selected_personal = h2.turn("周五晚上在静安找家本帮菜请朋友吃饭，帮我推荐菜品和避坑")
+        self.assertIn("Private care (confirmed, always shown):", selected_personal[0]["content"])
+        self.assertIn("不要给我推荐任何含花生的菜品", selected_personal[0]["content"])
+
+        selected_external = h2.turn("帮我同事写一封发给客户确认晚宴菜单的邮件")
+        self.assertNotIn("Private care (confirmed, always shown):", selected_external[0]["content"])
+        self.assertNotIn("不要给我推荐任何含花生的菜品", selected_external[0]["content"])
+
 
 if __name__ == "__main__":
     logging.basicConfig()

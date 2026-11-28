@@ -313,4 +313,35 @@ describe('end to end through the daemon (stub compile route)', () => {
     assert.equal((db.prepare("SELECT count(*) n FROM records WHERE source = 'user'").get() as { n: number }).n, 3);
     db.close();
   });
+
+  test('intra-batch duplicate messages succeed in dry-run and import; dry-run on nonexistent path creates no DB file', async () => {
+    const dir = tempDir();
+    const messages = join(dir, 'dup-messages.jsonl');
+    const dup = { session_id: 's1', ts: '2026-10-02T20:00:00+02:00', role: 'user', content: '我每天早上喝黑咖啡' };
+    writeFileSync(messages, lines([
+      dup,
+      dup,
+      { session_id: 's1', ts: '2026-10-02T20:00:30+02:00', role: 'assistant', content: '记下了，每天早上黑咖啡。' },
+    ]));
+    const out = join(dir, 'export');
+    packMigration({ agent: 'hermes', messages, out, now: new Date('2026-11-25T10:00:00Z') });
+    const missingStore = join(dir, 'new-store', 'memory.db');
+    let text = '';
+    const io = { out: (s: string) => void (text += s), err: (s: string) => void (text += s), confirm: async () => false, env: {} };
+    const dryCode = await runCli(['--db', missingStore, 'migrate', 'import', out, '--dry-run'], io);
+    assert.equal(dryCode, 0, text);
+    assert.equal(existsSync(missingStore), false, 'dry-run must not create DB file on nonexistent path');
+    assert.match(text, /records: user 1, assistant 1, tool 0/);
+    assert.match(text, /already imported \(skipped\): 1/);
+    const token = /confirm token: (\w+)/.exec(text)![1]!;
+
+    mkdirSync(join(dir, 'new-store'), { recursive: true });
+    text = '';
+    const impCode = await runCli(['--db', missingStore, 'migrate', 'import', out, '--confirm', token], io);
+    assert.equal(impCode, 0, text);
+    assert.match(text, /records user 1, assistant 1, tool 0; skipped 1/);
+    const db = openStore(missingStore);
+    assert.equal((db.prepare("SELECT count(*) n FROM records WHERE source = 'user'").get() as { n: number }).n, 1);
+    db.close();
+  });
 });
