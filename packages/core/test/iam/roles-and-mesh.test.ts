@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EXPERIENCE_PARTITION } from '../../src/capture/experience.ts';
+import { cueEligibleItems } from '../../src/compile/cues.ts';
 import { frozenProfile, isProfileResidentKind, profilePicks } from '../../src/compile/profile.ts';
 import { BUILTIN_ROLE_IDS, EXTERNAL, mainPrincipal, WORKER } from '../../src/iam/builtin.ts';
 import { canRead } from '../../src/iam/policy.ts';
@@ -195,4 +196,33 @@ test('main (care) recalls 1-on-1 private alias even when open item shares term, 
     principal: mainPrincipal('care'),
   });
   assert.ok(!external.entries.some((e) => e.item.item_id === privDebt.item_id));
+});
+
+test('cueEligibleItems opt-in includePrivate allows private on non-strict cloud route, never strict or sealed', () => {
+  const { db, session } = freshStore();
+  const now = parseLocalDateToNoonTs('2026-06-08', 'Asia/Shanghai')!;
+  const r = appendRecord(db, { session_id: session, ts: now, role: 'user', source: 'user', content: '私密与公开事项。' });
+  const openItem = createItem(db, {
+    partition: EXPERIENCE_PARTITION, kind: 'fact', gist: '喜欢喝乌龙茶',
+    importance: 2, status: 'confirmed', source_type: 'user_stated', valid_from_ts: now, evidence: [r.record_id],
+  });
+  const privItem = createItem(db, {
+    partition: EXPERIENCE_PARTITION, kind: 'fact', gist: '最近因肩周炎在做物理治疗',
+    category: 'health', visibility: 'private', importance: 3, status: 'confirmed', source_type: 'user_stated', valid_from_ts: now, evidence: [r.record_id],
+  });
+  const sealedItem = createItem(db, {
+    partition: EXPERIENCE_PARTITION, kind: 'fact', gist: '绝不要再提某次失败面试',
+    visibility: 'sealed', importance: 3, status: 'confirmed', source_type: 'user_stated', valid_from_ts: now, evidence: [r.record_id],
+  });
+
+  const defaultCloud = cueEligibleItems(db, { location: 'cloud' }, now + 60).map((i) => i.item_id);
+  assert.deepEqual(defaultCloud, [openItem.item_id]);
+
+  const optInCloud = cueEligibleItems(db, { location: 'cloud', includePrivate: true }, now + 60).map((i) => i.item_id);
+  assert.ok(optInCloud.includes(openItem.item_id));
+  assert.ok(optInCloud.includes(privItem.item_id));
+  assert.ok(!optInCloud.includes(sealedItem.item_id));
+
+  const strictCloud = cueEligibleItems(db, { location: 'cloud', strict: true, includePrivate: true }, now + 60).map((i) => i.item_id);
+  assert.deepEqual(strictCloud, [openItem.item_id]);
 });

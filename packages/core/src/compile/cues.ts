@@ -40,6 +40,8 @@ export interface CueRouteInfo {
   location: ModelLocation;
   /** privacy_mode === 'strict' */
   strict?: boolean;
+  /** Opt-in: allow cue generation for private items on non-strict cloud routes when compile already sent them. */
+  includePrivate?: boolean;
 }
 
 /** Items the route may see, by the compile privacy rule above. */
@@ -47,7 +49,7 @@ export function cueEligibleItems(db: Db, route: CueRouteInfo, now = nowTs()): It
   const local = route.location === 'local';
   const forbidden = experienceForbiddenIds(db, !local);
   return currentRecallRows(db, now, [], true).filter((i) => i.scope === 'global' && !i.suppressed && i.visibility !== 'sealed' &&
-    (i.visibility === 'open' || (i.visibility === 'private' && local && !route.strict)) && !forbidden.has(i.item_id));
+    (i.visibility === 'open' || (i.visibility === 'private' && (local || route.includePrivate) && !route.strict)) && !forbidden.has(i.item_id));
 }
 
 /** Eligible items with no usable cues for their current row and attempts left; newest first. */

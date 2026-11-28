@@ -39,8 +39,10 @@ export interface CompileRouteConfig {
   max_output_tokens?: number;
   /** Tier-1 compile reasoning effort (`none` omits the field). Default `medium` (two-tier default); `high` raises latency and cost. */
   reasoning_effort?: ReasoningEffort;
-  /** P4-cue-1: one "applies when" cue call after each successful batch, on this route. Default true (BETA-1); false turns it off. Private items get cues only on a local route. */
+  /** P4-cue-1: one "applies when" cue call after each successful batch, on this route. Default true (BETA-1); false turns it off. Private items get cues only on a local route unless private_cues is true. */
   cues?: boolean;
+  /** Opt-in: generate write-time cues for private items on non-strict cloud routes. */
+  private_cues?: boolean;
   /** USE-1/USE-2: one use call after each successful batch. Default true; false turns it off. */
   use?: boolean;
   /** Tier-2 default override for lightweight auxiliary passes (`cue` and `use`, default effort `none`). */
@@ -94,6 +96,7 @@ export function validateCompileRoute(c: unknown, where = 'compile'): void {
   }
   const cues = cfg.cues;
   if (cues !== undefined && typeof cues !== 'boolean') throw new Error(`${where}.cues: must be true or false, got ${JSON.stringify(cues)}`);
+  if (cfg.private_cues !== undefined && typeof cfg.private_cues !== 'boolean') throw new Error(`${where}.private_cues: must be true or false, got ${JSON.stringify(cfg.private_cues)}`);
   const use = cfg.use;
   if (use !== undefined && typeof use !== 'boolean') throw new Error(`${where}.use: must be true or false, got ${JSON.stringify(use)}`);
   validatePassOverride(cfg.aux, `${where}.aux`);
@@ -256,6 +259,11 @@ export function budgetStatusLines(cfg: ServiceConfig): string[] {
 /** The cue pass runs when the preset or an explicit `compile.cues` says so. */
 export function effectiveCues(cfg: ServiceConfig): boolean {
   return resolvePreset(cfg).values.cues;
+}
+
+/** Opt-in private cues on non-strict cloud compile routes. */
+export function effectivePrivateCues(cfg: ServiceConfig): boolean {
+  return cfg.compile?.private_cues === true;
 }
 
 /** The use pass runs when the preset or an explicit `compile.use` says so. */

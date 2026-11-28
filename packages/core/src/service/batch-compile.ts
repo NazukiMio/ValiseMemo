@@ -320,6 +320,8 @@ export interface BatchDriverOptions {
   setTimer?: (fn: () => void, ms: number) => { cancel(): void };
   /** P4-cue-1: one cue call after each successful batch (`compile.cues`; the daemon turns it on by default). */
   cues?: boolean;
+  /** Opt-in private item cues on non-strict cloud routes (`compile.private_cues`). */
+  privateCues?: boolean;
   /** Called after every cue pass that did work (tests, the lab runner). */
   onCuePass?: (result: CuePassResult) => void;
   /** USE-1: one use call after each successful batch (`compile.use`, default off). */
@@ -384,7 +386,7 @@ export class BatchDriver {
   async #cuePass(route: CompileRoute | null): Promise<boolean> {
     if (!this.#o.cues || !route) return false;
     const strict = this.#compileConfig().privacy_mode === 'strict';
-    const result = await runCuePass(this.#db, { location: route.location, strict }, async (request) => {
+    const result = await runCuePass(this.#db, { location: route.location, strict, ...(this.#o.privateCues && { includePrivate: true }) }, async (request) => {
       let usage: Record<string, number> | undefined;
       const reply = await compileJson(route, request, this.#o.fetchImpl, (d) => { usage = d.usage as Record<string, number> | undefined; });
       return { reply, ...(usage && { usage }) };
