@@ -186,7 +186,8 @@ function previousInjectedIds(db: Db, access: ExperienceAccess, live: LiveAccess)
   const profile = new Set<string>();
   for (const row of rows) {
     if (!explicit.has(row.injection_id)) continue;
-    for (const entry of JSON.parse(row.item_ids) as { item_id: string }[]) dynamic.add(entry.item_id);
+    // AG-2: timeline rows shown in <agenda> are not correction targets (correcting them is an open AG-3 question).
+    for (const entry of JSON.parse(row.item_ids) as { item_id: string; agenda?: true }[]) if (!entry.agenda) dynamic.add(entry.item_id);
     for (const id of access.previousProfileItemIds ?? []) profile.add(id);
     if (row.snapshot_id) {
       const snapshot = db.prepare('SELECT item_ids FROM profile_snapshots WHERE snapshot_id = ?').get(row.snapshot_id) as { item_ids: string } | undefined;

@@ -32,6 +32,8 @@ export interface InjectedItem {
   visibility?: 'private';
   /** Set for a sibling (M-fix-15): `sibling of <item_id>`. */
   via?: string;
+  /** AG-2: a timeline row shown in <agenda>. */
+  agenda?: true;
 }
 
 export interface LogInjectionInput {

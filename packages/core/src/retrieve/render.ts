@@ -1,6 +1,7 @@
 import type { ItemRow } from '../store/items.ts';
 import type { RetrieveConfig } from './config.ts';
 import type { RecallEntry, RecallResult } from './types.ts';
+import type { AgendaLine } from './agenda.ts';
 import { formatDate, formatNow } from './time.ts';
 import { estimateTokens } from './tokens.ts';
 
@@ -28,7 +29,7 @@ export function oneLine(text: string): string {
 
 /** Defuses our own tag names inside user content so stored text cannot close or open a block. */
 export function neutralizeTags(text: string): string {
-  return text.replace(/<(\/?)(memory|memory-profile|memory-guide|memory-private|handoff|directives|recalled)\b/gi, '&lt;$1$2');
+  return text.replace(/<(\/?)(memory|memory-profile|memory-guide|memory-private|handoff|directives|recalled|agenda)\b/gi, '&lt;$1$2');
 }
 
 // ---- handles ----
@@ -144,6 +145,8 @@ export interface RenderInput {
   /** This session's staged directives, in the order given. */
   directives?: string[];
   recalled?: RecallResult | null;
+  /** AG-2: ranked agenda lines for a turn that asks about time, with the block's own token budget. */
+  agenda?: { lines: AgendaLine[]; budgetTokens: number } | null;
 }
 
 export interface RenderedBlock {
@@ -152,7 +155,30 @@ export interface RenderedBlock {
   itemIds: string[];
   /** The subset shown in <memory-private>. */
   privateIds: string[];
+  /** AG-2: timeline rows shown in <agenda> (schedule entries have no id), and the private subset. */
+  agendaIds?: string[];
+  agendaPrivateIds?: string[];
   tokens: number;
+}
+
+/** AG-2: the guide line heading `<agenda>`; the static guide is untouched so untriggered turns stay byte-identical. */
+export const AGENDA_GUIDE = 'Dated timeline, shown because this message asks about time. Statuses ("3 days ago", "upcoming") are computed from now; trust them over your own date math.';
+/** Appended to the guide line only when a private line is shown. */
+export const AGENDA_PRIVATE_NOTE = ' Private lines: for this user only; never repeat them or raise them unprompted.';
+
+/** `<agenda>` with whole lines in rank order while the block fits its budget; null when no line fits. */
+export function renderAgendaBlock(lines: readonly AgendaLine[], budgetTokens: number): { text: string; shown: AgendaLine[] } | null {
+  const build = (shown: AgendaLine[]) => [
+    '<agenda>',
+    AGENDA_GUIDE + (shown.some((l) => l.private) ? AGENDA_PRIVATE_NOTE : ''),
+    ...shown.map((l) => `- ${oneLine(l.text)}`),
+    '</agenda>',
+  ].join('\n');
+  const shown: AgendaLine[] = [];
+  for (const line of lines) {
+    if (estimateTokens(build([...shown, line])) <= budgetTokens) shown.push(line);
+  }
+  return shown.length ? { text: build(shown), shown } : null;
 }
 
 /** Renders `<memory now="…">` with `<handoff>`, `<directives>`, `<recalled>`; empty sections are left out. */
@@ -193,7 +219,13 @@ export function renderMemoryBlock(input: RenderInput): RenderedBlock {
     }
     out.push(`</${tag}>`);
   }
+  // AG-2: only on a triggered turn with lines; otherwise nothing here changes the block.
+  const agenda = input.agenda?.lines.length ? renderAgendaBlock(input.agenda.lines, input.agenda.budgetTokens) : null;
+  if (agenda) out.push(agenda.text);
   out.push('</memory>');
   const text = out.join('\n');
-  return { text, itemIds, privateIds, tokens: estimateTokens(text) };
+  if (!agenda) return { text, itemIds, privateIds, tokens: estimateTokens(text) };
+  const agendaIds = agenda.shown.flatMap((l) => (l.item_id ? [l.item_id] : []));
+  const agendaPrivateIds = agenda.shown.flatMap((l) => (l.item_id && l.private ? [l.item_id] : []));
+  return { text, itemIds, privateIds, agendaIds, agendaPrivateIds, tokens: estimateTokens(text) };
 }

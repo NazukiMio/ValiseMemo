@@ -107,6 +107,33 @@ function indexText(item: ItemRow, aliases = aliasesOf(item)): string {
   return [item.gist, item.condition, item.kind === 'rule' ? null : item.detail, ...aliases].filter(Boolean).join(' \n ');
 }
 
+export interface TurnFrame {
+  ownerTask: { authorized: boolean; topic: string } | undefined;
+  /** The topic frame (hybrid recall only). */
+  frame: ReturnType<typeof hybridTopicFrame> | false | undefined;
+  /** The text the topic tests run on. */
+  query: string;
+  mentionedPeople: ReturnType<typeof matchMentionedPeople>;
+  /** Other people are named and the user is not a subject. */
+  mentionedNonUserOnly: boolean;
+}
+
+/**
+ * The context of a turn's private-read decision: the owner-task proof, the topic frame, the narrowed query and the
+ * people it names. Shared by recall's gate and the agenda scan (AG-2), so both read private rows under one rule.
+ */
+export function turnFrame(
+  db: Db, rawQuery: string, tick: number, hybrid: boolean, experience: ExperienceRecallAuthority | undefined, ownerTaskRewrite?: boolean,
+): TurnFrame {
+  const ownerTask = experience && experiencePersonalTask(rawQuery, experiencePriorUserText(db, tick, experience));
+  const taskQuery = ownerTask?.authorized && ownerTaskRewrite !== false ? ownerTask.topic : rawQuery;
+  const frame = hybrid && hybridTopicFrame(taskQuery);
+  const query = frame ? frame.query : taskQuery;
+  const mentionedPeople = matchMentionedPeople(db, query);
+  const mentionedNonUserOnly = mentionedPeople.length > 0 && !userIsSubject(query);
+  return { ownerTask, frame, query, mentionedPeople, mentionedNonUserOnly };
+}
+
 /**
  * 05 §5.3 steps 1-4: recall, filter, score, assemble. Read-only: being recalled or injected never
  * touches use_count (step 5 lives in use.ts).
@@ -119,14 +146,9 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   const tick = input.tick ?? currentTick(db);
   const experience = input.experience;
   const principal = input.principal ?? MAIN;
-  const ownerTask = experience && experiencePersonalTask(input.query, experiencePriorUserText(db, tick, experience));
-  const taskQuery = ownerTask?.authorized && input.ownerTaskRewrite !== false ? ownerTask.topic : input.query;
-  const frame = hybrid && hybridTopicFrame(taskQuery);
-  const query = frame?.query ?? taskQuery;
-  const mentionedPeople = matchMentionedPeople(db, query);
+  const { ownerTask, frame, query, mentionedPeople, mentionedNonUserOnly } = turnFrame(db, input.query, tick, !!hybrid, experience, input.ownerTaskRewrite);
   const mentionedIds = new Set(mentionedPeople.map((p) => p.person_id));
   const peopleById = new Map(mentionedPeople.map((p) => [p.person_id, p]));
-  const mentionedNonUserOnly = mentionedPeople.length > 0 && !userIsSubject(query);
   // Notebook items (logically forgotten, C5) are hidden on every recall path; the experience path also drops items
   // with sensitive evidence (cloud).
   const blocked = experienceForbiddenIds(db, !!experience);

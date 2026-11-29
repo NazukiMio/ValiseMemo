@@ -31,6 +31,8 @@ const REVIEWED: Record<string, [sites: number, filters: number]> = {
   'control/notebook.ts': [2, 0], // notebook (forgotten) includes.
   'migrate/intake.ts': [1, 1], // intake match against memory excludes.
   'migrate/migrate.ts': [1, 0], // import report counts include.
+  // AG-2: the agenda scan reads agenda rows only, on purpose, behind the turn's privacy gate.
+  'retrieve/agenda.ts': [1, 0],
   'retrieve/care.ts': [1, 1],
   'retrieve/eligible.ts': [1, 1], // currentRecallRows: every recall channel, rerank, mesh, embeddings, cues, use pass.
   'retrieve/recall.ts': [1, 1], // history predecessor.

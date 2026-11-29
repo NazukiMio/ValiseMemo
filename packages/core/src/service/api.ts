@@ -43,7 +43,7 @@ import { executeForget, previewForget } from '../control/forget.ts';
 import { DELETE_ASKED, forgetRequested, physicalForgetConfirmed } from '../capture/experience.ts';
 import { forgetToNotebook } from '../control/notebook.ts';
 import { resolvePreset } from './presets.ts';
-import { agentOptions, BUDGETS, resolveBudgets, type Budgets, type ServiceConfig } from './config.ts';
+import { agentOptions, BUDGETS, effectiveAgenda, resolveBudgets, type Budgets, type ServiceConfig } from './config.ts';
 import { sessionHandle } from './handle.ts';
 import { resolveEmbedding } from '../retrieve/embedding.ts';
 import { resolveRerank, RerankChannel, type Reranker, type RerankOutcome } from '../retrieve/rerank.ts';
@@ -145,6 +145,7 @@ export interface InjectedItemTrace {
   score: number;
   visibility?: 'private';
   via?: string;
+  agenda?: true;
   trigger: 'user_message' | 'tool';
   gate: string;
   channels?: string[];
@@ -154,7 +155,7 @@ export interface InjectedItemTrace {
 export { sessionHandle };
 
 const TOOL_KINDS = new Set(['directive', 'boundary', 'preference']);
-const CONTENT_TAGS = /<(?:handoff|directives|recalled|memory-private|corrections|memory-action)>/;
+const CONTENT_TAGS = /<(?:handoff|directives|recalled|memory-private|corrections|memory-action|agenda)>/;
 
 function excerpt(text: string, length: number): string {
   return [...oneLine(text).replace(/<(\/?)(corrections|temporary-override)\b/gi, '&lt;$1$2')].slice(0, length).join('');
@@ -192,8 +193,8 @@ export function fitBlockInfo(text: string, maxTokens: number, maxChars: number):
     if (i < 0) return { text: '', cut };
     lines.splice(i, 1);
   }
-  // A section left with no lines is dropped with its tags.
-  return { text: lines.join('\n').replace(/<([a-z-]+)>\n<\/\1>\n?/g, ''), cut };
+  // A section left with no lines is dropped with its tags; so is an <agenda> left with only its guide line.
+  return { text: lines.join('\n').replace(/<([a-z-]+)>\n<\/\1>\n?/g, '').replace(/<agenda>\n[^\n]*\n<\/agenda>\n?/g, (m) => (/\n- /.test(m) ? m : '')), cut };
 }
 
 export class MemoryService {
@@ -495,7 +496,10 @@ export class MemoryService {
       const empty = opts.empty_time_line ? renderMemoryBlock({ now, config: resolveConfig(this.retrieveConfig(agent)), handles: new HandleMap() }).text : '';
       return { context: empty, injection_id: injectionId };
     }
-    const { text: fitted, cut } = fitBlockInfo(block, budgets.turn_tokens, budgets.max_chars);
+    // AG-2: <agenda> has its own budget on top of turn_tokens, so recall keeps exactly what it had without it.
+    const agendaBlock = /\n<agenda>\n[\s\S]*?\n<\/agenda>/.exec(block)?.[0];
+    const turnTokens = agendaBlock ? budgets.turn_tokens + estimateTokens(agendaBlock) : budgets.turn_tokens;
+    const { text: fitted, cut } = fitBlockInfo(block, turnTokens, budgets.max_chars);
     if (fitted !== block && injectionId) {
       this.db.prepare('UPDATE injections SET rendered = ?, token_estimate = ? WHERE injection_id = ?').run(fitted, estimateTokens(fitted), injectionId);
       if (cut === 'max_chars') audit(this.db, 'compiler', 'injection_cut', injectionId, null, { budget_tokens: budgets.turn_tokens, chars: block.length });
@@ -509,6 +513,7 @@ export class MemoryService {
     const row = this.db.prepare('SELECT item_ids FROM injections WHERE injection_id = ?').get(injectionId) as { item_ids: string } | undefined;
     if (!row) return;
     const items = (JSON.parse(row.item_ids) as InjectedItemTrace[]).map((x): InjectedItemTrace => {
+      if (x.agenda) return { ...x, trigger, gate: 'agenda' };
       const s = seen.get(x.item_id);
       if (!s) return { ...x, trigger, gate: x.via ? 'sibling' : 'standing' };
       const p = scoreParts(s.item, 0, s.tick, cfg);
@@ -643,6 +648,7 @@ export class MemoryService {
         ...(excludeItemIds.length && { excludeItemIds }),
         handles, config,
         skipRolloverCheck: true,
+        ...(effectiveAgenda(this.cfg) && { agenda: { budgetTokens: this.budgets.agenda_tokens, schedulePath: this.schedulePath } }),
         recallOptions: {
           hybrid: { ...(this.vectors ? this.vectors.hybrid : {}), ...(this.reranker ? this.reranker.hybrid : {}) },
           ...(extraCandidates.length && { extraCandidates }),

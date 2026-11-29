@@ -1,4 +1,5 @@
 import {
+  type ScheduleDay,
   addScheduleDays, normalizeScheduleDate, normalizeScheduleDay, normalizeScheduleDestination, normalizeScheduleTime,
   normalizeScheduleWeek, occursOn, scheduleDateDistance, scheduleToday, ScheduleInputError,
 } from './dates.ts';
@@ -157,7 +158,7 @@ function dateWindow(request: { date?: string; through?: string }, today: string)
 }
 
 function listed(
-  file: ScheduleFile, lookup: CalendarLookup,
+  file: ScheduleFile, lookup: CalendarLookup, limit = MAX_ROWS,
 ): ScheduleResult {
   const { from, through, title } = lookup;
   const matches = (row: Pick<Recurring, 'title'>) => !title || arrangementKey(row.title) === arrangementKey(title);
@@ -182,7 +183,7 @@ function listed(
     a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.title.localeCompare(b.title));
   return {
     status: 'listed', revision: file.revision, timezone: lookup.timezone, calendarLookup: lookup,
-    entries: entries.slice(0, MAX_ROWS), more: entries.length > MAX_ROWS, issues: file.issues,
+    entries: entries.slice(0, limit), more: entries.length > limit, issues: file.issues,
   };
 }
 
@@ -393,3 +394,44 @@ export function runSchedule(path: string, access: ScheduleAccess, request: Sched
 }
 
 export { reconcileScheduleCalendar, type ScheduleCalendarEvent, type ScheduleCalendarResult } from './calendar.ts';
+
+/** AG-2: one recurring arrangement in the agenda window, collapsed to a single line. */
+export interface ScheduleRecurringView {
+  id: string;
+  title: string;
+  day: ScheduleDay;
+  time: string;
+  /** Its regular (not overridden) dates inside the window, in order. */
+  dates: string[];
+}
+
+/**
+ * AG-2: read-only listing of the schedule file for the agenda block (docs/13 §13.5). The same parser and expansion as
+ * the `schedule` tool's list action, with no day-range clamp; never writes and never calls a calendar. Regular
+ * occurrences of a recurring arrangement come back once per arrangement (`recurring`); dated events and overridden
+ * occurrences (moved, retimed, cancelled) come back one by one (`single`). A missing, invalid or unreadable file
+ * lists nothing (the tool reports those to the assistant).
+ */
+export function listScheduleRange(path: string, from: string, through: string, timezone: string): { recurring: ScheduleRecurringView[]; single: ScheduleEntry[] } {
+  const none = { recurring: [], single: [] };
+  try {
+    const file = loadScheduleFile(path);
+    if (file.issues.length || file.original === null) return none;
+    const result = listed(file, { from, through, timezone }, Number.POSITIVE_INFINITY);
+    if (result.status !== 'listed') return none;
+    const bases = new Map(file.recurring.map(({ value }) => [value.id, value]));
+    const recurring = new Map<string, ScheduleRecurringView>();
+    const single: ScheduleEntry[] = [];
+    for (const e of result.entries ?? []) {
+      const base = bases.get(e.id);
+      const regular = base && e.status === 'scheduled' && e.date === e.originalDate && e.time === base.time;
+      if (!base || !regular) { single.push(e); continue; }
+      const view = recurring.get(e.id) ?? { id: e.id, title: base.title, day: base.day, time: base.time, dates: [] };
+      view.dates.push(e.date);
+      recurring.set(e.id, view);
+    }
+    return { recurring: [...recurring.values()], single };
+  } catch {
+    return none;
+  }
+}

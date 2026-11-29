@@ -212,7 +212,8 @@ export function pendingUseTurns(db: Db, route: CueRouteInfo, now = nowTs(), maxT
     const seen = new Set<string>();
     const add = (id: string, source: UseSource) => { if (!seen.has(id)) { seen.add(id); injected.push({ item_id: id, source }); } };
     const inj = turn.injection_id ? db.prepare('SELECT item_ids FROM injections WHERE injection_id = ?').get(turn.injection_id) as { item_ids: string } | undefined : undefined;
-    for (const e of JSON.parse(inj?.item_ids ?? '[]') as { item_id: string }[]) add(e.item_id, 'turn');
+    // AG-2: timeline rows shown in <agenda> are never use evidence (they are not memory and never gain use_count).
+    for (const e of JSON.parse(inj?.item_ids ?? '[]') as { item_id: string; agenda?: true }[]) if (!e.agenda) add(e.item_id, 'turn');
     const frozen = JSON.parse(turn.frozen_ids ?? '{}') as { profile?: string[]; care?: string[] };
     for (const id of frozen.profile ?? []) add(id, 'profile');
     for (const id of frozen.care ?? []) add(id, 'care');

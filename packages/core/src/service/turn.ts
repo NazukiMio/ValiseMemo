@@ -18,6 +18,7 @@ import { recall, type RecallOptions } from '../retrieve/recall.ts';
 import { countUserTopicUse } from '../retrieve/use.ts';
 import { estimateTokens } from '../retrieve/tokens.ts';
 import { allEntries, type RecallEntry, type RecallResult } from '../retrieve/types.ts';
+import { scanAgenda } from '../retrieve/agenda.ts';
 import type { ItemRow } from '../store/items.ts';
 import { canRead } from '../iam/policy.ts';
 import { MAIN } from '../iam/builtin.ts';
@@ -55,6 +56,11 @@ export interface PreTurnInput {
   contextWindow?: number;
   /** Set by `turn()`, which has already checked (and done) the rollover before compiling. */
   skipRolloverCheck?: boolean;
+  /**
+   * AG-2 (`compile.agenda`): scan the timeline on a user turn that asks about time and render `<agenda>`. Absent:
+   * nothing is scanned and the block is exactly what it was before AG-2.
+   */
+  agenda?: { budgetTokens: number; schedulePath?: string | null };
 }
 
 export interface PreTurnResult {
@@ -146,10 +152,19 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
       return experience.authorized && !!row && row.sensitivity !== 'sensitive' && !detectExperienceRemember(row.content)?.private &&
         !secrecyRequested([row.content]) && experienceVisibleRecordText(db, row).includes(entry.directive);
     });
+    const agenda = isUser && input.agenda ? scanAgenda(db, {
+      query: record.content, now, tick: record.tick, config,
+      principal: input.recallOptions?.principal ?? MAIN,
+      ...(experience && { experience: { ...experience, sessionId } }),
+      hybrid,
+      ...(input.recallOptions?.ownerTaskRewrite !== undefined && { ownerTaskRewrite: input.recallOptions.ownerTaskRewrite }),
+      schedulePath: input.agenda.schedulePath ?? null,
+    }) : null;
     const block = renderMemoryBlock({
       now, config, handles, recalled, includeReason: hybrid, directives: staged.map((d) => d.directive),
+      ...(agenda?.lines.length && { agenda: { lines: agenda.lines, budgetTokens: input.agenda!.budgetTokens } }),
     });
-    if (experience && block.privateIds.length) {
+    if (experience && (block.privateIds.length || block.agendaPrivateIds?.length)) {
       db.prepare("UPDATE records SET meta = json_set(coalesce(meta, '{}'), '$.experience_private_injected', 1) WHERE record_id = ?").run(record.record_id);
     }
     const scores = new Map(allEntries(recalled).map((e) => [e.item.item_id, e.score]));
@@ -161,7 +176,14 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
       rendered: block.text,
       staging_ids: staged.map((d) => d.staging_id),
       // Which private items were shown is visible in the log (M-priv-1).
-      items: block.itemIds.map((item_id) => ({ item_id, score: scores.get(item_id) ?? 0, ...(block.privateIds.includes(item_id) && { visibility: 'private' as const }), ...(via.has(item_id) && { via: via.get(item_id)! }) })),
+      items: [
+        ...block.itemIds.map((item_id) => ({ item_id, score: scores.get(item_id) ?? 0, ...(block.privateIds.includes(item_id) && { visibility: 'private' as const }), ...(via.has(item_id) && { via: via.get(item_id)! }) })),
+        // AG-2: shown timeline rows, so forgetting reaches this copy like any injected item. Never counted as use.
+        ...(block.agendaIds ?? []).map((item_id) => ({
+          item_id, score: agenda?.lines.find((l) => l.item_id === item_id)?.score ?? 0, agenda: true as const,
+          ...(block.agendaPrivateIds?.includes(item_id) && { visibility: 'private' as const }),
+        })),
+      ],
       token_estimate: block.tokens,
     });
     return { session_id: sessionId, handles, rolledOver, source: incoming.source, record, directive, rendered: block.text, injection_id };
