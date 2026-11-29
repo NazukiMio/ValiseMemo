@@ -282,7 +282,7 @@ export function indexEligiblePeople(
     if (!meetsIndexThreshold(p, cfg)) return false;
     if (excluded && excluded.size > 0) {
       const active = (db.prepare(
-        `SELECT item_id FROM items WHERE subject = ? AND status NOT IN ('archived', 'superseded')`,
+        `SELECT item_id FROM items WHERE tier = 'memory' AND subject = ? AND status NOT IN ('archived', 'superseded')`,
       ).all(personSubject(p.person_id)) as { item_id: string }[]).map((r) => r.item_id);
       if (active.length > 0 && active.every((id) => excluded.has(id))) return false;
     }

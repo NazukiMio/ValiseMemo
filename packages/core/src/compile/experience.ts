@@ -11,7 +11,7 @@ import { type Db, getFlag, nowTs, setFlag, tx } from '../store/db.ts';
 import { experienceForbiddenIds, experienceForgottenSpans, experienceRecordPrivacy, maskExperienceSpans } from '../store/experience.ts';
 import { forgetGeneration } from '../store/forget.ts';
 import { saveSnapshot } from '../store/injections.ts';
-import { addEvidence, aliasesOf, clipGist, createItem, GIST_MAX_RAW_CHARS, gistFits, getItem, KINDS, setStatus, supersede, updateItem, VISIBILITY_RANK, type CreateItemInput, type ItemRow, type Kind, type Visibility } from '../store/items.ts';
+import { addEvidence, aliasesOf, clipGist, createItem, GIST_MAX_RAW_CHARS, gistFits, getItem, KINDS, memoryTier, privacyFeeds, setStatus, supersede, updateItem, VISIBILITY_RANK, type CreateItemInput, type ItemRow, type Kind, type Visibility } from '../store/items.ts';
 import { isPersonItem, personAliases, personSubject, upsertPerson, type PersonRow, type PersonStatus } from '../store/people.ts';
 import type { RecordRow } from '../store/records.ts';
 import { compiledThrough, WATERMARK } from './watermark.ts';
@@ -35,7 +35,7 @@ export interface ExperienceBatchOptions {
   recordLimit?: number;
 }
 
-interface ExperienceBatchRecord extends Pick<RecordRow, 'record_id' | 'session_id' | 'ts' | 'tick' | 'role' | 'source'> {
+export interface ExperienceBatchRecord extends Pick<RecordRow, 'record_id' | 'session_id' | 'ts' | 'tick' | 'role' | 'source'> {
   date: string;
   text: string;
   handled_spans?: ExperienceSpan[];
@@ -189,7 +189,7 @@ export const EXPERIENCE_PROMPT_HASH = createHash('sha256').update(SYSTEM).digest
 
 type RangeRecord = RecordRow & { rowid: number; withheld: number };
 
-function experienceCursor(db: Db, config: RetrieveConfig) {
+export function experienceCursor(db: Db, config: RetrieveConfig) {
   const from = compiledThrough(db);
   const localFrom = Math.min(from, Number(getFlag(db, LOCAL_WATERMARK) ?? from));
   const local = config.model_location === 'local';
@@ -204,7 +204,7 @@ function* rangeRecords(
   const { local, strictCloud, from, localFrom } = cursor;
   const rows = db.prepare(`SELECT r.rowid, r.*, EXISTS (
       SELECT 1 FROM item_evidence e JOIN items i ON i.item_id = e.item_id
-      WHERE e.record_id = r.record_id AND i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items)
+      WHERE e.record_id = r.record_id AND ${privacyFeeds('i')} AND i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items)
         AND (i.scope <> 'global' OR i.suppressed = 1 OR i.visibility = 'sealed'
         OR (? = 0 AND i.visibility = 'private') OR i.item_id IN (SELECT item_id FROM rewrite_queue))
     ) AS withheld FROM records r WHERE ${UNCOMPILED_RANGE}
@@ -225,7 +225,7 @@ export function pendingExperienceUserTurns(db: Db, configInput?: Partial<Retriev
 }
 
 function currentItems(db: Db, now: number, strictCloud: boolean, query: string): ItemRow[] {
-  const pool = db.prepare(`SELECT i.* FROM items i WHERE i.scope = 'global' AND i.partition <> 'self'
+  const pool = db.prepare(`SELECT i.* FROM items i WHERE ${memoryTier('i')} AND i.scope = 'global' AND i.partition <> 'self'
     AND i.kind NOT IN ('persona', 'rule') AND i.parent_id IS NULL AND i.visibility = 'open' AND i.suppressed = 0
     AND i.status IN ('confirmed', 'tentative', 'contested') AND i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items)
     AND (i.valid_from_ts IS NULL OR i.valid_from_ts <= ?)
@@ -284,7 +284,8 @@ export function shownExperienceText(db: Db, r: RecordRow, max: number, allowPriv
   return shownRecord(db, r, max, allowPrivate)[0]?.text ?? null;
 }
 
-function shownRecord(
+/** AG-1c: the experience compile's visible-record rule, shared with the agenda pass. */
+export function shownRecord(
   db: Db, r: RecordRow, max = r.source === 'user' ? MAX_USER_CHARS : MAX_ASSISTANT_CHARS, allowPrivate = true, tz = resolveConfig().timezone,
 ): ExperienceBatchRecord[] {
   if (r.source !== 'user' && r.source !== 'assistant') return [];
@@ -317,13 +318,13 @@ function shownRecord(
 
 function pendingRewrites(db: Db, strictCloud: boolean, local: boolean, tz: string): ExperienceBatchRewrite[] {
   const jobs = db.prepare(`SELECT i.item_id, i.version, i.kind, i.status FROM rewrite_queue q JOIN items i USING (item_id)
-    WHERE q.reason = 'forget' AND i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items) AND i.locked = 0 AND i.scope = 'global' AND i.partition <> 'self' AND i.kind NOT IN ('persona','rule')
+    WHERE q.reason = 'forget' AND ${memoryTier('i')} AND i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items) AND i.locked = 0 AND i.scope = 'global' AND i.partition <> 'self' AND i.kind NOT IN ('persona','rule')
       AND i.visibility <> 'sealed' AND (? = 1 OR i.visibility = 'open') AND i.suppressed = 0
       AND NOT EXISTS (SELECT 1 FROM item_evidence e JOIN records r USING (record_id)
         WHERE e.item_id = i.item_id AND e.relation IN ('origin','supports') AND (
           (? = 1 AND r.sensitivity = 'sensitive') OR EXISTS (
             SELECT 1 FROM item_evidence shared JOIN items other ON other.item_id = shared.item_id
-            WHERE shared.record_id = r.record_id AND shared.item_id <> i.item_id
+            WHERE shared.record_id = r.record_id AND shared.item_id <> i.item_id AND ${privacyFeeds('other')}
               AND shared.item_id NOT IN (SELECT item_id FROM experience_forgotten_items) AND
               (other.scope <> 'global' OR other.suppressed = 1 OR other.visibility = 'sealed' OR (? = 0 AND other.visibility = 'private'))
           )
@@ -362,7 +363,7 @@ function prepare(db: Db, input: ExperienceBatchOptions, max = Number.MAX_SAFE_IN
     const toolRows = db.prepare(
       `SELECT r.*, EXISTS (
          SELECT 1 FROM item_evidence e JOIN items i ON i.item_id = e.item_id
-         WHERE e.record_id = r.record_id AND i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items)
+         WHERE e.record_id = r.record_id AND ${privacyFeeds('i')} AND i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items)
            AND (i.scope <> 'global' OR i.suppressed = 1 OR i.visibility = 'sealed'
            OR (? = 0 AND i.visibility = 'private') OR i.item_id IN (SELECT item_id FROM rewrite_queue))
        ) AS withheld
@@ -408,7 +409,7 @@ function prepare(db: Db, input: ExperienceBatchOptions, max = Number.MAX_SAFE_IN
   const people: ExperienceBatchPerson[] = [];
   for (const p of peopleRows) {
     const itemsForPerson = db.prepare(
-      `SELECT i.item_id, i.visibility FROM items i WHERE i.subject = ? AND i.status NOT IN ('archived', 'superseded')`,
+      `SELECT i.item_id, i.visibility FROM items i WHERE i.tier = 'memory' AND i.subject = ? AND i.status NOT IN ('archived', 'superseded')`,
     ).all(personSubject(p.person_id)) as { item_id: string; visibility: Visibility }[];
     const visibleItems = itemsForPerson.filter((it) => !forbiddenIds.has(it.item_id));
     if (itemsForPerson.length > 0 && visibleItems.length === 0) continue;
@@ -443,15 +444,15 @@ export function prepareExperienceBatch(db: Db, options: ExperienceBatchOptions =
   return tx(db, () => prepare(db, options));
 }
 
-function fail(clause: string): never {
+export function fail(clause: string): never {
   throw new ExperienceReplyError(clause);
 }
 
-function object(value: unknown, clause: string): Record<string, unknown> {
+export function object(value: unknown, clause: string): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : fail(clause);
 }
 
-function field(value: unknown, max: number, clause: string): string {
+export function field(value: unknown, max: number, clause: string): string {
   if (typeof value !== 'string' || value.length > max * 4) return fail(clause);
   const result = redact(value.trim()).text;
   if (!result || [...result].length > max) return fail(clause);
@@ -462,7 +463,7 @@ function optionalText(value: unknown, max: number, clause: string): string | und
   return value == null ? undefined : field(value, max, clause);
 }
 
-function gistField(value: unknown, clause: string): string {
+export function gistField(value: unknown, clause: string): string {
   if (typeof value !== 'string' || value.length > GIST_MAX_RAW_CHARS * 4) return fail(clause);
   const result = redact(value.trim()).text;
   if (!result || !gistFits(result)) return fail(clause);
@@ -473,7 +474,7 @@ function list(value: unknown, max: number, clause: string): unknown[] {
   return Array.isArray(value) && value.length <= max ? value : fail(clause);
 }
 
-function choice<T extends string | number>(value: unknown, allowed: readonly T[], clause: string): T {
+export function choice<T extends string | number>(value: unknown, allowed: readonly T[], clause: string): T {
   return allowed.includes(value as T) ? value as T : fail(clause);
 }
 
@@ -481,7 +482,7 @@ function choice<T extends string | number>(value: unknown, allowed: readonly T[]
  * Strict mode (rewrites) rejects any repeated record. With `dedup`, entries sharing a record_id keep only the first
  * one whose quote is valid; the repeated record fails only if none of its entries is valid.
  */
-function parseEvidence(value: unknown, byRecord: ReadonlyMap<string, ExperienceBatchRecord>, dedup = false): { evidence: ExperienceEvidence[]; deduped: boolean } {
+export function parseEvidence(value: unknown, byRecord: ReadonlyMap<string, ExperienceBatchRecord>, dedup = false): { evidence: ExperienceEvidence[]; deduped: boolean } {
   const values = list(value, 8, 'evidence: list');
   if (!values.length) return fail('evidence: missing');
   const parsed = values.map((entry) => {
@@ -555,7 +556,7 @@ function supportsNewValue(quote: string, before: string, after: string): boolean
   return [...contentKeys(after)].some((key) => !oldKeys.has(key) && proof.has(key));
 }
 
-function mostPrivate(...values: Visibility[]): Visibility {
+export function mostPrivate(...values: Visibility[]): Visibility {
   return values.reduce((a, b) => VISIBILITY_RANK[a] >= VISIBILITY_RANK[b] ? a : b, 'open');
 }
 
@@ -633,7 +634,7 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
     const created = new Map<string, ItemRow>();
     const superseded: string[] = [];
     const sourceFlags = db.prepare(`SELECT r.sensitivity, EXISTS (SELECT 1 FROM item_evidence e JOIN items i USING (item_id)
-      WHERE e.record_id = r.record_id AND i.visibility = 'private'
+      WHERE e.record_id = r.record_id AND i.visibility = 'private' AND ${privacyFeeds('i')}
         AND i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items)) AS private_evidence
       FROM records r WHERE r.record_id IN (SELECT value FROM json_each(?))`);
     for (const [index, raw] of rawChanges.entries()) {
@@ -830,7 +831,7 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
       const at = row ? row.content.indexOf(text) : -1;
       if (!row || !text || (at >= 0 && evidenceDuration(row.content, text, at) === 'temporary')) continue;
       const kind = directiveKind(text);
-      const covered = (db.prepare(`SELECT * FROM items WHERE status IN ('confirmed', 'tentative') AND kind IN ('directive', 'boundary')
+      const covered = (db.prepare(`SELECT * FROM items WHERE tier = 'memory' AND status IN ('confirmed', 'tentative') AND kind IN ('directive', 'boundary')
         AND item_id NOT IN (SELECT item_id FROM experience_forgotten_items)`).all() as unknown as ItemRow[])
         .some((i) => sharesContent(text, { gist: i.gist, detail: i.detail, condition: i.condition }));
       if (covered) continue;

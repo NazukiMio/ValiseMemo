@@ -8,7 +8,7 @@ import { type Db, getFlag, newId, nowTs, setFlag, tx } from '../store/db.ts';
 import { appendRecord, closeSession, getRecord, openSession, type EndReason, type RecordRow } from '../store/records.ts';
 import { audit } from '../store/audit.ts';
 import { forgetGeneration } from '../store/forget.ts';
-import { aliasesOf, getItem, type ItemRow } from '../store/items.ts';
+import { aliasesOf, getItem, privacyFeeds, type ItemRow } from '../store/items.ts';
 import { contentKeys, isContentKey } from '../compile/content-keys.ts';
 import { logInjection } from '../store/injections.ts';
 import { experienceRecordPrivacy, experienceVisibleRecordText } from '../store/experience.ts';
@@ -707,7 +707,7 @@ export class MemoryService {
     const source = getRecord(this.db, record.record_id);
     if (!source || experienceRecordPrivacy(this.db, source) !== 'open') return false;
     return !this.db.prepare(`SELECT 1 FROM item_evidence e JOIN items i USING (item_id)
-      WHERE e.record_id = ? AND (i.visibility <> 'open' OR i.scope <> 'global' OR i.suppressed = 1
+      WHERE e.record_id = ? AND ${privacyFeeds('i')} AND (i.visibility <> 'open' OR i.scope <> 'global' OR i.suppressed = 1
         OR i.item_id IN (SELECT item_id FROM rewrite_queue)) LIMIT 1`).get(record.record_id);
   }
 
@@ -1043,10 +1043,19 @@ export class MemoryService {
           const it = getItem(this.db, b.item_id);
           return { handle: handles.assign(b.item_id), text: it && canRead(principal, it, { surface: 'forget-preview' }) ? oneLine(b.gist) : '[private memory]' };
         };
+        // AG-1c: agenda rows never reach the model, not even here: a count only, with no gist and no handle.
+        const agendaRow = (id: string) => getItem(this.db, id)?.tier === 'agenda';
+        const memoryDeletes = preview.deleted.filter((d) => !agendaRow(d.item_id));
+        const agendaDeletes = preview.deleted.length - memoryDeletes.length;
+        const queued = [...preview.queuedForRewrite, ...preview.queuedForUser];
+        const preview_ = {
+          deletes: memoryDeletes.map(show), queued_for_rewrite: queued.filter((d) => !agendaRow(d.item_id)).length, records: preview.result.records,
+          ...(agendaDeletes && { timeline_entries: agendaDeletes }),
+        };
         this.db.prepare('UPDATE v2_sessions SET handles = ? WHERE session_id = ?').run(JSON.stringify(handles.export()), s.session_id);
         return {
           status: 'confirm_required', binding, confirmation_id: id,
-          preview: { deletes: preview.deleted.map(show), queued_for_rewrite: preview.queuedForRewrite.length + preview.queuedForUser.length, records: preview.result.records },
+          preview: preview_,
           next: 'Show the user what will be deleted. Deletion runs only after the user replies "确认删除" or "I confirm deletion"; then call memory_forget again with confirmation_id.',
         };
       }

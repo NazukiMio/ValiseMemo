@@ -26,6 +26,37 @@ export const KINDS: readonly Kind[] = [
   'style', 'procedure', 'commitment', 'rule', 'environment', 'pointer',
 ];
 export const GIST_MAX_CHARS = 120;
+/** AG-1: agenda gists are shorter than memory gists (docs/13 §13.4), same script-aware units. */
+export const AGENDA_GIST_MAX_CHARS = 60;
+
+/** AG-1 (docs/13 §13.3): memory is the default tier; agenda rows are dated events and plans kept apart from memory. */
+export type Tier = 'memory' | 'agenda';
+export const OCCURS_PRECISIONS = ['day', 'weekend', 'week', 'month', 'season', 'year', 'approx'] as const;
+export type OccursPrecision = (typeof OCCURS_PRECISIONS)[number];
+/**
+ * SQL filter for read paths that feed the model (profile, recall, care, people, compile supply). Agenda rows never
+ * reach the model in AG-1; every `FROM items` site is classified in test/repo/item-read-paths.test.ts.
+ */
+export const MEMORY_TIER = "tier = 'memory'";
+/** The same filter for a query that aliases items as `alias`. */
+export const memoryTier = (alias: string): string => `${alias}.tier = 'memory'`;
+/**
+ * AG-1c: which items feed record-level privacy (a protected source record, withheld compile input, handoff carry,
+ * archive access). Every memory row does. An agenda row does when it is sealed, when its category is health, money,
+ * intimacy or trauma, or when it carries any category and is not open: the user's privacy config is applied to the
+ * row's visibility when it is written, so a category the config makes private or sealed (e.g. `others: sealed`) shows
+ * up there. A plain private timeline entry (no category) does not spread privacy onto memory from the same turns.
+ */
+const FEED_CATEGORIES = "('health', 'money', 'intimacy', 'trauma')";
+export const privacyFeeds = (alias: string): string =>
+  `(${alias}.tier = 'memory' OR ${alias}.visibility = 'sealed' OR ${alias}.category IN ${FEED_CATEGORIES}` +
+  ` OR (${alias}.category IS NOT NULL AND ${alias}.visibility <> 'open'))`;
+/** The same rule for a row in hand. */
+export const feedsPrivacy = (item: Pick<ItemRow, 'tier' | 'category' | 'visibility'>): boolean =>
+  item.tier !== 'agenda' || item.visibility === 'sealed' || ['health', 'money', 'intimacy', 'trauma'].includes(item.category ?? '') ||
+  (item.category != null && item.visibility !== 'open');
+/** True for an agenda row (rows read before the AG-1 migration have no tier and are memory). */
+export const isAgenda = (item: Pick<ItemRow, 'tier'>): boolean => item.tier === 'agenda';
 export const GIST_MAX_RAW_CHARS = GIST_MAX_CHARS * 2;
 
 function gistHalfUnits(text: string): number {
@@ -89,6 +120,12 @@ export interface ItemRow {
   subject?: string;
   /** Privacy category from the compile reply (IAM-1); null for items written before it or without one. */
   category?: PrivacyCategory | null;
+  /** AG-1 tier: 'memory' (default) or 'agenda'. */
+  tier?: Tier;
+  /** AG-1: when the event or plan happens (inclusive local days, stored as local noon), not when the information holds. */
+  occurs_from_ts?: number | null;
+  occurs_to_ts?: number | null;
+  occurs_precision?: OccursPrecision | null;
 }
 
 // ---- state machine (04 §4.5) ----
@@ -176,6 +213,11 @@ export interface CreateItemInput {
   subject?: string;
   /** Privacy category the compile parsed (IAM-1). Stored only when given. */
   category?: PrivacyCategory;
+  /** AG-1: 'agenda' needs occurs_from_ts, occurs_to_ts and occurs_precision (written by the agenda pass). */
+  tier?: Tier;
+  occurs_from_ts?: number;
+  occurs_to_ts?: number;
+  occurs_precision?: OccursPrecision;
 }
 
 export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compiler'): ItemRow {
@@ -185,6 +227,13 @@ export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compi
   }
   const gist = redact(input.gist).text;
   if (!gistFits(gist)) throw new Error(`gist longer than ${GIST_MAX_CHARS} CJK / ${GIST_MAX_RAW_CHARS} Latin chars`);
+  const agenda = input.tier === 'agenda';
+  if (input.tier !== undefined && input.tier !== 'memory' && !agenda) throw new Error(`unknown tier: ${JSON.stringify(input.tier)}`);
+  const occurs = [input.occurs_from_ts, input.occurs_to_ts, input.occurs_precision];
+  if (agenda && occurs.some((v) => v == null)) throw new Error('an agenda item needs occurs_from_ts, occurs_to_ts and occurs_precision');
+  if (agenda && input.kind !== 'event' && input.kind !== 'plan') throw new Error(`an agenda item is an event or a plan, not ${input.kind}`);
+  if (agenda && !gistFits(gist, AGENDA_GIST_MAX_CHARS)) throw new Error(`agenda gist longer than ${AGENDA_GIST_MAX_CHARS} CJK / ${AGENDA_GIST_MAX_CHARS * 2} Latin chars`);
+  if (input.occurs_precision != null && !OCCURS_PRECISIONS.includes(input.occurs_precision)) throw new Error(`unknown occurs_precision: ${JSON.stringify(input.occurs_precision)}`);
   if (input.locked && actor !== 'user') throw new LockedItem('only the user can create locked (canon) items');
   if (input.source_type === 'subagent' && input.status && input.status !== 'tentative' && input.status !== 'candidate') {
     throw new Error('subagent-sourced items can only start as tentative or candidate');
@@ -238,6 +287,11 @@ export function createItem(db: Db, input: CreateItemInput, actor: Actor = 'compi
       version: 1,
       subject: input.subject ?? 'user',
       ...(input.category && { category: input.category }),
+      // Only set when given, so memory rows written without them stay byte-identical to pre-AG-1 rows (audit meta).
+      ...(agenda && { tier: 'agenda' as const }),
+      ...(input.occurs_from_ts != null && { occurs_from_ts: input.occurs_from_ts }),
+      ...(input.occurs_to_ts != null && { occurs_to_ts: input.occurs_to_ts }),
+      ...(input.occurs_precision != null && { occurs_precision: input.occurs_precision }),
     };
     const cols = Object.keys(row) as (keyof ItemRow)[];
     db.prepare(`INSERT INTO items (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(

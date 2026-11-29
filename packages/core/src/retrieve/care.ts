@@ -55,7 +55,7 @@ function balanced(rows: ItemRow[]): ItemRow[] {
 
 export function selectCare(db: Db, principal: Principal, now: number, budget = CARE_BUDGET, tz?: string): CareSelection {
   const forbidden = experienceForbiddenIds(db, true);
-  const rows = (db.prepare(`SELECT * FROM items WHERE status = 'confirmed' AND suppressed = 0 AND parent_id IS NULL
+  const rows = (db.prepare(`SELECT * FROM items WHERE tier = 'memory' AND status = 'confirmed' AND suppressed = 0 AND parent_id IS NULL
     AND (valid_to_ts IS NULL OR valid_to_ts > ?) AND (valid_from_ts IS NULL OR valid_from_ts <= ?)
     AND item_id NOT IN (SELECT item_id FROM rewrite_queue)
     ORDER BY (partition = 'self' AND locked = 1) DESC, importance DESC, evidence_count DESC, created_tick ASC`).all(now, now) as unknown as ItemRow[])

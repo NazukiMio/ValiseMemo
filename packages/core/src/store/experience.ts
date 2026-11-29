@@ -1,7 +1,7 @@
 import { type Db, setFlag } from './db.ts';
 import { forgetGeneration, FORGET_GENERATION } from './forget.ts';
 import type { RecordRow } from './records.ts';
-import { aliasesOf, type ItemRow } from './items.ts';
+import { aliasesOf, privacyFeeds, type ItemRow } from './items.ts';
 import { copiedFrom } from '../compile/content-keys.ts';
 import type { ExperienceSpan } from '../capture/experience.ts';
 
@@ -62,9 +62,9 @@ export function experienceRecordPrivacy(db: Db, record: ExperienceSource): 'open
       UNION ALL SELECT record_id, sensitivity, meta FROM records WHERE ? = 1 AND session_id = ? AND tick = ? AND source = 'user'
     ) SELECT
       EXISTS (SELECT 1 FROM turn_sources s JOIN item_evidence e USING (record_id) JOIN items i USING (item_id)
-        WHERE i.visibility = 'sealed' AND (? = 1 OR i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items))) AS sealed,
+        WHERE i.visibility = 'sealed' AND ${privacyFeeds('i')} AND (? = 1 OR i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items))) AS sealed,
       EXISTS (SELECT 1 FROM turn_sources s WHERE s.sensitivity = 'sensitive' OR (? = 1 AND json_extract(s.meta, '$.experience_private_injected') = 1)
-        OR EXISTS (SELECT 1 FROM item_evidence e JOIN items i USING (item_id) WHERE e.record_id = s.record_id AND i.visibility = 'private'
+        OR EXISTS (SELECT 1 FROM item_evidence e JOIN items i USING (item_id) WHERE e.record_id = s.record_id AND i.visibility = 'private' AND ${privacyFeeds('i')}
           AND (? = 1 OR i.item_id NOT IN (SELECT item_id FROM experience_forgotten_items)))
         OR (? = 1 AND EXISTS (SELECT 1 FROM injections i, json_each(i.item_ids) entry WHERE i.record_id = s.record_id
           AND json_extract(entry.value, '$.visibility') = 'private'))) AS protected`).get(

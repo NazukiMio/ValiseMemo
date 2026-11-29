@@ -188,7 +188,7 @@ function addStanding(
   const pool = (
     db
       .prepare(
-        `SELECT * FROM items WHERE kind IN ('directive', 'boundary') AND status = 'confirmed' AND importance >= 3
+        `SELECT * FROM items WHERE tier = 'memory' AND kind IN ('directive', 'boundary') AND status = 'confirmed' AND importance >= 3
            AND suppressed = 0 AND scope = 'global' AND (valid_to_ts IS NULL OR valid_to_ts >= ?)
            AND (valid_from_ts IS NULL OR valid_from_ts <= ?)
            AND item_id NOT IN (SELECT item_id FROM rewrite_queue)

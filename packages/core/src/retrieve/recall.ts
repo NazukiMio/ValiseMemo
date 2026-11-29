@@ -148,7 +148,7 @@ export function recall(db: Db, input: RecallInput): RecallResult {
   // Follow one link. An ineligible or forgotten predecessor cannot select an older version.
   const predecessorRow = anchor?.supersedes_id && !excluded.has(anchor.supersedes_id)
     ? db.prepare(
-      `SELECT * FROM items WHERE item_id = ? AND kind = 'fact' AND status = 'superseded'
+      `SELECT * FROM items WHERE item_id = ? AND tier = 'memory' AND kind = 'fact' AND status = 'superseded'
        AND suppressed = 0 AND parent_id IS NULL AND valid_to_ts <= ?
        AND (valid_from_ts IS NULL OR valid_from_ts <= valid_to_ts)
        AND ${REWRITE_FILTER} AND ${scopeFilterFor(scopes)}`,

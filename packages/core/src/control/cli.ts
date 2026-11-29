@@ -369,6 +369,9 @@ async function inspect(db: Db, storePath: string, io: CliIo, sub: string | undef
       if (it.parent_id) io.out(`  parent: ${it.parent_id}\n`);
       if (it.supersedes_id) io.out(`  supersedes: ${it.supersedes_id}\n`);
       if (it.valid_from_ts != null || it.valid_to_ts != null) io.out(`  valid: ${fmtTs(it.valid_from_ts)} .. ${fmtTs(it.valid_to_ts)}\n`);
+      // AG-1: agenda rows show when the thing happens.
+      if (it.tier === 'agenda') io.out('  tier: agenda (timeline; not injected)\n');
+      if (it.occurs_from_ts != null) io.out(`  occurs: ${fmtTs(it.occurs_from_ts)} .. ${fmtTs(it.occurs_to_ts)}   precision: ${it.occurs_precision ?? '-'}\n`);
       io.out(`  use_count: ${it.use_count}   last_used_tick: ${it.last_used_tick ?? '-'}   created_tick: ${it.created_tick}   updated: ${fmtTs(it.updated_ts)}\n`);
       if (d.queued) io.out(`  rewrite queue: ${d.queued.reason} (since ${fmtTs(d.queued.queued_ts)})\n`);
       io.out(`Evidence (${d.evidence.length}):\n`);
@@ -418,7 +421,7 @@ async function inspect(db: Db, storePath: string, io: CliIo, sub: string | undef
       // What a new session gets now: a stale snapshot is replaced by a deterministic render (M-fix-12).
       const frozen = frozenProfile(db);
       // Private items never enter the profile (06 §6.2); say so, so their absence is not mistaken for loss.
-      const privN = (db.prepare("SELECT count(*) n FROM items WHERE visibility = 'private' AND status IN ('candidate','tentative','confirmed','contested')").get() as { n: number }).n;
+      const privN = (db.prepare("SELECT count(*) n FROM items WHERE tier = 'memory' AND visibility = 'private' AND status IN ('candidate','tentative','confirmed','contested')").get() as { n: number }).n;
       const hint = () => privN && io.out(`${privN} private item${privN === 1 ? ' is' : 's are'} not in the profile; ${privN === 1 ? 'it is' : 'they are'} recalled on matching topics (inspect items --visibility private).\n`);
       if (frozen.snapshot_id === null && (frozen.profile || p.snapshot)) {
         io.out(`Deterministic render in use (no valid model-written snapshot; rebuild pending)  ${frozen.profileItemIds.length} item(s)\n`);
@@ -503,7 +506,7 @@ async function inspect(db: Db, storePath: string, io: CliIo, sub: string | undef
 }
 
 function itemLine(it: ItemSummary): string {
-  const flags = [it.visibility !== 'open' ? it.visibility : '', it.locked ? 'locked' : '', it.suppressed ? 'suppressed' : '', it.evidence_expired ? 'evidence expired' : ''].filter(Boolean);
+  const flags = [it.tier === 'agenda' ? 'agenda' : '', it.visibility !== 'open' ? it.visibility : '', it.locked ? 'locked' : '', it.suppressed ? 'suppressed' : '', it.evidence_expired ? 'evidence expired' : ''].filter(Boolean);
   return `${it.item_id}  ${it.partition}/${it.kind}  ${it.status}  imp ${it.importance}${flags.length ? `  [${flags.join(', ')}]` : ''}  ${it.gist}`;
 }
 

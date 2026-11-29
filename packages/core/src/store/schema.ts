@@ -372,4 +372,16 @@ CREATE TABLE people (
 ) STRICT;
 CREATE INDEX people_status ON people(status, mention_count DESC);
 `,
+  // AG-1: timeline tier (docs/13 §13.3). Agenda rows are dated events and plans kept apart from memory; occurs_* is
+  // when the thing happens (not when the information holds). createItem requires both dates and a precision on an
+  // agenda row. Existing rows become tier 'memory' with null occurs_*.
+  `
+ALTER TABLE items ADD COLUMN tier TEXT NOT NULL DEFAULT 'memory' CHECK (tier IN ('memory', 'agenda'));
+ALTER TABLE items ADD COLUMN occurs_from_ts INTEGER;
+ALTER TABLE items ADD COLUMN occurs_to_ts INTEGER
+  CHECK (occurs_to_ts IS NULL OR occurs_from_ts IS NULL OR occurs_from_ts <= occurs_to_ts);
+ALTER TABLE items ADD COLUMN occurs_precision TEXT
+  CHECK (occurs_precision IS NULL OR occurs_precision IN ('day', 'weekend', 'week', 'month', 'season', 'year', 'approx'));
+CREATE INDEX items_agenda_occurs ON items(occurs_from_ts, occurs_to_ts) WHERE tier = 'agenda';
+`,
 ];

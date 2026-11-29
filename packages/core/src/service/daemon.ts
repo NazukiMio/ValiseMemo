@@ -10,7 +10,7 @@ import { openStore, type Db } from '../store/db.ts';
 import { setAuditAnnotation } from '../store/audit.ts';
 import { MemoryService } from './api.ts';
 import { BatchDriver, compileRoute, localRegistration, resolvePassRoutes } from './batch-compile.ts';
-import { effectiveCues, effectivePrivateCues, effectiveUse, loadServiceConfig, SERVICE_DEFAULTS, type ServiceConfig } from './config.ts';
+import { effectiveCues, effectiveAgenda, effectivePrivateCues, effectiveUse, loadServiceConfig, SERVICE_DEFAULTS, type ServiceConfig } from './config.ts';
 import { ensureSocketDir, lockPathFor, serviceBuildId, socketPathFor } from './paths.ts';
 import { EmbedSidecar } from './embed-sidecar.ts';
 import { RerankSidecar } from './rerank-sidecar.ts';
@@ -179,12 +179,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon | 
     return new BatchDriver(db, {
       route: routes.compile,
       cueRoute: routes.cue,
+      agendaRoute: routes.agenda,
       useRoute: routes.use,
       retrieveConfig: service.retrieveConfig(agent),
       minTurns: c.compile_min_turns ?? SERVICE_DEFAULTS.compile_min_turns,
       // BETA-1: cues are on by default (open items only on a cloud route); `compile.cues: false` turns them off.
       cues: effectiveCues(c),
       ...(effectivePrivateCues(c) && { privateCues: true }),
+      ...(effectiveAgenda(c) && { agenda: true }),
       // USE-2: the use pass is on by default; `compile.use: false` turns it off.
       use: effectiveUse(c),
       ...(opts.fetchImpl && { fetchImpl: opts.fetchImpl }),

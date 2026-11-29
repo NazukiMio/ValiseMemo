@@ -164,3 +164,4 @@ test('a keyless route sends no Authorization header; a keyed one sends the key f
   assert.equal(seen[0], null);
   assert.equal(seen[1], `Bearer ${ENV.TEST_COMPILE_KEY}`);
 });
+

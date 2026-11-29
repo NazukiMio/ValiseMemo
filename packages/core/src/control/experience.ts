@@ -15,7 +15,7 @@ import { type Db, newId, setFlag, truncateWal, tx } from '../store/db.ts';
 import { createHash } from 'node:crypto';
 import { experienceHasMarkedSource, experienceRecordPrivacy, experienceVisibleRecordText, invalidateExperienceInjections, invalidateExperienceProfiles, isExperienceForgotten } from '../store/experience.ts';
 import type { ForgetResult } from '../store/forget.ts';
-import { addEvidence, aliasesOf, createItem, getItem, GIST_MAX_RAW_CHARS, gistFits, isInjectable, PENDING_REWRITE, setStatus, supersede, updateItem, type CreateItemInput, type ItemRow, type Kind } from '../store/items.ts';
+import { addEvidence, aliasesOf, createItem, getItem, GIST_MAX_RAW_CHARS, gistFits, feedsPrivacy, isAgenda, isInjectable, PENDING_REWRITE, setStatus, supersede, updateItem, type CreateItemInput, type ItemRow, type Kind } from '../store/items.ts';
 import { getRecord, type RecordRow } from '../store/records.ts';
 import { executeForget, previewForget, type ForgetPreview } from './forget.ts';
 import { applyLogicalForget, experienceLineage, lineageSources } from './experience-forget.ts';
@@ -447,7 +447,7 @@ export function lookupExperience(db: Db, access: ExperienceAccess, input: Experi
           if (secrecyRequested([experienceVisibleRecordText(db, record)]) &&
             (live.config.model_location !== 'local' || !live.personal.authorized || (!input.handle && (!query || !includesTopic(normalize(live.personal.topic), normalize(query)))))) return false;
           return (itemRows.all(record.record_id) as unknown as ItemRow[])
-            .filter((item) => !isExperienceForgotten(db, item.item_id))
+            .filter((item) => !isExperienceForgotten(db, item.item_id) && feedsPrivacy(item))
             .every((item) => item.status !== 'candidate' && canAccessItem(db, live, item));
         },
       },
@@ -516,10 +516,23 @@ export function forgetExperience(db: Db, access: ExperienceAccess, input: Experi
     const active = permitted.filter((item) => currentItem(item, live.record.ts));
     const historical = permitted.filter((item) => item.status === 'archived' || item.status === 'superseded');
     const direct = access.handles?.resolve(target);
+    // AG-1: the target resolves among memory rows as before (agenda rows must not make it ambiguous); a topic
+    // forget also takes every current agenda entry on that topic.
+    const memory = (list: ItemRow[]) => list.filter((item) => !isAgenda(item));
     const matched = (direct ? resolveTarget(permitted, target, evidence, access, live) :
-      resolveTarget(active, target, evidence, access, live) ?? resolveTarget(historical, target, evidence, access, live));
-    if (!matched) return { status: 'clarify' };
-    const lineage = experienceLineage(db, matched.item_id);
+      resolveTarget(memory(active), target, evidence, access, live) ?? resolveTarget(memory(historical), target, evidence, access, live));
+    const agendaHits = direct || !includesTopic(normalize(evidence), normalize(target)) ? []
+      : active.filter((item) => isAgenda(item) && matchesTopic(target, item, live.config));
+    if (!matched && !agendaHits.length) return { status: 'clarify' };
+    // A memory item forgotten by handle or topic also takes the current agenda rows that cite its source records
+    // (origin or supports), so the timeline copy of the same sentence does not stay behind.
+    const memoryLineage = matched ? experienceLineage(db, matched.item_id) : [];
+    const citing = new Set((db.prepare(`SELECT DISTINCT e2.item_id FROM item_evidence e1 JOIN item_evidence e2 ON e2.record_id = e1.record_id
+      WHERE e1.item_id IN (SELECT value FROM json_each(?)) AND e1.relation IN ('origin', 'supports') AND e2.relation IN ('origin', 'supports')`)
+      .all(JSON.stringify(memoryLineage.map((item) => item.item_id))) as { item_id: string }[]).map((row) => row.item_id));
+    const sameSource = active.filter((item) => isAgenda(item) && citing.has(item.item_id));
+    const lineage = [...new Map([...memoryLineage, ...[...agendaHits, ...sameSource].flatMap((hit) => experienceLineage(db, hit.item_id))]
+      .map((item) => [item.item_id, item])).values()];
     const itemIds = lineage.map((item) => item.item_id);
     const sources = lineageSources(db, itemIds);
     if (lineage.some((item) => !live.scopes.has(item.scope)) || sources.some((row) => !live.sessions.has(row.session_id))) return { status: 'denied' };

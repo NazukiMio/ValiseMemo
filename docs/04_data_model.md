@@ -81,6 +81,10 @@ CREATE TABLE items (
     supersedes_id  TEXT REFERENCES items(item_id),  -- 本条取代了哪条旧记忆
     valid_from_ts  INTEGER,
     valid_to_ts    INTEGER,          -- 有效期截止（被取代的时间，或计划、事实本身的截止）；早于当前时间即已过时
+    tier           TEXT NOT NULL DEFAULT 'memory',  -- memory | agenda（时间线条目，见 13 章；不进画像与常规召回）
+    occurs_from_ts INTEGER,          -- 时间线：事情发生的起止（含当天），不是信息成立的时间
+    occurs_to_ts   INTEGER,
+    occurs_precision TEXT,           -- day | weekend | week | month | season | year | approx
     suppressed     INTEGER NOT NULL DEFAULT 0,      -- 1：用户说过"别再提"，不主动注入
     locked         INTEGER NOT NULL DEFAULT 0,      -- 1：用户编排的正典内容，编译不得修改，只有用户能改
     evidence_count INTEGER NOT NULL DEFAULT 1,

@@ -407,3 +407,36 @@ test('Hermes unchanged: recall over a store without cue rows is identical with t
   assert.equal((db.prepare('SELECT count(*) n FROM item_cues').get() as { n: number }).n, 0);
   assert.equal(run(), before);
 });
+
+test('AG-1c driver: with compile.agenda one agenda call follows the batch on the cue route; the experience request is unchanged; a failure never touches the compile', async () => {
+  for (const mode of ['off', 'ok', 'http'] as const) {
+    const { db } = freshStore();
+    seedTurns(db);
+    const calls = { compile: 0, cue: 0, agenda: 0 };
+    const systems: string[] = [];
+    const fetchImpl = (async (_u: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init!.body));
+      const system = String(body.messages[0].content);
+      const user = String(body.messages[1].content);
+      if (system.startsWith('Below is a numbered list')) { calls.cue++; return ok({ items: [] }); }
+      if (system.startsWith('Keep a timeline')) {
+        calls.agenda++;
+        if (mode === 'http') return new Response('err', { status: 503 });
+        const rec = (JSON.parse(user) as { records: { record_id: string; source: string }[] }).records.find((r) => r.source === 'user')!;
+        return ok({ agenda: [{ id: 'a1', op: 'add', kind: 'plan', gist: '周二晚上去攀岩', occurs_from: '2026-09-22', occurs_precision: 'day', evidence: [{ record_id: rec.record_id, quote: '我每周二晚上去攀岩' }] }] });
+      }
+      calls.compile++;
+      systems.push(system);
+      return ok(compileReply(user));
+    }) as typeof fetch;
+    const d = new BatchDriver(db, { route: route(), retrieveConfig: {}, minTurns: 1, fetchImpl, setTimer: () => ({ cancel() {} }), ...(mode !== 'off' && { agenda: true }) });
+    await d.runNow(true);
+    assert.equal(calls.compile, 1, mode);
+    assert.ok(!systems[0]!.includes('agenda'), 'the experience prompt is the same with the flag on');
+    assert.equal(calls.agenda, mode === 'off' ? 0 : 1, mode);
+    assert.equal((db.prepare("SELECT count(*) n FROM items WHERE tier = 'memory' AND status = 'confirmed'").get() as { n: number }).n, 2, `${mode}: memory kept`);
+    assert.equal((db.prepare("SELECT count(*) n FROM items WHERE tier = 'agenda'").get() as { n: number }).n, mode === 'ok' ? 1 : 0, mode);
+    assert.notEqual(JSON.parse(getFlag(db, 'service_compile_state')!).state, 'failed', mode);
+    if (mode === 'http') assert.equal(JSON.parse(getFlag(db, 'agenda_pass_state')!).state, 'failed');
+  }
+});

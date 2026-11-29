@@ -191,6 +191,15 @@ function purge(db: Db, recordIdsIn: string[], forcedItemIds: string[], actor: Ac
     db, recordIds, new Set([...toDelete, ...queue.keys()]), opts.sweepDfMax ?? DEFAULT_SWEEP_DF_MAX,
   );
   for (const h of sweepHits) queue.set(h.item_id, isLocked(h.item_id) ? 'forget_locked' : 'forget');
+  // AG-1c: an agenda row is never rebuilt by the experience compile (it never sees agenda rows), so a forget that
+  // would queue one for a rewrite deletes it instead. The surviving records stay in the archive.
+  const agendaRow = db.prepare("SELECT 1 FROM items WHERE item_id = ? AND tier = 'agenda'");
+  for (const [id, reason] of [...queue]) {
+    if (reason === 'forget' && agendaRow.get(id)) {
+      queue.delete(id);
+      toDelete.add(id);
+    }
+  }
 
   const deleted = [...toDelete];
   const tainted = new Set([...toDelete, ...queue.keys()]);
@@ -466,14 +475,16 @@ function dropRawCopies(
 }
 
 /**
- * The compile watermark (compile/compile.ts) is a records rowid. SQLite can hand the highest rowid out again
- * after it is deleted, so a new record could hide below the watermark. Pull it down to the highest rowid left.
+ * The compile watermarks (the experience compile's and, AG-1c, the agenda pass's) are records rowids. SQLite can hand
+ * the highest rowid out again after it is deleted, so a new record could hide below a watermark. Pull each one down
+ * to the highest rowid left.
  */
 function clampWatermark(db: Db): void {
-  const mark = Number(getFlag(db, 'compiled_through_rowid') ?? 0);
-  if (!mark) return;
   const max = (db.prepare('SELECT coalesce(max(rowid), 0) m FROM records').get() as { m: number }).m;
-  if (max < mark) setFlag(db, 'compiled_through_rowid', String(max));
+  for (const flag of ['compiled_through_rowid', 'agenda_through_rowid']) {
+    const mark = Number(getFlag(db, flag) ?? 0);
+    if (mark && max < mark) setFlag(db, flag, String(max));
+  }
 }
 
 const CHUNK = 500;

@@ -4,6 +4,7 @@
 // test/service/batch-compile.test.ts pins the values.
 // `prepareExperienceBatch` / `applyExperienceBatch` (compile/experience.ts) are used unchanged.
 
+import { recordAgendaPass, runAgendaPass, type AgendaPassResult } from '../compile/agenda.ts';
 import { applyExperienceBatch, pendingExperienceUserTurns, prepareExperienceBatch, skipExperienceTurn, type PreparedExperienceBatch } from '../compile/experience.ts';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -40,6 +41,8 @@ export interface PassRoutes {
   compile: CompileRoute | null;
   cue: CompileRoute | null;
   use: CompileRoute | null;
+  /** AG-1c: the agenda pass (the cue route unless `agenda_route` overrides it). */
+  agenda: CompileRoute | null;
 }
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
@@ -177,13 +180,14 @@ function mergePassOverride(base: CompileRouteConfig, over?: PassRouteOverride): 
 }
 
 /** Resolved pass config (`compile`, `cue`, or `use`) applying two-tier defaults and per-pass overrides (P0-1). */
-export function passConfigFor(cfg: CompileRouteConfig | undefined, pass: 'compile' | 'cue' | 'use'): CompileRouteConfig {
+export function passConfigFor(cfg: CompileRouteConfig | undefined, pass: 'compile' | 'cue' | 'use' | 'agenda'): CompileRouteConfig {
   const base = cfg ?? {};
   if (pass === 'compile') return { ...base, reasoning_effort: base.reasoning_effort ?? DEFAULT_COMPILE_EFFORT };
-  const passOver = pass === 'cue' ? base.cue_route : base.use_route;
-  const shortEffort = pass === 'cue' ? base.cue_reasoning_effort : base.use_reasoning_effort;
-  const merged = mergePassOverride(mergePassOverride(base, base.aux), passOver);
-  merged.reasoning_effort = shortEffort ?? passOver?.reasoning_effort ?? base.aux?.reasoning_effort ?? DEFAULT_AUX_EFFORT;
+  const passOver = pass === 'use' ? base.use_route : base.cue_route;
+  const shortEffort = pass === 'use' ? base.use_reasoning_effort : base.cue_reasoning_effort;
+  // The agenda pass follows the cue route and effort, then its own override on top.
+  const merged = mergePassOverride(mergePassOverride(mergePassOverride(base, base.aux), passOver), pass === 'agenda' ? base.agenda_route : undefined);
+  merged.reasoning_effort = (pass === 'agenda' ? base.agenda_route?.reasoning_effort : undefined) ?? shortEffort ?? passOver?.reasoning_effort ?? base.aux?.reasoning_effort ?? DEFAULT_AUX_EFFORT;
   return merged;
 }
 
@@ -201,11 +205,12 @@ export function resolvePassRoutes(
 ): PassRoutes {
   validateCompileRoute(cfg);
   const compile = compileRoute(cfg, env, registeredLocal);
-  if (!compile) return { compile: null, cue: null, use: null };
+  if (!compile) return { compile: null, cue: null, use: null, agenda: null };
   return {
     compile,
     cue: compileRoute(passConfigFor(cfg, 'cue'), env, registeredLocal),
     use: compileRoute(passConfigFor(cfg, 'use'), env, registeredLocal),
+    agenda: compileRoute(passConfigFor(cfg, 'agenda'), env, registeredLocal),
   };
 }
 
@@ -311,6 +316,8 @@ export interface BatchDriverOptions {
   route: CompileRoute | null;
   /** Tier-2 overrides for `cue` and `use`; omitted derives from `route` with `reasoning_effort: null` (`none`). */
   cueRoute?: CompileRoute | null;
+  /** AG-1c: the agenda pass route (default: the cue route). */
+  agendaRoute?: CompileRoute | null;
   useRoute?: CompileRoute | null;
   retrieveConfig: Partial<RetrieveConfig>;
   minTurns: number;
@@ -322,6 +329,10 @@ export interface BatchDriverOptions {
   cues?: boolean;
   /** Opt-in private item cues on non-strict cloud routes (`compile.private_cues`). */
   privateCues?: boolean;
+  /** AG-1c: an agenda pass after each successful batch (`compile.agenda`, default off). */
+  agenda?: boolean;
+  /** Called after every agenda pass that did work (tests, the lab runner). */
+  onAgendaPass?: (result: AgendaPassResult) => void;
   /** Called after every cue pass that did work (tests, the lab runner). */
   onCuePass?: (result: CuePassResult) => void;
   /** USE-1: one use call after each successful batch (`compile.use`, default off). */
@@ -377,6 +388,23 @@ export class BatchDriver {
 
   #compileConfig(): Partial<RetrieveConfig> {
     return { ...this.#o.retrieveConfig, model_location: this.#o.route?.location ?? 'cloud' };
+  }
+
+  /**
+   * AG-1c: the agenda pass. Never throws, never touches the compile state or memory rows; a failure leaves the
+   * records for a later pass (fail-open). Returns whether records remain after a pass that did not fail.
+   */
+  async #agendaPass(route: CompileRoute | null): Promise<boolean> {
+    if (!this.#o.agenda || !route) return false;
+    const strict = this.#compileConfig().privacy_mode === 'strict';
+    const result = await runAgendaPass(this.#db, { location: route.location, strict }, async (request) => {
+      let usage: Record<string, number> | undefined;
+      const reply = await compileJson(route, request, this.#o.fetchImpl, (d) => { usage = d.usage as Record<string, number> | undefined; });
+      return { reply, ...(usage && { usage }) };
+    }, { config: this.#compileConfig() });
+    recordAgendaPass(this.#db, result);
+    if (result.state !== 'idle') this.#o.onAgendaPass?.(result);
+    return result.state === 'ok' && result.remaining > 0;
   }
 
   /**
@@ -481,6 +509,7 @@ export class BatchDriver {
     const route = this.#o.route!;
     const cueRoute = this.#o.cueRoute !== undefined ? this.#o.cueRoute : (route ? { ...route, reasoning_effort: null } : null);
     const useRoute = this.#o.useRoute !== undefined ? this.#o.useRoute : (route ? { ...route, reasoning_effort: null } : null);
+    const agendaRoute = this.#o.agendaRoute !== undefined ? this.#o.agendaRoute : cueRoute;
     this.#timer = null;
     const force = this.#force;
     this.#force = false;
@@ -517,6 +546,7 @@ export class BatchDriver {
           advance = true;
           // After the batch is committed: a failure here leaves the compile result as it is.
           await this.#cuePass(cueRoute);
+          await this.#agendaPass(agendaRoute);
           await this.#usePass(useRoute);
         }
         if (!request) {
@@ -524,6 +554,7 @@ export class BatchDriver {
           // Nothing to compile: an idle pass lets a store that predates cues (or had failures) catch up, one pass
           // per arm, re-armed after the route delay while due items remain.
           cueMore = await this.#cuePass(cueRoute);
+          cueMore = (await this.#agendaPass(agendaRoute)) || cueMore;
         }
       } catch (exc) {
         const records = this.#pending?.records ?? [];

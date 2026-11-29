@@ -43,6 +43,8 @@ export interface CompileRouteConfig {
   cues?: boolean;
   /** Opt-in: generate write-time cues for private items on non-strict cloud routes. */
   private_cues?: boolean;
+  /** AG-1c (docs/13): a separate agenda pass after each batch records dated events and plans as agenda rows. Default false. */
+  agenda?: boolean;
   /** USE-1/USE-2: one use call after each successful batch. Default true; false turns it off. */
   use?: boolean;
   /** Tier-2 default override for lightweight auxiliary passes (`cue` and `use`, default effort `none`). */
@@ -51,6 +53,8 @@ export interface CompileRouteConfig {
   cue_route?: PassRouteOverride;
   /** Fine-grained override for the `use` pass (wins over `aux`). */
   use_route?: PassRouteOverride;
+  /** AG-1c: override for the agenda pass (wins over `cue_route`, which it follows by default, and `aux`). */
+  agenda_route?: PassRouteOverride;
   /** Shorthand to set `cue` pass reasoning effort (`none` by default). */
   cue_reasoning_effort?: ReasoningEffort;
   /** Shorthand to set `use` pass reasoning effort (`none` by default). */
@@ -97,10 +101,12 @@ export function validateCompileRoute(c: unknown, where = 'compile'): void {
   const cues = cfg.cues;
   if (cues !== undefined && typeof cues !== 'boolean') throw new Error(`${where}.cues: must be true or false, got ${JSON.stringify(cues)}`);
   if (cfg.private_cues !== undefined && typeof cfg.private_cues !== 'boolean') throw new Error(`${where}.private_cues: must be true or false, got ${JSON.stringify(cfg.private_cues)}`);
+  if (cfg.agenda !== undefined && typeof cfg.agenda !== 'boolean') throw new Error(`${where}.agenda: must be true or false, got ${JSON.stringify(cfg.agenda)}`);
   const use = cfg.use;
   if (use !== undefined && typeof use !== 'boolean') throw new Error(`${where}.use: must be true or false, got ${JSON.stringify(use)}`);
   validatePassOverride(cfg.aux, `${where}.aux`);
   validatePassOverride(cfg.cue_route, `${where}.cue_route`);
+  validatePassOverride(cfg.agenda_route, `${where}.agenda_route`);
   validatePassOverride(cfg.use_route, `${where}.use_route`);
 }
 
@@ -264,6 +270,11 @@ export function effectiveCues(cfg: ServiceConfig): boolean {
 /** Opt-in private cues on non-strict cloud compile routes. */
 export function effectivePrivateCues(cfg: ServiceConfig): boolean {
   return cfg.compile?.private_cues === true;
+}
+
+/** AG-1c: the agenda pass after each experience batch, opt-in (`compile.agenda`). */
+export function effectiveAgenda(cfg: ServiceConfig): boolean {
+  return cfg.compile?.agenda === true;
 }
 
 /** The use pass runs when the preset or an explicit `compile.use` says so. */

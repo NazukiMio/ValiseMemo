@@ -70,6 +70,11 @@ export interface AuditItemView {
   locked: boolean;
   suppressed: boolean;
   in_notebook: boolean;
+  /** AG-1: 'agenda' rows are dated events and plans, never injected in AG-1. */
+  tier: 'memory' | 'agenda';
+  occurs_from_ts: number | null;
+  occurs_to_ts: number | null;
+  occurs_precision: string | null;
   valid_from_ts: number | null;
   valid_to_ts: number | null;
   created_tick: number;
@@ -209,7 +214,9 @@ export interface AuditSnapshot {
     }[];
     counts: {
       items_total: number;
+      /** Memory-tier active items (AG-1); agenda rows are counted in agenda_active. */
       items_active: number;
+      agenda_active: number;
       by_visibility: { open: number; private: number; sealed: number };
       by_status: Record<string, number>;
       people_total: number;
@@ -471,10 +478,13 @@ export function buildAuditSnapshot(db: Db, storePath: string, opts: AuditSnapsho
     itemsTotal += r.n;
   }
   const activeVisRows = db
-    .prepare(`SELECT visibility, count(*) AS n FROM items WHERE status IN ('candidate','tentative','confirmed','contested') GROUP BY visibility`)
+    .prepare(`SELECT visibility, count(*) AS n FROM items WHERE tier = 'memory' AND status IN ('candidate','tentative','confirmed','contested') GROUP BY visibility`)
     .all() as { visibility: Visibility; n: number }[];
   const byVisibility = { open: 0, private: 0, sealed: 0 };
   let itemsActive = 0;
+  // AG-1: agenda rows are counted apart; by_visibility and items_active stay memory-tier (the resident profile's pool).
+  const agendaActive = (db.prepare(`SELECT count(*) AS n FROM items WHERE tier = 'agenda' AND status IN ('candidate','tentative','confirmed','contested')`)
+    .get() as { n: number }).n;
   for (const r of activeVisRows) {
     if (r.visibility in byVisibility) byVisibility[r.visibility] = r.n;
     itemsActive += r.n;
@@ -527,7 +537,7 @@ export function buildAuditSnapshot(db: Db, storePath: string, opts: AuditSnapsho
   const indexEligibleIds = new Set(indexEligiblePeople(db).map((p) => p.person_id));
   const personItemStmt = db.prepare(
     `SELECT item_id, kind, status, visibility, importance, gist, condition
-     FROM items WHERE subject = ? AND status NOT IN ('archived', 'superseded')
+     FROM items WHERE tier = 'memory' AND subject = ? AND status NOT IN ('archived', 'superseded')
      ORDER BY importance DESC, rowid DESC LIMIT 20`,
   );
   const people: AuditPersonCard[] = peopleRows.map((p) => {
@@ -595,6 +605,10 @@ export function buildAuditSnapshot(db: Db, storePath: string, opts: AuditSnapsho
       locked: r.locked === 1,
       suppressed: r.suppressed === 1,
       in_notebook: r.in_notebook === 1,
+      tier: r.tier ?? 'memory',
+      occurs_from_ts: r.occurs_from_ts ?? null,
+      occurs_to_ts: r.occurs_to_ts ?? null,
+      occurs_precision: r.occurs_precision ?? null,
       valid_from_ts: r.valid_from_ts,
       valid_to_ts: r.valid_to_ts,
       created_tick: r.created_tick,
@@ -677,6 +691,7 @@ export function buildAuditSnapshot(db: Db, storePath: string, opts: AuditSnapsho
       counts: {
         items_total: itemsTotal,
         items_active: itemsActive,
+        agenda_active: agendaActive,
         by_visibility: byVisibility,
         by_status: byStatus,
         people_total: peopleRows.length,
@@ -1232,6 +1247,7 @@ export function renderDashboardHtml(snapshot: AuditSnapshot, opts: RenderDashboa
         meta.appendChild(badge(it.status));
         if (it.locked) { meta.appendChild(document.createTextNode(' ')); meta.appendChild(badge('locked', 'warn')); }
         if (it.in_notebook) { meta.appendChild(document.createTextNode(' ')); meta.appendChild(badge('notebook', 'bad')); }
+        if (it.tier === 'agenda') { meta.appendChild(document.createTextNode(' ')); meta.appendChild(badge('agenda', 'warn')); }
         var gistText = it.gist + (it.condition ? ' | if: ' + it.condition : '');
         return [
           el('span', 'mono', it.item_id),

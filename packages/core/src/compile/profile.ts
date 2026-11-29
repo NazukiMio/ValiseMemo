@@ -18,7 +18,7 @@ export const PROFILE_DIRTY = 'profile_dirty';
 export const DEFAULT_PROFILE_BUDGET = 2000;
 
 /** SQL condition on `items` for profile eligibility; two `?` parameters: now (unix seconds). */
-const ELIGIBLE = `status = 'confirmed' AND suppressed = 0 AND parent_id IS NULL
+const ELIGIBLE = `tier = 'memory' AND status = 'confirmed' AND suppressed = 0 AND parent_id IS NULL
   AND partition <> 'relation' AND subject = 'user'
   AND (valid_from_ts IS NULL OR valid_from_ts <= ?)
   AND (valid_to_ts IS NULL OR valid_to_ts > ?) AND item_id NOT IN (SELECT item_id FROM rewrite_queue)`;

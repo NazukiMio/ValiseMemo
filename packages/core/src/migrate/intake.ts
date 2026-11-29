@@ -51,7 +51,7 @@ const keys = (t: string) => new Set([...contentKeys(t)].filter(isContentKey));
 const VALUE_KEY = /[0-9一二三四五六七八九十两半周日天年月号点]/;
 
 function currentItems(db: Db): Pick<ItemRow, 'item_id' | 'gist' | 'detail' | 'condition'>[] {
-  return db.prepare(`SELECT item_id, gist, detail, condition FROM items WHERE status IN ('confirmed', 'tentative') AND suppressed = 0
+  return db.prepare(`SELECT item_id, gist, detail, condition FROM items WHERE tier = 'memory' AND status IN ('confirmed', 'tentative') AND suppressed = 0
     AND item_id NOT IN (SELECT item_id FROM experience_forgotten_items)`).all() as unknown as Pick<ItemRow, 'item_id' | 'gist' | 'detail' | 'condition'>[];
 }
 
