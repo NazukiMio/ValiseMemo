@@ -602,7 +602,13 @@ function applyRewrites(db: Db, input: unknown, prepared: ExperienceBatchRewrite[
   return rewritten;
 }
 
-export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, reply: unknown): ExperienceBatchResult {
+/**
+ * `route.provider` (AG-3 round 2): the compile route's provider (the endpoint host), written content-free into the
+ * experience_batch audit row with the record ids sent and the item ids created, so the agenda pass can tell which
+ * records this batch sent to which provider (compile/agenda.ts). Callers that do not pass it leave those records
+ * withheld from a cloud agenda pass.
+ */
+export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, reply: unknown, route: { provider?: string } = {}): ExperienceBatchResult {
   return tx(db, () => {
     const fresh = prepare(db, prepared, prepared.to);
     if (!fresh || fresh.fingerprint !== prepared.fingerprint) throw new StaleExperienceBatch('experience inputs changed');
@@ -859,6 +865,8 @@ export function applyExperienceBatch(db: Db, prepared: PreparedExperienceBatch, 
     audit(db, 'compiler', 'experience_batch', 'compile', undefined, {
       // USE-2: the route location, so the use pass can tell which records went to a cloud route (content-free).
       from_rowid: fresh.from, to_rowid: to, location: config.model_location, records: records.length, created: created.size, superseded: superseded.length, rewritten: rewritten.length, fallbacks,
+      // AG-3 round 2: ids only (content-free), for the agenda pass's same-batch, same-provider rule.
+      sent: records.map((r) => r.record_id), created_ids: [...created.values()].map((i) => i.item_id), ...(route.provider && { provider: route.provider }),
       ...(Object.values(faithful).some(Boolean) && { faithful }),
     });
     return { created: [...created.values()].map((i) => i.item_id), superseded, rewritten, snapshot_id, watermark: to, fallbacks, faithful };

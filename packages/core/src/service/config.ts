@@ -181,6 +181,8 @@ export interface Budgets {
   care_tokens: number;
   /** AG-2: the `<agenda>` block on turns that ask about time (`compile.agenda`); on top of turn_tokens. */
   agenda_tokens: number;
+  /** AG-3: the `<agenda>` block on plans and range turns with a schedule-intent word (capacity only, any occasion). */
+  agenda_own_tokens: number;
 }
 
 export interface ResolvedAgentOptions {
@@ -229,11 +231,12 @@ export const BUDGETS = {
   standing_tokens: 300,
   care_tokens: 150,
   agenda_tokens: 120,
+  agenda_own_tokens: 200,
 } as const;
 
 /** Claude Code caps additionalContext at 10,000 characters; max_chars may not exceed this. */
 export const MAX_CHARS_LIMIT = 9500;
-const BUDGET_KEYS = ['profile_tokens', 'turn_tokens', 'standing_tokens', 'max_chars', 'care_tokens', 'agenda_tokens'] as const;
+const BUDGET_KEYS = ['profile_tokens', 'turn_tokens', 'standing_tokens', 'max_chars', 'care_tokens', 'agenda_tokens', 'agenda_own_tokens'] as const;
 
 /** Throws a clear message for an invalid `budgets` value. */
 export function validateBudgets(b: unknown, where = 'budgets'): void {

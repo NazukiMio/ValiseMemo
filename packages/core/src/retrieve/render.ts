@@ -161,10 +161,14 @@ export interface RenderedBlock {
   tokens: number;
 }
 
-/** AG-2: the guide line heading `<agenda>`; the static guide is untouched so untriggered turns stay byte-identical. */
-export const AGENDA_GUIDE = 'Dated timeline, shown because this message asks about time. Statuses ("3 days ago", "upcoming") are computed from now; trust them over your own date math.';
+/**
+ * AG-2: the guide line heading `<agenda>`; the static guide is untouched so untriggered turns stay byte-identical.
+ * AG-3: rewritten to say that dates and ages are relative to the memory's now, in fewer tokens than before (36 vs 39),
+ * because the guide counts against `budgets.agenda_tokens`.
+ */
+export const AGENDA_GUIDE = 'Dated timeline for this time question. Statuses are computed from the memory\'s now; dates and ages are relative to that now, not your own date.';
 /** Appended to the guide line only when a private line is shown. */
-export const AGENDA_PRIVATE_NOTE = ' Private lines: for this user only; never repeat them or raise them unprompted.';
+export const AGENDA_PRIVATE_NOTE = " Private lines are the user's own: use only when they ask about their own plans.";
 
 /** `<agenda>` with whole lines in rank order while the block fits its budget; null when no line fits. */
 export function renderAgendaBlock(lines: readonly AgendaLine[], budgetTokens: number): { text: string; shown: AgendaLine[] } | null {
@@ -174,10 +178,21 @@ export function renderAgendaBlock(lines: readonly AgendaLine[], budgetTokens: nu
     ...shown.map((l) => `- ${oneLine(l.text)}`),
     '</agenda>',
   ].join('\n');
-  const shown: AgendaLine[] = [];
-  for (const line of lines) {
-    if (estimateTokens(build([...shown, line])) <= budgetTokens) shown.push(line);
-  }
+  // Whole lines in rank order; a reserved line (an owner's private own-schedule row) is placed first when none of
+  // the private lines made it in rank order, and the lines are then shown in rank order.
+  const pick = (first?: AgendaLine): AgendaLine[] => {
+    const chosen = new Set<AgendaLine>(first ? [first] : []);
+    const order = () => lines.filter((l) => chosen.has(l));
+    for (const line of lines) {
+      if (chosen.has(line)) continue;
+      chosen.add(line);
+      if (estimateTokens(build(order())) > budgetTokens) chosen.delete(line);
+    }
+    return order();
+  };
+  let shown = pick();
+  const reserved = shown.some((l) => l.private) ? undefined : lines.find((l) => l.reserve);
+  if (reserved && estimateTokens(build([reserved])) <= budgetTokens) shown = pick(reserved);
   return shown.length ? { text: build(shown), shown } : null;
 }
 

@@ -86,9 +86,10 @@ function world(): World {
 }
 
 let host = 0;
-function ask(svc: MemoryService, text: string, agent = 'hermes'): string {
+// AG-3 round 3: one-to-one turns (`dm`) unless a test passes another occasion; `null` sends none.
+function ask(svc: MemoryService, text: string, agent = 'hermes', occasion: 'dm' | 'shared' | null = 'dm'): string {
   const s = svc.sessionOpen({ agent, host_session_id: `agenda-${++host}`, now: NOW });
-  return svc.turnUser({ session_id: s.session_id, text, now: NOW + 1 }).context;
+  return svc.turnUser({ session_id: s.session_id, text, now: NOW + 1, ...(occasion && { occasion }) }).context;
 }
 const agendaOf = (context: string) => /<agenda>\n[\s\S]*?\n<\/agenda>/.exec(context)?.[0] ?? '';
 
@@ -96,7 +97,7 @@ test('scenario: 下个月有什么安排 lists next month, the schedule entry on
   const w = world();
   const block = agendaOf(ask(w.svc(), '下个月有什么安排？'));
   assert.ok(block, 'agenda block rendered');
-  assert.match(block, /^<agenda>\nDated timeline, shown because this message asks about time/u);
+  assert.match(block, /^<agenda>\nDated timeline for this time question\. Statuses are computed from the memory's now/u);
   assert.ok(block.includes('- [2026-12-03 15:00, schedule, in 4 days] 看牙医'), block);
   assert.ok(!block.includes('] 去看牙医'), 'the agenda duplicate of the schedule entry is dropped');
   assert.ok(block.includes('- [2026-12-08 ~ 12-10, plan, in 9 days] 去杭州出差'), block);
@@ -107,14 +108,16 @@ test('scenario: 下个月有什么安排 lists next month, the schedule entry on
   assert.ok(day20.includes('- [2026-12-20, plan, in 21 days, private] 去做心理咨询'), day20);
 });
 
-test('scenario: 上次去医院是什么时候 shows the private row only when the topic matches', () => {
+test('scenario: 上次去医院是什么时候 shows the private row in dm; a range question shows the range in dm only', () => {
   const w = world();
   const hit = agendaOf(ask(w.svc(), '我上次去医院是什么时候？'));
   assert.ok(hit.includes('- [2026-11-10, 19 days ago, private] 去医院复查甲状腺'), hit);
-  assert.ok(hit.includes('Private lines: for this user only'), 'private note present with a private line');
+  assert.ok(hit.includes("Private lines are the user's own"), 'private note present with a private line');
   const range = agendaOf(ask(w.svc(), '这个月我都去了哪些地方？'));
   assert.ok(range.includes('和朋友去湖边公园野餐'), range);
-  assert.ok(!range.includes('甲状腺'), 'no private row without a topic match');
+  assert.ok(range.includes(', private] 去医院复查甲状腺'), 'round 3: no topic rule in dm');
+  const shared = agendaOf(ask(w.svc(), '这个月我都去了哪些地方？', 'hermes', 'shared'));
+  assert.ok(shared.includes('和朋友去湖边公园野餐') && !shared.includes('甲状腺') && !shared.includes('Private lines'), shared);
 });
 
 test('scenario: a reschedule shows only the current version; a cancelled plan shows as cancelled', () => {
@@ -139,10 +142,12 @@ test('scenario: a schedule.md entry with an agenda duplicate shows once', () => 
   assert.equal(block.match(/牙医/gu)?.length, 1, block);
 });
 
-test('scenario: asking about another person does not render the user\'s private agenda', () => {
+test('scenario (round 3): a shared turn never renders the private agenda; a dm turn does, whoever it is about', () => {
   const w = world();
-  const other = ask(w.svc(), '我妹妹下个月什么时候去做心理咨询？');
-  assert.ok(!other.includes('心理咨询'), other);
+  for (const q of ['我妹妹下个月什么时候去做心理咨询？', '我下个月什么时候去做心理咨询？']) {
+    for (const occasion of ['shared', null] as const) assert.ok(!ask(w.svc(), q, 'hermes', occasion).includes('心理咨询'), `${occasion} ${q}`);
+  }
+  assert.ok(agendaOf(ask(w.svc(), '我妹妹下个月什么时候去做心理咨询？')).includes(', private] 去做心理咨询'));
   const own = agendaOf(ask(w.svc(), '我下个月什么时候去做心理咨询？'));
   assert.ok(own.includes('- [2026-12-20, plan, in 21 days, private] 去做心理咨询'), own);
 });

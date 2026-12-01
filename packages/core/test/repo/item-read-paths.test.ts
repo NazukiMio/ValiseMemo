@@ -16,7 +16,11 @@ const SRC = fileURLToPath(new URL('../../src/', import.meta.url));
 const REVIEWED: Record<string, [sites: number, filters: number]> = {
   // Agenda pass (AG-1c): the record withholding gate uses privacyFeeds; the supply, repeat check and target reads
   // are agenda-only on purpose.
-  'compile/agenda.ts': [4, 2],
+  // AG-3: the withheld check is two feed-filtered subqueries (hard reasons, private), and two memory-tier reads (the
+  // sent-to-location quote proof and the cited memory row's category).
+  // AG-3 round 4: + one privacy gate on purpose across tiers (a sealed item of any tier, forgotten included, withholds
+  // its record).
+  'compile/agenda.ts': [7, 4],
   // currentItems supply, person supply and F3 coverage exclude agenda rows; the record privacy gates (withheld
   // records, tool rows, rewrite shared check, source flags) use privacyFeeds; rewrite jobs are memory-only (a forget
   // deletes agenda rows instead of queueing them).
@@ -34,7 +38,9 @@ const REVIEWED: Record<string, [sites: number, filters: number]> = {
   // AG-2: the agenda scan reads agenda rows only, on purpose, behind the turn's privacy gate.
   'retrieve/agenda.ts': [1, 0],
   'retrieve/care.ts': [1, 1],
-  'retrieve/eligible.ts': [1, 1], // currentRecallRows: every recall channel, rerank, mesh, embeddings, cues, use pass.
+  // currentRecallRows: every recall channel, rerank, mesh, embeddings, cues, use pass. AG-3 round 4: + sealedSourceFree,
+  // a privacy gate across tiers on purpose (a row citing a record a sealed item cites is never read).
+  'retrieve/eligible.ts': [2, 1],
   'retrieve/recall.ts': [1, 1], // history predecessor.
   'service/api.ts': [1, 1], // handoff carry gate uses privacyFeeds.
   'service/turn.ts': [1, 1], // standing items.

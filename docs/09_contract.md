@@ -54,7 +54,7 @@ CLI / 库 ────┘                  └──> Laya 副进程（可选）
 ```ts
 session.open({ agent, host_session_id, now? })
   -> { session_id, context }          // 常驻画像 + 近期层续接
-turn.user({ session_id, text, now? })
+turn.user({ session_id, text, now?, occasion? })
   -> { context, injection_id }        // 采集 + 召回；没有可注入的内容时 context 为空字符串
 turn.tool({ session_id, tool_name, tool_input, now? })
   -> { context, injection_id }        // 只召回约束和偏好；多数情况为空
@@ -65,6 +65,7 @@ session.close({ session_id, reason })
 ```
 
 - **`agent`：**宿主或 agent 的名字，比如 `claude-code`、`hermes`，存为 `source_agent`。
+- **`occasion`：**宿主声明这一轮的场合，`dm`（只有用户本人和助理）或 `shared`（群聊、共享屏幕等）。不传、传错都按 `shared` 处理。目前只决定时间线和日程表给多少（13 §13.5）；Claude Code 插件传 `dm`，Hermes 只在命令行和 Telegram 私聊时传 `dm`。（AG-3，2026-11-30）
 - **对比：**现在的 `PreTurnInput` 有 15 个字段，宿主要懂会话切分、句柄、规则这些内部概念。新的 API 把这些全部收回服务端。
 
 Agent 可用的 MCP 工具只有三个，保持最少：

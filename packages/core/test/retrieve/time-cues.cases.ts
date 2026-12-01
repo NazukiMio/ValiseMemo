@@ -46,6 +46,21 @@ export const ZH_POSITIVE: ReadonlyArray<[string, Expected]> = [
   ['帮我看看下个月的行程', 'range'],
   ['我计划了什么旅行', 'plans'],
   ['我的日程是什么', 'plans'],
+  // AG-3: bare weekday and time of day, until, holidays.
+  ['周三下午我有什么事？', 'range'],
+  ['星期五晚上约了谁来着？', 'range'],
+  ['下周一上午要干嘛', 'range'],
+  ['上礼拜天早上我去哪了？', 'range'],
+  ['还有几天发工资？', 'when'],
+  ['离搬家还有多久', 'when'],
+  ['距离考试还有几天？', 'when'],
+  ['元旦有什么安排？', 'range'],
+  ['去年圣诞节我们去哪儿玩了？', 'range'],
+  ['国庆打算去哪？', 'range'],
+  // AG-3 round 2: the position rules still take these.
+  ['在周三我约了谁？', 'range'],
+  ['过圣诞有什么打算？', 'range'],
+  ['离过年还有几天？', 'when'],
 ];
 
 export const ZH_NEGATIVE: readonly string[] = [
@@ -111,6 +126,17 @@ export const ZH_NEGATIVE: readonly string[] = [
   '这阵子挺好的',
   '12号码是多少不重要',
   '我把计划写在本子上了',
+  // AG-3: new rules must not fire on these.
+  '圣诞快乐！',
+  '元旦快乐，新年好',
+  '我每周五都去健身',
+  '一周三天都在加班',
+  '国庆节真热闹',
+  '周三下午的阳光很好',
+  '还有很多事要做',
+  // AG-3 round 2: the acceptance reviewer's cue probe (a calendar word as a modifier, a distance, an arrival).
+  '圣诞老人是真的吗？', '万圣节服装怎么做？', '情人节礼物送什么好？', '国庆阅兵好看吗？', '跨年度预算怎么做？', '我喜欢圣诞节的气氛，你呢？',
+  '这几周一直很累，是不是该休息一下？', '三周一直在加班，正常吗？', '周三说他不来了，怎么办？', '距离北京还有多远？', '还有多久到？',
 ];
 
 export const EN_POSITIVE: ReadonlyArray<[string, Expected]> = [
@@ -156,6 +182,21 @@ export const EN_POSITIVE: ReadonlyArray<[string, Expected]> = [
   ['Since when have I been vegetarian?', 'when'],
   ['What did I do on the 12th?', 'range'],
   ['What do I have going on?', 'plans'],
+  // AG-3: contractions, coming weekday, weekday + time of day, until, abbreviated months, holidays.
+  ["When's my dentist appointment?", 'when'],
+  ['When’d I last see Sam?', 'when'],
+  ["What's on this coming Friday?", 'range'],
+  ['What did I do Friday night?', 'range'],
+  ['How many days until my trip?', 'when'],
+  // Round 2: en.until needs a counted unit, so "How long till the move?" is a known miss.
+  ['How many days till the move?', 'when'],
+  ["When's Mia's birthday party?", 'when'],
+  ['Any plans over Christmas?', 'range'],
+  ['What did I do back in Sept?', 'range'],
+  ['Where did we go in Oct?', 'range'],
+  ['What are my plans for Christmas?', 'range'],
+  ['What did I do last Thanksgiving?', 'range'],
+  ["Where was I on New Year's Eve?", 'range'],
 ];
 
 export const EN_NEGATIVE: readonly string[] = [
@@ -223,4 +264,15 @@ export const EN_NEGATIVE: readonly string[] = [
   'I wrote the plan in my notebook',
   'just in time',
   'once upon a time',
+  // AG-3: new rules must not fire on these.
+  'Merry Christmas!',
+  'Happy Halloween to you too',
+  'Friday night lights was a good show',
+  'Thanksgiving dinner was great.',
+  'I have days until the deadline, plenty of time',
+  'The Sept issue was nice',
+  // AG-3 round 2: the acceptance reviewer's cue probe.
+  'How do I decorate a Christmas tree?', 'Any good Halloween costume ideas?', "What's a good Sunday morning routine?",
+  'Is Thanksgiving turkey hard to cook?', 'How long until the pasta is done?', "When's the best time to plant tomatoes?",
+  "Did you see the photos in Jan's album?", 'Can I wait until Jan replies?',
 ];

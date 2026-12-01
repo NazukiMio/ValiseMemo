@@ -64,6 +64,8 @@ async function run(input, store) {
           session_id: handle,
           text: String(input.prompt ?? ''),
           dedupe_session: true,
+          // AG-3 round 3: a Claude Code session is one-to-one with its user.
+          occasion: 'dm',
         }, CALL_MS));
         break;
       case 'PreToolUse':

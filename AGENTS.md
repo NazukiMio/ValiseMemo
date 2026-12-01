@@ -21,6 +21,10 @@ Packages import each other by workspace name and core's named exports only (`@va
 - Design docs in `docs/` stay in Chinese.
 - User content can be in any language, mostly Chinese. Redaction, retrieval and rendering must handle it, with tests that use real Chinese sentences.
 
+## Math and code before prompts
+
+If counts, weights, thresholds or deterministic rules can do it, code does it. A model only does the step code cannot (for example, labelling a sentence's category or extracting a fact); deciding, ranking and learning stay in code. Use a prompt only after a measured run shows a clear capability gap in code, and cite that run (`docs/02 §2.3`, rule 9).
+
 ## Docs are human-only
 
 `docs/` never enters the product: no code reads it, resolves a path into it or ships it, and no prompt is built from it. `packages/core/test/repo/docs-isolation.test.ts` enforces this. Comments may cite a section (`docs/06 §6.2`).

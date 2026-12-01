@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -283,4 +283,24 @@ test('Claude Code UserPromptSubmit deduplicates repeated per-turn recalls and re
   }, env);
   assert.equal(turn3.code, 0, turn3.err);
   assert.match(JSON.parse(turn3.out).hookSpecificOutput.additionalContext, /玉渊潭公园/, 'recall should resume after PreCompact');
+});
+
+test('Claude Code UserPromptSubmit declares the dm occasion: a private timeline row shows, marked', async (t) => {
+  // AG-3 round 3: the agenda block shows private rows only on a host-declared dm turn.
+  const { data, store } = temp(t);
+  writeFileSync(join(data, 'valise.json'), JSON.stringify({ compile: { agenda: true } }));
+  const env = { CLAUDE_PLUGIN_DATA: data };
+  const start = await runHook({ ...fixture('session-start'), session_id: 'cc-dm' }, env);
+  assert.equal(start.code, 0, start.err);
+  const db = openStore(store);
+  const s = openSession(db, 'seed-dm');
+  const r = appendRecord(db, { session_id: s, role: 'user', source: 'user', content: '我要去做心理咨询。' });
+  const now = Math.floor(Date.now() / 1000);
+  createItem(db, { partition: 'user', kind: 'plan', tier: 'agenda', gist: '去做心理咨询', source_type: 'user_stated', status: 'confirmed', importance: 2,
+    visibility: 'private', category: 'health', occurs_from_ts: now + 86_400, occurs_to_ts: now + 86_400, occurs_precision: 'day', evidence: [r.record_id] });
+  db.close();
+  const turn = await runHook({ hook_event_name: 'UserPromptSubmit', session_id: 'cc-dm', prompt: '明天有什么安排？' }, env);
+  assert.equal(turn.code, 0, turn.err);
+  const ctx = JSON.parse(turn.out).hookSpecificOutput.additionalContext;
+  assert.match(ctx, /, private\] 去做心理咨询/, ctx);
 });

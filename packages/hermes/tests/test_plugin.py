@@ -181,6 +181,15 @@ class PluginTest(unittest.TestCase):
         hosts = {r[0] for r in self.rows("SELECT host_session_id FROM v2_sessions")}
         self.assertEqual(hosts, {f"telegram:{CHAT}:{USER}:tg-dm"})
 
+    def test_occasion_is_dm_for_cli_and_private_telegram_and_shared_otherwise(self):
+        # AG-3 round 3: the agenda block reads the host-declared occasion; anything not known to be private is shared.
+        self.assertEqual(vm._occasion(vm._Gate("cli", "")), "dm")
+        hs.telegram("tg-occ", 801, chat=CHAT, user=USER)
+        self.assertEqual(vm._occasion(vm._Gate(f"telegram:{CHAT}:{USER}", "801")), "dm")
+        hs.telegram("tg-occ-g", 802, chat=CHAT, user=USER, chat_type="group")
+        self.assertEqual(vm._occasion(vm._Gate(f"telegram:{CHAT}:{USER}", "802")), "shared")
+        self.assertEqual(vm._occasion(vm._Gate("other", "")), "shared")
+
     def test_owner_mismatch_turns_memory_off_with_one_warning(self):
         h = self.cli_session("cli-own")
         self.assertIsNotNone(h.turn("第一句"))

@@ -24,7 +24,8 @@ import { summarizeToolRecord } from '../compile/experience.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
 import { formatPersonIndexLine, indexEligiblePeople, isPersonItem, matchMentionedPeople } from '../store/people.ts';
 import { userIsSubject } from '../retrieve/experience-policy.ts';
-import { HandleMap, neutralizeTags, oneLine, renderMemoryBlock, STATIC_INSTRUCTIONS } from '../retrieve/render.ts';
+import { AGENDA_GUIDE, AGENDA_PRIVATE_NOTE, HandleMap, neutralizeTags, oneLine, renderMemoryBlock, STATIC_INSTRUCTIONS } from '../retrieve/render.ts';
+import { scanAgenda } from '../retrieve/agenda.ts';
 import { canRead, evaluate, type Principal } from '../iam/policy.ts';
 import { BUILTIN_ROLE_IDS, mainPrincipal, type MainPolicy } from '../iam/builtin.ts';
 import { principalFor } from '../iam/store.ts';
@@ -70,6 +71,11 @@ export interface TurnUserInput {
   context_tokens?: number; context_window?: number;
   /** Omit non-profile items already shown earlier in this session (until compaction). */
   dedupe_session?: boolean;
+  /**
+   * AG-3 round 3: where this turn happens, declared by the host. `dm`: one-to-one with the user; anything else,
+   * missing included, counts as `shared` (fail-closed). Only the <agenda> block reads it.
+   */
+  occasion?: 'dm' | 'shared';
 }
 export interface TurnControlInput {
   session_id: string;
@@ -78,6 +84,8 @@ export interface TurnControlInput {
   args?: unknown;
   /** schedule: a calendar read the host observed in the same turn. */
   calendar?: { events: ScheduleCalendarEvent[]; complete: boolean } | null;
+  /** AG-3 round 4: as on `turn.user`; schedule reads return entries only for main in `dm`. Missing counts as `shared`. */
+  occasion?: 'dm' | 'shared';
 }
 export interface TurnToolInput { session_id: string; tool_name: string; tool_input: unknown; now?: number }
 export interface TurnContextResult {
@@ -120,6 +128,8 @@ export class EntryNotBound extends Error {
 /** Rollover reasons that always carry a handoff card, and time rollovers that carry one when open loops remain. */
 const HANDOFF_REASONS = new Set(['hard_tokens', 'soft_tokens', 'max_turns']);
 const TIME_HANDOFF_REASONS = new Set(['idle', 'day_boundary']);
+/** An `<agenda>` line whose tags (the first bracket) mark a private row or a schedule entry. */
+const AGENDA_PROTECTED = /^- \[[^\]\n]*, (?:private|schedule)[,\]]/m;
 const NEXT_ACTION = /(?:^|[。.!?！？]\s*)(?:下一步[，,:： ]?|接下来我会|我接下来会|Next(?: step)?[,:]\s*|I(?:'ll| will) next\s+)[^。!?！？\n]{2,150}/i;
 const OPEN_LOOP = /(?:下一步|接下来(?:我会|需要|再|继续)?|待确认|待办|未完成|还没(?:有)?(?:修好|解决|定位|完成|处理|测完|查完)|尚未(?:完成|解决|确认)|明天继续|稍后继续|回头再(?:看|查|改|测)|排查中|继续排查|已排除|\b(?:next step|pending|to[- ]?do|follow[- ]?up|still investigating|unresolved|blocked on|resume tomorrow|pick up later)\b)/iu;
 const TEMPORARY = /\b(?:just this time|this time only|for this (?:task|message))\b|仅此一次|这次|本次|当前任务/i;
@@ -488,7 +498,7 @@ export class MemoryService {
     return status;
   }
 
-  #finish(agent: string, block: string, now: number, injectionId: string | null): TurnContextResult {
+  #finish(agent: string, block: string, now: number, injectionId: string | null, persist = true): TurnContextResult {
     const opts = agentOptions(this.cfg, agent);
     const budgets = this.budgets;
     if (budgets.turn_tokens === 0) return { context: '', injection_id: injectionId };
@@ -500,7 +510,7 @@ export class MemoryService {
     const agendaBlock = /\n<agenda>\n[\s\S]*?\n<\/agenda>/.exec(block)?.[0];
     const turnTokens = agendaBlock ? budgets.turn_tokens + estimateTokens(agendaBlock) : budgets.turn_tokens;
     const { text: fitted, cut } = fitBlockInfo(block, turnTokens, budgets.max_chars);
-    if (fitted !== block && injectionId) {
+    if (fitted !== block && injectionId && persist) {
       this.db.prepare('UPDATE injections SET rendered = ?, token_estimate = ? WHERE injection_id = ?').run(fitted, estimateTokens(fitted), injectionId);
       if (cut === 'max_chars') audit(this.db, 'compiler', 'injection_cut', injectionId, null, { budget_tokens: budgets.turn_tokens, chars: block.length });
     }
@@ -604,15 +614,22 @@ export class MemoryService {
     return mentioned.length > 0 && !userIsSubject(clean);
   }
 
-  /** A repeated host message: the context of its first call, recomputed from the stored turn; nothing written. */
-  #replay(recordId: string | null, now: number): TurnContextResult {
+  /**
+   * A repeated host message: the context of its first call, recomputed from the stored turn. AG-3: only for the
+   * principal the turn was rendered for (a NULL principal, from before migration 17, never replays); the stored
+   * `<agenda>` is only narrowed to what the retry's occasion and principal allow, never widened (round 6). The stored
+   * injection is never written; the only write is the stricter private-delivery mark (set only).
+   */
+  #replay(recordId: string | null, now: number, agent: string, occasion: unknown): TurnContextResult {
     if (!recordId) return { context: '', injection_id: null };
-    const turn = this.db.prepare('SELECT session_id, injection_id, remember_status FROM v2_turns WHERE record_id = ?').get(recordId) as
-      { session_id: string; injection_id: string | null; remember_status: string | null } | undefined;
+    const turn = this.db.prepare('SELECT session_id, injection_id, remember_status, principal FROM v2_turns WHERE record_id = ?').get(recordId) as
+      { session_id: string; injection_id: string | null; remember_status: string | null; principal: string | null } | undefined;
     const record = getRecord(this.db, recordId);
     if (!turn?.injection_id || !record) return { context: '', injection_id: null };
+    if (!turn.principal || turn.principal !== this.#principal(agent).id) return { context: '', injection_id: null };
     const suppressCare = this.#suppressCare(record.content);
-    return tx(this.db, () => this.#context(turn.session_id, record, turn.injection_id!, turn.remember_status, now, suppressCare));
+    return tx(this.db, () => this.#context(turn.session_id, record, turn.injection_id!, turn.remember_status, now, suppressCare,
+      { agent, occasion: occasion === 'dm' ? 'dm' : 'shared' }));
   }
 
   turnUser(input: TurnUserInput, vec?: VectorOutcome, rr?: RerankOutcome): TurnContextResult {
@@ -622,7 +639,7 @@ export class MemoryService {
     if (hostId) {
       const cur = this.#byHandle(String(input.session_id));
       const seen = cur && this.#hostMessage(cur.agent, hostId);
-      if (seen) return this.#replay(seen.record_id, now);
+      if (seen) return this.#replay(seen.record_id, now, cur.agent, input.occasion);
     }
     if (input.capture_only) return this.#captureUser(input, text, now, hostId);
     let batch = false;
@@ -648,7 +665,7 @@ export class MemoryService {
         ...(excludeItemIds.length && { excludeItemIds }),
         handles, config,
         skipRolloverCheck: true,
-        ...(effectiveAgenda(this.cfg) && { agenda: { budgetTokens: this.budgets.agenda_tokens, schedulePath: this.schedulePath } }),
+        ...(effectiveAgenda(this.cfg) && { agenda: { budgetTokens: this.budgets.agenda_tokens, ownBudgetTokens: this.budgets.agenda_own_tokens, schedulePath: this.schedulePath, occasion: input.occasion === 'dm' ? 'dm' : 'shared' } }),
         recallOptions: {
           hybrid: { ...(this.vectors ? this.vectors.hybrid : {}), ...(this.reranker ? this.reranker.hybrid : {}) },
           ...(extraCandidates.length && { extraCandidates }),
@@ -664,8 +681,8 @@ export class MemoryService {
       // USE-1: what the turn was shown besides its recall block, for the use pass (ids only).
       const careIds = new Set(JSON.parse(s.care_items ?? '[]') as string[]);
       const frozenIds = { profile: profileItemIds.filter((id) => !careIds.has(id)), care: suppressCare ? [] : profileItemIds.filter((id) => careIds.has(id)) };
-      this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id, frozen_ids, handoff_record) VALUES (?, ?, ?, ?, ?)')
-        .run(result.record.record_id, s.session_id, result.injection_id, JSON.stringify(frozenIds), rolled.handoff);
+      this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id, frozen_ids, handoff_record, principal) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(result.record.record_id, s.session_id, result.injection_id, JSON.stringify(frozenIds), rolled.handoff, principal.id);
       if (hostId) this.db.prepare('INSERT INTO host_messages (agent, host_message_id, session_id, record_id) VALUES (?, ?, ?, ?)')
         .run(s.agent, hostId, s.session_id, result.record.record_id);
       this.#trace(result.injection_id, 'user_message', seen, resolveConfig(config), policy === 'legacy' ? 'private:owner-topic' : 'private:topic');
@@ -699,7 +716,7 @@ export class MemoryService {
       this.#touch(s.session_id, now);
       const record = appendRecord(this.db, { session_id: s.session_id, role: 'user', source: 'user', content: text, ts: now });
       this.db.prepare('UPDATE records SET source_agent = ? WHERE record_id = ?').run(s.agent, record.record_id);
-      this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id) VALUES (?, ?, NULL)').run(record.record_id, s.session_id);
+      this.db.prepare('INSERT INTO v2_turns (record_id, session_id, injection_id, principal) VALUES (?, ?, NULL, ?)').run(record.record_id, s.session_id, this.#principal(s.agent).id);
       if (hostId) this.db.prepare('INSERT INTO host_messages (agent, host_message_id, session_id, record_id) VALUES (?, ?, ?, ?)')
         .run(s.agent, hostId, s.session_id, record.record_id);
     });
@@ -778,7 +795,34 @@ export class MemoryService {
   }
 
   /** Hermes `#context`: the injection, the rollover handoff card (HERMES-V2), corrections and the remember receipt. */
-  #context(sessionId: string, record: RecordRow, injectionId: string, remember: string | null, now: number, suppressCare = false): TurnContextResult {
+  /**
+   * AG-3 round 6: a replay only narrows. The stored `<agenda>` lines are kept when the current occasion and principal
+   * still allow them (the same scan, unbudgeted, on the record's own text and time); nothing the first delivery did not
+   * show is ever added. Returns the narrowed block, or '' when no line is left.
+   */
+  #narrowAgenda(stored: string, sessionId: string, record: RecordRow, agent: string, occasion: 'dm' | 'shared'): string {
+    if (!effectiveAgenda(this.cfg)) return '';
+    const config = resolveConfig(this.retrieveConfig(agent));
+    const principal = this.#principal(agent);
+    const previous = (this.db.prepare(`SELECT t.record_id FROM v2_turns t JOIN records r USING (record_id)
+      WHERE t.session_id = ? AND r.rowid < (SELECT rowid FROM records WHERE record_id = ?) ORDER BY r.rowid DESC LIMIT 1`)
+      .get(sessionId, record.record_id) as { record_id: string } | undefined)?.record_id;
+    const scan = scanAgenda(this.db, {
+      query: record.content, now: record.ts, tick: record.tick, config, principal,
+      experience: { authorized: true, modelLocation: config.model_location ?? 'cloud', sessionId, ...(previous && { previousUserRecordId: previous }) },
+      hybrid: true,
+      ...(principal.id === 'main' && this.#mainPolicy(agent) !== 'legacy' && { ownerTaskRewrite: false }),
+      schedulePath: this.schedulePath, occasion,
+    });
+    const allowed = new Map(scan.lines.map((l) => [`- ${oneLine(l.text)}`, l]));
+    const kept = stored.split('\n').filter((line) => line.startsWith('- ') && allowed.has(line));
+    if (!kept.length) return '';
+    const priv = kept.some((line) => allowed.get(line)!.private);
+    return ['<agenda>', AGENDA_GUIDE + (priv ? AGENDA_PRIVATE_NOTE : ''), ...kept, '</agenda>'].join('\n');
+  }
+
+  #context(sessionId: string, record: RecordRow, injectionId: string, remember: string | null, now: number, suppressCare = false,
+    replay?: { agent: string; occasion: 'dm' | 'shared' }): TurnContextResult {
     const s = this.#frozen(sessionId);
     const injection = this.db.prepare('SELECT rendered FROM injections WHERE injection_id = ?').get(injectionId) as { rendered: string } | undefined;
     const corrections = experienceCorrectionDirectives(this.db, this.#access(s, record.record_id));
@@ -790,11 +834,21 @@ export class MemoryService {
     const handoffId = (this.db.prepare('SELECT handoff_record FROM v2_turns WHERE record_id = ?').get(record.record_id) as { handoff_record: string | null } | undefined)?.handoff_record;
     const handoff = handoffId ? getRecord(this.db, handoffId) : undefined;
     const carry = handoff && this.#canCarry(handoff) ? this.#renderHandoff(handoff) : '';
-    const rendered = injection?.rendered ?? '';
+    const stored = injection?.rendered ?? '';
+    // A replay only narrows the stored `<agenda>` to what the retry's occasion and principal still allow (round 6).
+    const rendered = replay && stored.includes('\n<agenda>\n')
+      ? stored.replace(/\n<agenda>\n[\s\S]*?\n<\/agenda>/, (m) => { const kept = this.#narrowAgenda(m, sessionId, record, replay.agent, replay.occasion); return kept ? `\n${kept}` : ''; })
+      : stored;
     // Under `care` the usage note heads the turn's private section (the lab R2 placement).
     const raw = this.#principal(s.agent).id === 'main' && this.#mainPolicy(s.agent) === 'care' ? noteTurnBlock(rendered) : rendered;
     const block = raw ? raw.replace('</memory>', `${carry}${notes}${receipt}</memory>`) : '';
-    const res = this.#finish(s.agent, block, now, injection ? injectionId : null);
+    // A replay never writes back to the stored injection (round 6).
+    const res = this.#finish(s.agent, block, now, injection ? injectionId : null, !replay);
+    // AG-3 rounds 5–6: the mark follows what is delivered. A private agenda row or a schedule line that survives the
+    // final budget and max_chars makes the turn's echo private (set only; fresh turns and replays alike).
+    if (AGENDA_PROTECTED.test(/<agenda>\n[\s\S]*?\n<\/agenda>/.exec(res.context)?.[0] ?? '')) {
+      this.db.prepare("UPDATE records SET meta = json_set(coalesce(meta, '{}'), '$.experience_private_injected', 1) WHERE record_id = ?").run(record.record_id);
+    }
     return suppressCare ? { ...res, suppress_care: true } : res;
   }
 
@@ -886,7 +940,9 @@ export class MemoryService {
           const previous = args.turn === 'previous';
           const hit = previous ? turns[1] : turns[0];
           if (!hit?.rendered) return { status: 'empty' };
-          const memory = previous || location !== 'local' ? hit.rendered.replace(/<memory-private>[\s\S]*?<\/memory-private>\n?/g, '') : hit.rendered;
+          // AG-3 round 4: `<agenda>` is per time question and was gated by that turn's occasion: never shown again here.
+          const shown = hit.rendered.replace(/<agenda>[\s\S]*?<\/agenda>\n?/g, '');
+          const memory = previous || location !== 'local' ? shown.replace(/<memory-private>[\s\S]*?<\/memory-private>\n?/g, '') : shown;
           return { status: 'found', memory };
         }
         case 'memory_correct': return correctExperience(this.db, access, args as unknown as Parameters<typeof correctExperience>[2]);
@@ -895,7 +951,7 @@ export class MemoryService {
           return rememberExperience(this.db, access, args as unknown as Parameters<typeof rememberExperience>[2]);
         case 'archive_lookup': return lookupExperience(this.db, access, args as unknown as Parameters<typeof lookupExperience>[2]);
         case 'memory_forget': return forgetExperience(this.db, access, args as unknown as Parameters<typeof forgetExperience>[2]);
-        case 'schedule': return this.#schedule(s, access, args as unknown as ScheduleRequest, input.calendar ?? undefined);
+        case 'schedule': return this.#schedule(s, access, args as unknown as ScheduleRequest, input.calendar ?? undefined, input.occasion === 'dm' ? 'dm' : 'shared');
         default: return { status: 'denied' };
       }
     })();
@@ -903,8 +959,13 @@ export class MemoryService {
     return out;
   }
 
-  #schedule(s: V2Session, access: ExperienceAccess, request: ScheduleRequest, calendar?: { events: ScheduleCalendarEvent[]; complete: boolean }) {
+  #schedule(s: V2Session, access: ExperienceAccess, request: ScheduleRequest, calendar: { events: ScheduleCalendarEvent[]; complete: boolean } | undefined, occasion: 'dm' | 'shared') {
     if (!this.schedulePath) return { status: 'unavailable' };
+    // AG-3 round 4: the same gate as the agenda block. Roles never read or write the schedule. Reads (list, history)
+    // return entries only in `dm`: schedule.md has no level column yet, so no entry counts as c1 (revisit with docs/14).
+    if (this.#principal(s.agent).kind === 'role') return { status: 'denied' };
+    const read = request?.action === 'list' || request?.action === 'history';
+    if (read && occasion !== 'dm') return { status: 'restricted', entries: [] };
     const record = getRecord(this.db, access.record_id);
     if (!record || record.session_id !== s.session_id) return { status: 'unauthorized' };
     const result = runSchedule(this.schedulePath, {

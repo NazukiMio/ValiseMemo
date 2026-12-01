@@ -21,6 +21,11 @@ export const COMPILE_STATE_FLAG = 'service_compile_state';
 export const DEFAULT_COMPILE_EFFORT: ReasoningEffort = 'medium';
 export const DEFAULT_AUX_EFFORT: ReasoningEffort = 'none';
 
+/** A route's provider for the agenda pass's same-provider rule: the endpoint host (content-free). */
+export function routeProvider(route: Pick<CompileRoute, 'base_url'>): string {
+  try { return new URL(route.base_url).host; } catch { return route.base_url; }
+}
+
 export interface CompileRoute {
   base_url: string;
   model: string;
@@ -397,7 +402,7 @@ export class BatchDriver {
   async #agendaPass(route: CompileRoute | null): Promise<boolean> {
     if (!this.#o.agenda || !route) return false;
     const strict = this.#compileConfig().privacy_mode === 'strict';
-    const result = await runAgendaPass(this.#db, { location: route.location, strict }, async (request) => {
+    const result = await runAgendaPass(this.#db, { location: route.location, strict, provider: routeProvider(route) }, async (request) => {
       let usage: Record<string, number> | undefined;
       const reply = await compileJson(route, request, this.#o.fetchImpl, (d) => { usage = d.usage as Record<string, number> | undefined; });
       return { reply, ...(usage && { usage }) };
@@ -459,11 +464,11 @@ export class BatchDriver {
   }
 
   /** Applies the reply to the page (the old Hermes worker `apply`). */
-  apply(reply: unknown) {
+  apply(reply: unknown, route?: CompileRoute | null) {
     const batch = this.#pending;
     this.#pending = null;
     if (!batch) throw new Error('Compile batch was not prepared');
-    return applyExperienceBatch(this.#db, batch, reply);
+    return applyExperienceBatch(this.#db, batch, reply, route ? { provider: routeProvider(route) } : {});
   }
 
   #arm(delaySeconds: number): void {
@@ -534,7 +539,7 @@ export class BatchDriver {
           this.#state({ state: 'running', attempts: attempt });
           let compileDiag: ReplyDiagnostics | undefined;
           const reply = await compileJson(route, request as { system: string; user: string }, this.#o.fetchImpl, (d) => { compileDiag = d; });
-          this.apply(reply);
+          this.apply(reply, route);
           if (compileDiag?.usage) {
             audit(this.#db, 'compiler', 'compile_usage', 'compile', undefined, {
               model: route.model,

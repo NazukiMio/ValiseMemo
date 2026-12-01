@@ -41,9 +41,10 @@ function world(rows: Row[], recurring = '', dated = '') {
   writeFileSync(schedulePath, HEAD + recurring + MID + dated);
   const svc = new MemoryService(db, { timezone: TZ, compile: { agenda: true } }, {}, { schedulePath });
   let n = 0;
-  const ask = (text: string) => {
+  // AG-3 round 3: one-to-one turns (`dm`) unless a test passes another occasion.
+  const ask = (text: string, occasion: 'dm' | 'shared' = 'dm') => {
     const s = svc.sessionOpen({ agent: 'hermes', host_session_id: `rev-${++n}`, now: NOW });
-    const r = svc.turnUser({ session_id: s.session_id, text, now: NOW + 1 });
+    const r = svc.turnUser({ session_id: s.session_id, text, now: NOW + 1, occasion });
     return { block: /<agenda>\n[\s\S]*?\n<\/agenda>/.exec(r.context)?.[0] ?? '', ...r };
   };
   return { db, items, ask, schedulePath };
@@ -63,9 +64,9 @@ test('A1: a correction never targets a timeline row shown in <agenda>', () => {
   assert.equal((db.prepare("SELECT count(*) n FROM items WHERE tier = 'memory' AND gist LIKE '%苏州%'").get() as { n: number }).n, 0, 'no dateless memory row');
 });
 
-test('A2 + owner rule: own-schedule questions show the owner\'s private rows; content questions need a topic; others never', () => {
+test('A2 (round 3): in dm a private row the turn selects shows, marked, on any phrasing; in shared it never shows', () => {
   const priv = { visibility: 'private' as const, category: 'health' as const, kind: 'plan' as const };
-  // Own-schedule questions (a plans cue, or a range with only schedule words): the private row shows, marked private.
+  // Schedule questions: the private row in range shows in dm, marked private.
   const own: Array<[string, string]> = [
     ['日程安排：心理咨询', '下周我的日程安排是什么？'],
     ['下周的行程安排：做胃镜', '下周的行程安排有哪些？'],
@@ -78,23 +79,27 @@ test('A2 + owner rule: own-schedule questions show the owner\'s private rows; co
   for (const [gist, q] of own) {
     const block = world([{ gist, from: '2026-12-02', ...priv }]).ask(q).block;
     assert.ok(block.includes(`, private] ${gist}`), `${gist} <- ${q}: ${block}`);
-    assert.ok(block.includes('Private lines: for this user only'), 'the private guide sentence comes with it');
+    assert.ok(block.includes("Private lines are the user's own"), 'the private note comes with it');
   }
-  // Content questions keep the topic rule: an unrelated private row stays hidden, the topical one shows.
-  const content: Array<[string, string]> = [
-    ['去医院复查甲状腺', '上次去杭州是哪天？'],
-    ['去医院复查甲状腺', '这个月我去杭州玩了吗？'],
-    ['thyroid checkup at the hospital', 'When did I last go to Hangzhou?'],
-    ['thyroid checkup at the hospital', 'Did I visit Hangzhou this month?'],
+  // Content questions: no topic rule any more (round 3). A range question selects every row in range, private ones
+  // included (dm); a `when` question selects rows by topic, so an unrelated private row stays out. Shared: never.
+  const content: Array<[string, string, boolean]> = [
+    ['去医院复查甲状腺', '上次去杭州是哪天？', false],
+    ['去医院复查甲状腺', '这个月我去杭州玩了吗？', true],
+    ['thyroid checkup at the hospital', 'When did I last go to Hangzhou?', false],
+    ['thyroid checkup at the hospital', 'Did I visit Hangzhou this month?', true],
   ];
-  for (const [gist, q] of content) {
-    const block = world([{ gist, from: '2026-11-10', ...priv, kind: 'event' }, { gist: gist.startsWith('去') ? '去杭州西湖玩' : 'trip to Hangzhou West Lake', from: '2026-11-12' }]).ask(q).block;
-    assert.ok(!block.includes(gist), `${gist} <- ${q}: ${block}`);
+  for (const [gist, q, shown] of content) {
+    const w = world([{ gist, from: '2026-11-10', ...priv, kind: 'event' }, { gist: gist.startsWith('去') ? '去杭州西湖玩' : 'trip to Hangzhou West Lake', from: '2026-11-12' }]);
+    assert.equal(w.ask(q).block.includes(`, private] ${gist}`), shown, `${gist} <- ${q}`);
+    assert.ok(!w.ask(q, 'shared').block.includes(gist), `shared: ${gist} <- ${q}`);
   }
   assert.ok(world([{ gist: '去做心理咨询', from: '2026-12-02', ...priv }]).ask('下周什么时候去做心理咨询？').block.includes(', private] 去做心理咨询'));
-  // Someone else's schedule: no private rows (and no schedule lines, D1).
+  // About someone else: dm shows it, marked (by design, round 3); shared never.
   for (const q of ['我妹妹下周有什么安排？', "What's on my sister's schedule next week?"]) {
-    assert.ok(!world([{ gist: '去做心理咨询', from: '2026-12-02', ...priv }]).ask(q).block.includes('心理咨询'), q);
+    const w = world([{ gist: '去做心理咨询', from: '2026-12-02', ...priv }]);
+    assert.ok(w.ask(q).block.includes(', private] 去做心理咨询'), q);
+    assert.ok(!w.ask(q, 'shared').block.includes('心理咨询'), q);
   }
 });
 
@@ -102,9 +107,13 @@ test('A3: a recurring arrangement is one line, schedule lines are capped at 3, a
   const recurring = ['| run | 晨跑 | Daily | 07:00 | | | |', '| yoga | 瑜伽课 | Fri | 19:00 | | | |', '| swim | 游泳 | Tue | 18:00 | | | |',
     '| wk | 周会 | Mon | 10:00 | | | |', '| piano | 钢琴课 | Wed | 17:00 | | | |'].join('\n') + '\n';
   const { ask } = world([{ gist: '去杭州西湖玩', from: '2026-11-21' }], recurring);
-  const block = ask('我最近去杭州哪里玩了？').block;
+  // A content question leads with its topic; schedule entries follow it (dm only, round 3).
+  const topical = lines(ask('我最近去杭州哪里玩了？').block);
+  assert.equal(topical[0], '- [2026-11-21, 8 days ago] 去杭州西湖玩', topical.join('\n'));
+  assert.equal(lines(ask('我最近去杭州哪里玩了？', 'shared').block).filter((l) => l.includes(', schedule')).length, 0);
+  // The owner's own-schedule question lists the entries: a daily one is one line, at most 3 schedule lines.
+  const block = ask('最近有什么安排？').block;
   const ls = lines(block);
-  assert.equal(ls[0], '- [2026-11-21, 8 days ago] 去杭州西湖玩', block);
   assert.equal(ls.filter((l) => l.includes('晨跑')).length, 1, 'daily entry collapsed to one line');
   assert.ok(ls.includes('- [daily 07:00, schedule] 晨跑'), block);
   assert.equal(ls.filter((l) => l.includes(', schedule')).length, 3, 'at most 3 schedule lines');
@@ -154,11 +163,13 @@ test('B3: the cue and its spans come from the narrowed text the scan matches on'
   assert.ok(scan.lines.some((l) => l.text.endsWith('] 去杭州出差')));
 });
 
-test('D1: a turn about someone else lists no schedule lines; D2: contested rows stay hidden', () => {
+test('D1 (round 3): schedule lines show only in dm, whoever the turn is about; D2: contested rows stay hidden', () => {
   const { ask, db, items } = world([{ gist: '去杭州出差', from: '2026-12-08', kind: 'plan' }, { gist: '去上海开会', from: '2026-12-09', kind: 'plan' }],
     '', '| dentist | 看牙医 | 2026-12-03 | 15:00 | |\n');
   assert.ok(ask('我下个月有什么安排？').block.includes('看牙医'));
-  assert.ok(!ask('我妹妹下个月有什么安排？').block.includes('看牙医'));
+  assert.ok(ask('我妹妹下个月有什么安排？').block.includes('看牙医'));
+  assert.ok(!ask('我妹妹下个月有什么安排？', 'shared').block.includes('看牙医'));
+  assert.ok(!ask('我下个月有什么安排？', 'shared').block.includes('看牙医'));
   db.prepare("UPDATE items SET status = 'contested' WHERE item_id = ?").run(items[1]!.item_id);
   assert.ok(!ask('我下个月有什么安排？').block.includes('上海'));
 });

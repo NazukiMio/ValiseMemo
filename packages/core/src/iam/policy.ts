@@ -12,6 +12,7 @@
 // `subject` now lives on `items` ('user' or 'person:<person_id>', docs/10); `namespace` remains `main` until §11.13 step 5.
 
 import type { ItemRow } from '../store/items.ts';
+import { privacyClass, type Level, type PrivacyOverrides } from './level.ts';
 
 export const ACTIONS = [
   'memory:Read', 'memory:Write', 'memory:Recommend', 'memory:Forget', 'memory:BulkForget', 'memory:Relabel',
@@ -49,6 +50,8 @@ export interface EvalContext {
   markedSource?: boolean;
   /** memory:Relabel only: whether the change tightens or loosens. */
   relabel?: 'tighten' | 'loosen';
+  /** The user's explicit per-category privacy settings, for the item's level (iam/level.ts). */
+  privacy?: PrivacyOverrides;
 }
 
 type OneOrMany<T> = T | readonly T[];
@@ -59,6 +62,8 @@ export interface ResourceCondition {
   kind?: OneOrMany<string>;
   subject?: OneOrMany<string>;
   namespace?: OneOrMany<string>;
+  /** The item's sensitivity level c1–c4 (docs/11 §11.15), computed by `privacyClass`, never stored. */
+  level?: OneOrMany<Level>;
 }
 
 export interface ContextCondition {
@@ -119,10 +124,11 @@ export function actionMatches(pattern: string, action: string): boolean {
   return pattern === action;
 }
 
-function resourceMatches(cond: ResourceCondition | undefined, item: PolicyItem): boolean {
+function resourceMatches(cond: ResourceCondition | undefined, item: PolicyItem, privacy?: PrivacyOverrides): boolean {
   if (!cond) return true;
   const rawSubject = item.subject ?? DEFAULT_SUBJECT;
   const fields: Record<keyof ResourceCondition, string | null> = {
+    level: cond.level === undefined ? null : privacyClass(item, privacy),
     category: item.category ?? null,
     visibility: item.visibility,
     kind: item.kind,
@@ -158,7 +164,7 @@ function contextMatches(cond: ContextCondition | undefined, ctx: EvalContext): b
 }
 
 export function statementMatches(s: Statement, action: string, item: PolicyItem, ctx: EvalContext): boolean {
-  return s.actions.some((a) => actionMatches(a, action)) && resourceMatches(s.resource, item) && contextMatches(s.context, ctx);
+  return s.actions.some((a) => actionMatches(a, action)) && resourceMatches(s.resource, item, ctx.privacy) && contextMatches(s.context, ctx);
 }
 
 /**
@@ -223,7 +229,7 @@ export function validateGroup(g: PolicyGroup): string[] {
     for (const a of s.actions ?? []) {
       if (a !== '*' && !(a.endsWith(':*') && ACTIONS.some((x) => x.startsWith(a.slice(0, -1)))) && !(ACTIONS as readonly string[]).includes(a)) errors.push(`${w}.actions: unknown ${a}`);
     }
-    for (const k of Object.keys(s.resource ?? {})) if (!['category', 'visibility', 'kind', 'subject', 'namespace'].includes(k)) errors.push(`${w}.resource: unknown key ${k}`);
+    for (const k of Object.keys(s.resource ?? {})) if (!['category', 'visibility', 'kind', 'subject', 'namespace', 'level'].includes(k)) errors.push(`${w}.resource: unknown key ${k}`);
     for (const k of Object.keys(s.context ?? {})) if (!['surface', 'topical', 'ownerProof', 'frameBlocks', 'strictCloud', 'local', 'markedSource', 'relabel'].includes(k)) errors.push(`${w}.context: unknown key ${k}`);
     for (const v of s.context?.surface ? many(s.context.surface) : []) if (!(SURFACES as readonly string[]).includes(v)) errors.push(`${w}.context.surface: unknown ${v}`);
     if (s.view !== undefined && (s.effect !== 'allow' || !(s.view in VIEW_RANK))) errors.push(`${w}.view: full, summary or exists on an allow`);

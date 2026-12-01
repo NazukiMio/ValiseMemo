@@ -60,7 +60,7 @@ export interface PreTurnInput {
    * AG-2 (`compile.agenda`): scan the timeline on a user turn that asks about time and render `<agenda>`. Absent:
    * nothing is scanned and the block is exactly what it was before AG-2.
    */
-  agenda?: { budgetTokens: number; schedulePath?: string | null };
+  agenda?: { budgetTokens: number; ownBudgetTokens?: number; schedulePath?: string | null; occasion?: 'dm' | 'shared' };
 }
 
 export interface PreTurnResult {
@@ -159,12 +159,15 @@ export function preTurn(db: Db, input: PreTurnInput): PreTurnResult {
       hybrid,
       ...(input.recallOptions?.ownerTaskRewrite !== undefined && { ownerTaskRewrite: input.recallOptions.ownerTaskRewrite }),
       schedulePath: input.agenda.schedulePath ?? null,
+      occasion: input.agenda.occasion === 'dm' ? 'dm' : 'shared',
     }) : null;
     const block = renderMemoryBlock({
       now, config, handles, recalled, includeReason: hybrid, directives: staged.map((d) => d.directive),
-      ...(agenda?.lines.length && { agenda: { lines: agenda.lines, budgetTokens: input.agenda!.budgetTokens } }),
+      ...(agenda?.lines.length && { agenda: { lines: agenda.lines, budgetTokens: agenda.wide ? input.agenda!.ownBudgetTokens ?? input.agenda!.budgetTokens : input.agenda!.budgetTokens } }),
     });
-    if (experience && (block.privateIds.length || block.agendaPrivateIds?.length)) {
+    // A private recalled memory makes the reply's echo private. Agenda rows and schedule lines mark the turn in the
+    // service, after the final budget, only when they survive into the delivered context (AG-3 round 6).
+    if (experience && block.privateIds.length) {
       db.prepare("UPDATE records SET meta = json_set(coalesce(meta, '{}'), '$.experience_private_injected', 1) WHERE record_id = ?").run(record.record_id);
     }
     const scores = new Map(allEntries(recalled).map((e) => [e.item.item_id, e.score]));

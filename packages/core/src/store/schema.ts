@@ -384,4 +384,9 @@ ALTER TABLE items ADD COLUMN occurs_precision TEXT
   CHECK (occurs_precision IS NULL OR occurs_precision IN ('day', 'weekend', 'week', 'month', 'season', 'year', 'approx'));
 CREATE INDEX items_agenda_occurs ON items(occurs_from_ts, occurs_to_ts) WHERE tier = 'agenda';
 `,
+  // AG-3 round 4: the principal a turn was rendered for. A replay of a repeated host message reuses the stored context
+  // only for the same principal; rows from before this migration (NULL) never replay (fail-closed).
+  `
+ALTER TABLE v2_turns ADD COLUMN principal TEXT;
+`,
 ];

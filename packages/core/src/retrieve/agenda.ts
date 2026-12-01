@@ -2,25 +2,26 @@
 // agenda) and, when a schedule file is configured, its entries in the same range, then turn them into `<agenda>`
 // lines. Never injected otherwise; never embedded (agenda rows have no vectors); never counted as use.
 //
-// Privacy runs the same read decision as recall's gate (iam/policy.ts evaluate on the `turn` surface, with the
-// frame and owner proof from `turnFrame`). Structural rules on top: roles never see agenda rows; a private row needs
-// a topic match of its own (a range match alone never shows it); sealed, suppressed, forgotten and rewrite-queued
-// rows are never read.
+// Privacy (AG-3, user decision 2026-11-30): the host-declared occasion decides, not the wording of the turn. In `dm`
+// private rows render like open ones, marked, and schedule entries show; in `shared` (or no occasion) only c1 rows.
+// Structural rules on top, on every occasion: roles never see agenda rows; sealed, suppressed, forgotten and
+// rewrite-queued rows, and rows citing a record a sealed item cites, are never read.
 
 import type { Db } from '../store/db.ts';
 import type { ItemRow, OccursPrecision } from '../store/items.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
 import { sharesContent } from '../compile/content-keys.ts';
 import { listScheduleRange } from '../control/schedule/schedule.ts';
+import { isPrivateLevel, privacyClass } from '../iam/level.ts';
 import { evaluate, type Principal } from '../iam/policy.ts';
 import type { RetrieveConfig } from './config.ts';
-import { REWRITE_FILTER, scopeFilterFor } from './eligible.ts';
+import { REWRITE_FILTER, scopeFilterFor, sealedSourceFree } from './eligible.ts';
 import type { ExperienceRecallAuthority } from './experience-policy.ts';
 import { turnFrame } from './recall.ts';
 import { TextIndex } from './text-index.ts';
 import { formatIsoDate, localParts } from './time.ts';
 import { dayOf, detectTimeCue, isoOf, withoutCues, type TimeCue } from './time-cues.ts';
-import { analyze, relevanceOf, topicMatch } from './tokenize.ts';
+import { analyze, relevanceOf } from './tokenize.ts';
 
 /** Lexical floor for (b) and (c): lower than recall's, since the pool is small and only scanned on time questions. */
 export const AGENDA_RELEVANCE = 0.2;
@@ -43,6 +44,11 @@ export interface AgendaScanInput {
   scopes?: readonly string[];
   /** The store's `schedule.md`; read-only. */
   schedulePath?: string | null;
+  /**
+   * AG-3 round 3: the host-declared occasion of the turn. `dm` (one-to-one with the user) shows private rows (marked)
+   * and schedule lines; anything else, missing included, is `shared`: c1 rows only.
+   */
+  occasion?: 'dm' | 'shared';
 }
 
 export interface AgendaLine {
@@ -51,12 +57,16 @@ export interface AgendaLine {
   text: string;
   private: boolean;
   score: number;
+  /** A private line on a wide turn (`dm`) that keeps one place inside the budget. */
+  reserve?: true;
 }
 
 export interface AgendaScan {
   cue: TimeCue;
   /** Ranked lines, before the budget. */
   lines: AgendaLine[];
+  /** A plans or range cue with a schedule-intent word: the render may use the larger budget (capacity only). */
+  wide?: boolean;
 }
 
 const NONE: AgendaScan = { cue: { kind: 'none' }, lines: [] };
@@ -65,7 +75,7 @@ function agendaRows(db: Db, scopes: readonly string[]): ItemRow[] {
   return db.prepare(
     `SELECT * FROM items
      WHERE tier = 'agenda' AND status IN ('tentative', 'confirmed') AND suppressed = 0 AND visibility <> 'sealed'
-       AND occurs_from_ts IS NOT NULL AND occurs_to_ts IS NOT NULL
+       AND ${sealedSourceFree('items')} AND occurs_from_ts IS NOT NULL AND occurs_to_ts IS NOT NULL
        AND ${REWRITE_FILTER} AND ${scopeFilterFor(scopes)}`,
   ).all(...scopes) as unknown as ItemRow[];
 }
@@ -107,12 +117,16 @@ export function dateStatus(from: string, to: string, today: string, exact: boole
 
 // ---- the scan ----
 
-/** Words that ask about one's schedule in general, beyond the cue words themselves; they never make a topic. */
-const GENERIC_SCHEDULE = /安排|行程|日程|计划|打算|事情|事儿|事|活动|哪些|有什么|干|做|忙|看看|告诉|帮我|查查|一下|列|\b(?:plans?|planned|schedule|agenda|anything|something|things?|events?|on|coming|up|going|have|any|doing|got)\b/giu;
+/**
+ * AG-3 round 3: one closed class of schedule-intent words. A plans or range turn with one of them gets the larger
+ * budget (`budgets.agenda_own_tokens`). This decides capacity only, never privacy: a wrong guess costs tokens, so the
+ * class stays small and is not extended for edge phrasings.
+ */
+const SCHEDULE_INTENT = /安排|计划|打算|日程|行程|待办|有空|忙|有约|约了|有事|事情|要做|要办|会议|开会|\b(?:schedule[ds]?|plans?|planned|free|busy|appointments?|meetings?|calendar|due|agenda|up to|going on|on my plate|(?:have|got|anything|what['’]s)\s+on)\b/iu;
 
-/** A range question with no content of its own: only cue, question and schedule words ("下周我的日程安排是什么？"). */
-export function genericScheduleAsk(content: string): boolean {
-  return analyze(content.replace(GENERIC_SCHEDULE, ' ')).atomWeights.every((w) => w === 0);
+/** The turn asks about the user's schedule in general (capacity only; see SCHEDULE_INTENT). */
+export function scheduleIntent(text: string): boolean {
+  return SCHEDULE_INTENT.test(text.normalize('NFKC'));
 }
 
 /**
@@ -138,33 +152,38 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
   const todayN = dayOf(today);
   const scopes = [...new Set(input.scopes ?? [])];
 
-  // Same read decision as recall's gate (recall.ts), on the same frame.
+  // Privacy follows the host-declared occasion, not the wording of the turn (AG-3 round 3, user decision 2026-11-30;
+  // supersedes the docs/13 §13.5 topic and third-person rules for the agenda block). In `dm` a private row is read
+  // like an open one and marked; in `shared` (or no occasion) only c1 rows. Roles, sealed, forgotten, scopes and
+  // strict-cloud rules are unchanged.
+  const dm = input.occasion === 'dm';
   const experience = input.experience;
   const userFrameBlocks = !!(frame && !frame.personal) || mentionedNonUserOnly;
   const strictCloud = !!experience && cfg.privacy_mode === 'strict' && experience.modelLocation !== 'local';
-  // The private topic test runs on the cue-stripped content, never on the cue words ("日程安排", "schedule").
+  // Ranking runs on the cue-stripped content, never on the cue words ("日程安排", "schedule").
   const content = withoutCues(query, cue);
   const contentA = analyze(content);
   const blocked = experienceForbiddenIds(db, !!experience);
-  // The owner asking about their own schedule ("下周有什么安排", "what's on next week") is the topic: private rows render
-  // (marked private) without a topic match of their own. A content question keeps the A2 rule. The frame, roles,
-  // sealed and forgotten rules are unchanged (the frame still goes to evaluate below).
-  const ownSchedule = cue.kind === 'plans' || (cue.kind === 'range' && genericScheduleAsk(content));
+  const all = agendaRows(db, scopes).filter((r) => !blocked.has(r.item_id));
+  const wide = (cue.kind === 'plans' || cue.kind === 'range') && scheduleIntent(query);
   const readable = (row: ItemRow): { ok: boolean; priv: boolean } => {
-    const priv = row.visibility !== 'open';
-    const topical = priv && (ownSchedule || topicMatch(contentA, analyze([row.gist, row.detail].filter(Boolean).join(' \n ')), cfg.use_relevance_threshold));
-    if (priv && !topical) return { ok: false, priv };
+    // The level (docs/11 §11.15): sealed rows never reach here, so private means c3.
+    const level = privacyClass(row, cfg.privacy);
+    if (!dm && level !== 'c1') return { ok: false, priv: false };
+    const priv = isPrivateLevel(level);
     const allow = evaluate(input.principal, 'memory:Read', row, {
       surface: 'turn',
-      topical,
-      ownerProof: experience ? (ownerTask?.authorized ? 'proved' : 'unproved') : 'none',
-      frameBlocks: userFrameBlocks,
+      topical: priv,
+      // AG-3 round 4: the host's dm declaration is the owner proof for this block, under every main policy.
+      ownerProof: dm ? 'proved' : experience ? (ownerTask?.authorized ? 'proved' : 'unproved') : 'none',
+      frameBlocks: !dm && userFrameBlocks,
       strictCloud,
+      privacy: cfg.privacy,
     }).allow;
     return { ok: allow, priv };
   };
 
-  const rows = agendaRows(db, scopes).filter((r) => !blocked.has(r.item_id)).map((row) => {
+  const rows = all.map((row) => {
     const from = formatIsoDate(row.occurs_from_ts!, tz);
     const to = formatIsoDate(row.occurs_to_ts!, tz);
     return { row, from, to, f: dayOf(from), t: dayOf(to), rel: relevanceOf(contentA, analyze(row.gist)) };
@@ -209,9 +228,13 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
   // else (the frame that blocks the user's private rows; D1). A recurring arrangement is one line; at most
   // SCHEDULE_LINES lines. A day-precision timeline row on the same date as an entry, with shared content, repeats it
   // and is dropped (B2).
-  const schedule = window && input.schedulePath && !userFrameBlocks
-    ? listScheduleRange(input.schedulePath, window[0], window[1], tz)
+  // AG-3 round 3: schedule entries are the user's own, so they show only in `dm`, on every time-cued turn there.
+  // A `when` question has no window: entries a year either side whose title matches its topic (round 4).
+  const onTopic = (title: string) => relevanceOf(contentA, analyze(title)) >= AGENDA_RELEVANCE;
+  const listed = dm && input.schedulePath && (window || cue.kind === 'when')
+    ? listScheduleRange(input.schedulePath, window ? window[0] : isoOf(todayN - 365), window ? window[1] : isoOf(todayN + 365), tz)
     : { recurring: [], single: [] };
+  const schedule = window ? listed : { single: listed.single.filter((e) => onTopic(e.title)), recurring: listed.recurring.filter((r) => onTopic(r.title)) };
   const entryDates = [
     ...schedule.single.map((e) => ({ date: e.date, title: e.title })),
     ...schedule.recurring.flatMap((r) => r.dates.map((date) => ({ date, title: r.title }))),
@@ -220,13 +243,22 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
     entryDates.some((e) => e.date === r.from && sharesContent(e.title, { gist: r.row.gist }));
 
   // One ranking for both sources: relevance to the turn, then distance from today, then date.
-  type Ranked = { line: AgendaLine; score: number; dist: number; at: number; schedule: boolean };
+  // For range and plans questions, at equal relevance (AG-3 item 2): rows whose span lies inside the asked window,
+  // then upcoming before past, then day- and weekend-level rows (and schedule entries) before coarse ones, then
+  // distance from today. A month-level plan for "next month" is inside the range and no longer loses to a row that
+  // only overlaps it; a dated appointment is not crowded out by month-level rows.
+  const ranks = cue.kind !== 'when';
+  const wa = window ? dayOf(window[0]) : 0, wb = window ? dayOf(window[1]) : 0;
+  const order = (f: number, t: number, fine: boolean) => ranks
+    ? { inside: window && f >= wa && t <= wb ? 0 : 1, past: t < todayN ? 1 : 0, tier: fine ? 0 : 1 }
+    : { inside: 0, past: 0, tier: 0 };
+  type Ranked = { line: AgendaLine; score: number; inside: number; past: number; tier: number; dist: number; at: number; schedule: boolean };
   const ranked: Ranked[] = [];
   for (const e of schedule.single) {
     const status = e.status === 'cancelled' ? 'cancelled' : dateStatus(e.date, e.date, today, true);
     const score = relevanceOf(contentA, analyze(e.title));
     ranked.push({ line: { text: `[${e.date}${e.time ? ` ${e.time}` : ''}, schedule, ${status}] ${e.title}`, private: false, score },
-      score, dist: Math.abs(dayOf(e.date) - todayN), at: dayOf(e.date), schedule: true });
+      score, ...order(dayOf(e.date), dayOf(e.date), true), dist: Math.abs(dayOf(e.date) - todayN), at: dayOf(e.date), schedule: true });
   }
   for (const r of schedule.recurring) {
     const score = relevanceOf(contentA, analyze(r.title));
@@ -235,7 +267,7 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
     const status = r.dates.length === 1 ? `, ${dateStatus(r.dates[0]!, r.dates[0]!, today, true)}` : '';
     const days = r.dates.map(dayOf);
     ranked.push({ line: { text: `[${when}, schedule${status}] ${r.title}`, private: false, score },
-      score, dist: Math.min(...days.map((d) => Math.abs(d - todayN))), at: days[0]!, schedule: true });
+      score, ...order(Math.min(...days), Math.max(...days), true), dist: Math.min(...days.map((d) => Math.abs(d - todayN))), at: days[0]!, schedule: true });
   }
   for (const { r, score, dist } of picked) {
     if (repeats(r)) continue;
@@ -245,14 +277,17 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
     const exact = precision === 'day' || precision === 'weekend';
     const tags = [formatSpan(r.from, r.to, precision), ...(r.row.kind === 'plan' ? ['plan'] : []), dateStatus(r.from, r.to, today, exact),
       ...(gate.priv ? ['private'] : [])];
-    ranked.push({ line: { item_id: r.row.item_id, text: `[${tags.join(', ')}] ${r.row.gist}`, private: gate.priv, score }, score, dist, at: r.f, schedule: false });
+    // A private row on a wide turn keeps one line inside the budget (renderAgendaBlock); private rows exist only in dm.
+    const reserve = gate.priv && wide;
+    ranked.push({ line: { item_id: r.row.item_id, text: `[${tags.join(', ')}] ${r.row.gist}`, private: gate.priv, score, ...(reserve && { reserve }) },
+      score, ...order(r.f, r.t, exact), dist, at: r.f, schedule: false });
   }
-  ranked.sort((x, y) => y.score - x.score || x.dist - y.dist || x.at - y.at || x.line.text.localeCompare(y.line.text));
+  ranked.sort((x, y) => y.score - x.score || x.inside - y.inside || x.past - y.past || x.tier - y.tier || x.dist - y.dist || x.at - y.at || x.line.text.localeCompare(y.line.text));
   let scheduleLines = 0;
   const lines: AgendaLine[] = [];
   for (const x of ranked) {
     if (x.schedule && scheduleLines++ >= SCHEDULE_LINES) continue;
     lines.push(x.line);
   }
-  return { cue, lines };
+  return { cue, lines, ...(wide && { wide: true }) };
 }

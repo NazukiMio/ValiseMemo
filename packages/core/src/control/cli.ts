@@ -10,6 +10,7 @@ import { frozenProfile, PROFILE_DIRTY } from '../compile/profile.ts';
 import { approveItem, getItem, updateItem, type Visibility } from '../store/items.ts';
 import { localParts } from '../retrieve/time.ts';
 import { validateTimezone } from '../retrieve/config.ts';
+import { privacyClass } from '../iam/level.ts';
 import { previewForget, executeForget, type ForgetTarget, type ForgetPreview, type ItemBrief } from './forget.ts';
 import { forgetToNotebook, notebookDeleteTargets, notebookEntries, notebookLineage, restoreFromNotebook } from './notebook.ts';
 import { loadServiceConfig } from '../service/config.ts';
@@ -361,7 +362,7 @@ async function inspect(db: Db, storePath: string, io: CliIo, sub: string | undef
       const it = d.item;
       io.out(`Item ${it.item_id}${it.evidence_expired ? '   [evidence expired]' : ''}\n`);
       io.out(`  partition: ${it.partition}   kind: ${it.kind}   status: ${it.status}   importance: ${it.importance}\n`);
-      io.out(`  source: ${it.source_type}   visibility: ${it.visibility}   scope: ${it.scope}\n`);
+      io.out(`  source: ${it.source_type}   visibility: ${it.visibility}   level: ${privacyClass(it)}   scope: ${it.scope}\n`);
       io.out(`  flags: locked=${it.locked} suppressed=${it.suppressed}   version: ${it.version}\n`);
       io.out(`  gist: ${it.gist}\n`);
       if (it.detail) io.out(`  detail: ${it.detail}\n`);
@@ -506,7 +507,8 @@ async function inspect(db: Db, storePath: string, io: CliIo, sub: string | undef
 }
 
 function itemLine(it: ItemSummary): string {
-  const flags = [it.tier === 'agenda' ? 'agenda' : '', it.visibility !== 'open' ? it.visibility : '', it.locked ? 'locked' : '', it.suppressed ? 'suppressed' : '', it.evidence_expired ? 'evidence expired' : ''].filter(Boolean);
+  const level = privacyClass(it);
+  const flags = [it.tier === 'agenda' ? 'agenda' : '', it.visibility !== 'open' ? it.visibility : '', level !== 'c1' ? level : '', it.locked ? 'locked' : '', it.suppressed ? 'suppressed' : '', it.evidence_expired ? 'evidence expired' : ''].filter(Boolean);
   return `${it.item_id}  ${it.partition}/${it.kind}  ${it.status}  imp ${it.importance}${flags.length ? `  [${flags.join(', ')}]` : ''}  ${it.gist}`;
 }
 

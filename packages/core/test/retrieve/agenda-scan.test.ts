@@ -28,14 +28,15 @@ function seed(db: Db, rows: Array<Partial<CreateItemInput> & { gist: string; fro
 }
 
 let host = 0;
-function ask(db: Db, text: string, cfg: ServiceConfig = {}, agent = 'hermes'): { context: string; injection_id: string | null } {
+// AG-3 round 3: one-to-one (`dm`) unless a test passes `shared`.
+function ask(db: Db, text: string, cfg: ServiceConfig = {}, agent = 'hermes', occasion: 'dm' | 'shared' = 'dm'): { context: string; injection_id: string | null } {
   const svc = new MemoryService(db, { timezone: TZ, compile: { agenda: true }, ...cfg });
   const s = svc.sessionOpen({ agent, host_session_id: `scan-${++host}`, now: NOW });
-  return svc.turnUser({ session_id: s.session_id, text, now: NOW + 1 });
+  return svc.turnUser({ session_id: s.session_id, text, now: NOW + 1, occasion });
 }
 
-const scan = (db: Db, query: string, principal = MAIN) =>
-  scanAgenda(db, { query, now: NOW, tick: 1, config: resolveConfig({ timezone: TZ }), principal, hybrid: true }).lines.map((l) => l.text);
+const scan = (db: Db, query: string, principal = MAIN, occasion: 'dm' | 'shared' = 'dm') =>
+  scanAgenda(db, { query, now: NOW, tick: 1, config: resolveConfig({ timezone: TZ }), principal, hybrid: true, occasion }).lines.map((l) => l.text);
 
 test('line format: spans always carry the year; countdowns only at day or weekend precision', () => {
   assert.equal(formatSpan('2023-06-29', '2023-07-05', 'week'), '2023-06-29 ~ 07-05');
@@ -102,11 +103,13 @@ test('scan: (b) needs a lexical match; (c) also lists the next 30 days', () => {
   assert.deepEqual(scan(db, '去北京看展览有什么计划？').map((l) => l.split('] ')[1]), ['去北京看展览', '去杭州出差']);
 });
 
-test('scan: a third-party question never shows the user\'s private row, even on topic', () => {
+test('scan (round 3): the occasion decides, not the wording: dm shows the private row, shared never', () => {
   const { db } = freshStore();
   seed(db, [{ gist: '去做心理咨询', from: '2026-12-20', kind: 'plan', visibility: 'private', category: 'health' }]);
-  assert.deepEqual(scan(db, '我妹妹下个月什么时候去做心理咨询？'), []);
-  assert.equal(scan(db, '我下个月什么时候去做心理咨询？').length, 1);
+  for (const q of ['我妹妹下个月什么时候去做心理咨询？', '我下个月什么时候去做心理咨询？']) {
+    assert.equal(scan(db, q).length, 1, q);
+    assert.deepEqual(scan(db, q, MAIN, 'shared'), [], q);
+  }
 });
 
 test('rendering: stored text and the user message cannot forge the block', () => {

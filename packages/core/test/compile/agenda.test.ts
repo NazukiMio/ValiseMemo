@@ -66,7 +66,7 @@ function seededAgenda(db: Db, record: RecordRow, gist: string, from: string, to:
 
 test('the experience compile is untouched: 754799e prompt hash, no agenda in the request even with agenda rows stored', () => {
   assert.equal(EXPERIENCE_PROMPT_HASH, '3f7c2f0728f4');
-  assert.equal(AGENDA_PROMPT_HASH, '80b74590dd10');
+  assert.equal(AGENDA_PROMPT_HASH, '478864587c34');
   const { db, session } = freshStore();
   const old = say(db, session, '我下周六要去湖边野餐。', '2023-05-01');
   compiled(db);

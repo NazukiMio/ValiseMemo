@@ -322,6 +322,14 @@ class _Gate:
     message_id: str  # the bound platform message id (Telegram) or "" (CLI: the message uid is used)
 
 
+def _occasion(gate):
+    """AG-3: `dm` for the CLI and for a Telegram chat Hermes declares private; `shared` otherwise (fail-closed).
+    Today the gate admits only those two entry points, so `shared` is not reached; it guards any wider gate later."""
+    if gate.entry == "cli":
+        return "dm"
+    return "dm" if gate.entry.startswith("telegram:") and _bound("CHAT_TYPE") == "dm" else "shared"
+
+
 @dataclass
 class _ActiveTurn:
     uid: str
@@ -507,6 +515,7 @@ class ValiseMemoContextEngine(ContextCompressor):
         result = self._call("turn.user", {
             "session_id": handle, "text": typed_ask_text(incoming) or _text(incoming.get("content")),
             "host_message_id": host_id, "capture_only": self._mode() == "shadow",
+            "occasion": _occasion(gate),
             "context_tokens": max(0, int(getattr(self, "last_prompt_tokens", 0) or 0)),
             "context_window": max(0, int(budget or 0)),
         }, timeout=10.0)
@@ -691,6 +700,7 @@ class ValiseMemoContextEngine(ContextCompressor):
             result = self._call("turn.control", {
                 "session_id": active.handle, "name": name, "args": args,
                 "calendar": self._calendar_observation(kwargs.get("messages")) if name == "schedule" else None,
+                "occasion": _occasion(active.gate),
             }, timeout=10.0)
         except Exception as error:
             self._fail("control", error)

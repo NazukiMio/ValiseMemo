@@ -47,6 +47,7 @@ import { historyAnchor, historyTopic, supportsHistoryValue } from './history.ts'
 import { renderEntryLines } from './render.ts';
 import { estimateTokens } from './tokens.ts';
 import type { RecallEntry, RecallResult, RecallTrigger } from './types.ts';
+import { isPrivateLevel, privacyClass } from '../iam/level.ts';
 import { canRead, evaluate, type Principal } from '../iam/policy.ts';
 import { MAIN } from '../iam/builtin.ts';
 
@@ -331,6 +332,8 @@ export function recall(db: Db, input: RecallInput): RecallResult {
 
   const gate = (id: string): Extract<RecallObservation, { stage: 'gate' }>['decision'] => {
     const { item } = pool.get(id)!;
+    // The level (docs/11 §11.15) is the one place that says what is private (c3) or sealed (c4).
+    const level = privacyClass(item, cfg.privacy);
     if (frame && !query) return 'intent';
     const direct = isUser && lexicalTopic(id);
     const pid = personIdFromSubject(item.subject);
@@ -339,12 +342,13 @@ export function recall(db: Db, input: RecallInput): RecallResult {
       const personFrameBlocks = frame ? !frame.allowPersonTopic : false;
       const readable = evaluate(principal, 'memory:Read', item, {
         surface: 'turn',
-        topical: item.visibility !== 'open' && (direct || semanticTopic(id)),
+        topical: isPrivateLevel(level) && (direct || semanticTopic(id)),
         ownerProof: experience ? (ownerTask?.authorized ? 'proved' : 'unproved') : 'none',
         frameBlocks: personFrameBlocks,
         strictCloud: !!experience && cfg.privacy_mode === 'strict' && experience.modelLocation !== 'local',
+        privacy: cfg.privacy,
       }).allow;
-      if (!readable && item.visibility === 'sealed') return 'privacy';
+      if (!readable && level === 'c4') return 'privacy';
       if (item.suppressed && (!direct || personFrameBlocks)) return 'suppressed';
       if (!readable) return 'privacy';
       return 'pass';
@@ -354,14 +358,15 @@ export function recall(db: Db, input: RecallInput): RecallResult {
     // function supplies the context: the topic test, the owner-task proof, the frame and the route.
     const readable = evaluate(principal, 'memory:Read', item, {
       surface: 'turn',
-      topical: item.visibility !== 'open' && (direct || semanticTopic(id)),
+      topical: isPrivateLevel(level) && (direct || semanticTopic(id)),
       ownerProof: experience ? (ownerTask?.authorized ? 'proved' : 'unproved') : 'none',
       frameBlocks: userFrameBlocks,
       strictCloud: !!experience && cfg.privacy_mode === 'strict' && experience.modelLocation !== 'local',
+      privacy: cfg.privacy,
     }).allow;
     // A denied sealed item reports privacy before suppression, as before. Direct evidence can still recover a
     // suppressed item.
-    if (!readable && item.visibility === 'sealed') return 'privacy';
+    if (!readable && level === 'c4') return 'privacy';
     if (item.suppressed && (!direct || userFrameBlocks)) return 'suppressed';
     if (!readable) return 'privacy';
     return 'pass';

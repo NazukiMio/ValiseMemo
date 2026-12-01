@@ -63,27 +63,28 @@ export const MAIN_CARE: PolicyGroup = replaceTurnPrivate('main-care', [
   { sid: 'care-kind', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'private', subject: 'user', kind: ['boundary', 'directive'] }, context: { surface: 'care', strictCloud: false } },
 ]);
 
-/** Built-in restricted role for background / worker subagents: open non-sensitive memory only, no care, no forget. */
+/**
+ * Built-in restricted role for background / worker subagents: c1 memory only (docs/11 §11.15), no care, no forget.
+ * Before AG-3 this read "open and no category"; c1 is exactly that unless the user explicitly set a category open.
+ */
 export const WORKER_GROUP: PolicyGroup = {
   name: 'worker-open',
   statements: [
-    { sid: 'deny-private-sealed', effect: 'deny', actions: ['memory:Read', 'memory:Forget'], resource: { visibility: ['private', 'sealed'] } },
-    { sid: 'deny-sensitive-category', effect: 'deny', actions: ['memory:Read'], resource: { category: ['health', 'money', 'intimacy', 'trauma', 'others'] } },
+    { sid: 'deny-above-c1', effect: 'deny', actions: ['memory:Read', 'memory:Forget'], resource: { level: ['c2', 'c3', 'c4'] } },
     { sid: 'deny-care', effect: 'deny', actions: ['memory:Read'], context: { surface: 'care' } },
     { sid: 'deny-forget', effect: 'deny', actions: ['memory:Forget'] },
-    { sid: 'allow-open-work', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'open', category: null }, context: { surface: ['profile', 'standing', 'turn', 'sibling', 'tool', 'vector-doc'], markedSource: false } },
+    { sid: 'allow-c1-work', effect: 'allow', actions: ['memory:Read'], resource: { level: 'c1' }, context: { surface: ['profile', 'standing', 'turn', 'sibling', 'tool', 'vector-doc'], markedSource: false } },
   ],
 };
 
-/** Built-in restricted role for external / group-facing agents: open uncateg. user items only, no person cards or care. */
+/** Built-in restricted role for external / group-facing agents: c1 user items only, no person cards or care. */
 export const EXTERNAL_GROUP: PolicyGroup = {
   name: 'external-open',
   statements: [
-    { sid: 'deny-private-sealed', effect: 'deny', actions: ['memory:Read', 'memory:Forget'], resource: { visibility: ['private', 'sealed'] } },
-    { sid: 'deny-sensitive-category', effect: 'deny', actions: ['memory:Read'], resource: { category: ['health', 'money', 'intimacy', 'trauma', 'others'] } },
+    { sid: 'deny-above-c1', effect: 'deny', actions: ['memory:Read', 'memory:Forget'], resource: { level: ['c2', 'c3', 'c4'] } },
     { sid: 'deny-internal-surfaces', effect: 'deny', actions: ['memory:Read'], context: { surface: ['care', 'history', 'lookup', 'mcp', 'tool'] } },
     { sid: 'deny-forget', effect: 'deny', actions: ['memory:Forget'] },
-    { sid: 'allow-open-user', effect: 'allow', actions: ['memory:Read'], resource: { visibility: 'open', subject: 'user', category: null }, context: { surface: ['profile', 'standing', 'turn'], markedSource: false } },
+    { sid: 'allow-c1-user', effect: 'allow', actions: ['memory:Read'], resource: { level: 'c1', subject: 'user' }, context: { surface: ['profile', 'standing', 'turn'], markedSource: false } },
   ],
 };
 
