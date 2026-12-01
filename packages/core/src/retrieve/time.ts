@@ -7,6 +7,20 @@ export interface LocalParts {
   weekday: string;
 }
 
+const DAY_MS = 86_400_000;
+
+/** Use UTC day numbers to do arithmetic on calendar dates, independently of local DST. */
+export const calendarDay = (year: number, month: number, day: number): number => Date.UTC(year, month - 1, day) / DAY_MS;
+export const isoOf = (day: number): string => new Date(day * DAY_MS).toISOString().slice(0, 10);
+export const dayOf = (iso: string): number => Date.parse(`${iso}T00:00:00Z`) / DAY_MS;
+export const daysInMonth = (year: number, month: number): number => new Date(Date.UTC(year, month, 0)).getUTCDate();
+export const mondayIndex = (day: number): number => ((day + 3) % 7 + 7) % 7;
+
+export function calendarParts(day: number): { year: number; month: number; day: number } {
+  const date = new Date(day * DAY_MS);
+  return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
+}
+
 const fmtCache = new Map<string, Intl.DateTimeFormat>();
 
 function formatter(tz: string): Intl.DateTimeFormat {
@@ -48,7 +62,7 @@ export function localParts(ts: number, tz: string): LocalParts {
  */
 export function localDayNumber(ts: number, tz: string, boundaryHour: number): number {
   const p = localParts(ts, tz);
-  const day = Date.UTC(p.year, p.month - 1, p.day) / 86_400_000;
+  const day = calendarDay(p.year, p.month, p.day);
   return p.hour < boundaryHour ? day - 1 : day;
 }
 

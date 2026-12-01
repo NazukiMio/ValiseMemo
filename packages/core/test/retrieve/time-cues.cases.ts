@@ -276,3 +276,10 @@ export const EN_NEGATIVE: readonly string[] = [
   'Is Thanksgiving turkey hard to cook?', 'How long until the pasta is done?', "When's the best time to plant tomatoes?",
   "Did you see the photos in Jan's album?", 'Can I wait until Jan replies?',
 ];
+
+// Original fixed-list negatives that now fire through the general clock or duration question frames.
+// Keep them in the negative totals.
+export const KNOWN_FALSE_TRIGGERS = {
+  zh: ['现在几点了', '还有多久到？'],
+  en: ['How long until the pasta is done?'],
+} as const;

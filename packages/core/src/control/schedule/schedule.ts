@@ -66,6 +66,7 @@ export interface ScheduleResult {
 
 const MAX_DAYS = 31;
 const MAX_ROWS = 20;
+export const TOPIC_LOOKUP_RADIUS_DAYS = 365;
 const QUOTATION = /[“「『"][^”」』"\n]+[”」』"]/gu;
 const INDIRECT = /(?:假如|假设|举例|如果|要是|设想|试着|据说|听说|翻译|润色|台词|他(?:们)?说|她(?:们)?说|别人说|朋友说|同事说)|\b(?:hypothetical|suppose|as an example|translate|proofread|(?:he|she|they) said)\b/iu;
 const NEGATED = /(?:不是|并非|没有|不用|无需|不必|别|不要|不想|拒绝)(?:再|去|把|给|替我|帮我|想|要|继续|只){0,3}(?:记|存|录|改|取消|挪|调|同步|写)|\b(?:don't|do not|no need to) (?:record|save|change|move|cancel|update)\b/iu;
@@ -165,11 +166,14 @@ function listed(
   const inside = (date: string) => date >= from && date <= through;
   const candidates = file.recurring.map(({ value }) => value).filter(matches);
   const touchedDates = new Map<string, ScheduleEntry>();
-  for (let step = 0; step <= scheduleDateDistance(from, through); step++) {
-    const date = addScheduleDays(from, step);
-    for (const row of candidates.filter((row) => recurringOn(row, date))) {
-      const override = file.overrides.find(({ value }) => value.id === row.id && value.originalDate === date)?.value;
-      touchedDates.set(`${row.id}/${date}`, occurrence(file, row, date, override));
+  if (candidates.length) {
+    const distance = scheduleDateDistance(from, through);
+    for (let step = 0; step <= distance; step++) {
+      const date = addScheduleDays(from, step);
+      for (const row of candidates.filter((row) => recurringOn(row, date))) {
+        const override = file.overrides.find(({ value }) => value.id === row.id && value.originalDate === date)?.value;
+        touchedDates.set(`${row.id}/${date}`, occurrence(file, row, date, override));
+      }
     }
   }
   // Include moved occurrences when the query covers their destination but omits their original date.
@@ -407,7 +411,7 @@ export interface ScheduleRecurringView {
 
 /**
  * AG-2: read-only listing of the schedule file for the agenda block (docs/13 §13.5). The same parser and expansion as
- * the `schedule` tool's list action, with no day-range clamp; never writes and never calls a calendar. Regular
+ * the `schedule` tool's list action, with a bound of one year on either side for topic queries. Regular
  * occurrences of a recurring arrangement come back once per arrangement (`recurring`); dated events and overridden
  * occurrences (moved, retimed, cancelled) come back one by one (`single`). A missing, invalid or unreadable file
  * lists nothing (the tool reports those to the assistant).
@@ -415,14 +419,18 @@ export interface ScheduleRecurringView {
 export function listScheduleRange(path: string, from: string, through: string, timezone: string): { recurring: ScheduleRecurringView[]; single: ScheduleEntry[] } {
   const none = { recurring: [], single: [] };
   try {
+    // Schedule files support dates from 1900 onward. A derived window can begin earlier.
+    const first = from < '1900-01-01' ? '1900-01-01' : from;
+    if (through < first || scheduleDateDistance(first, through) > 2 * TOPIC_LOOKUP_RADIUS_DAYS) return none;
     const file = loadScheduleFile(path);
     if (file.issues.length || file.original === null) return none;
-    const result = listed(file, { from, through, timezone }, Number.POSITIVE_INFINITY);
+    const result = listed(file, { from: first, through, timezone }, Number.POSITIVE_INFINITY);
     if (result.status !== 'listed') return none;
     const bases = new Map(file.recurring.map(({ value }) => [value.id, value]));
     const recurring = new Map<string, ScheduleRecurringView>();
     const single: ScheduleEntry[] = [];
     for (const e of result.entries ?? []) {
+      if (e.date < first || e.date > through) continue;
       const base = bases.get(e.id);
       const regular = base && e.status === 'scheduled' && e.date === e.originalDate && e.time === base.time;
       if (!base || !regular) { single.push(e); continue; }

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 import { correctExperience } from '../../src/control/experience.ts';
+import { listScheduleRange } from '../../src/control/schedule/schedule.ts';
 import { scanAgenda } from '../../src/retrieve/agenda.ts';
 import { resolveConfig } from '../../src/retrieve/config.ts';
 import { hybridTopicFrame } from '../../src/retrieve/hybrid-policy.ts';
@@ -50,6 +51,36 @@ function world(rows: Row[], recurring = '', dated = '') {
   return { db, items, ask, schedulePath };
 }
 const lines = (block: string) => block.split('\n').filter((l) => l.startsWith('- '));
+
+test('long rolling cues share one bounded window for timeline and schedule', () => {
+  const { ask, schedulePath } = world([
+    { gist: 'Willow workshop', from: '2027-11-29' },
+    { gist: 'Cedar workshop', from: '2027-11-30' },
+  ], '| daily | Morning walk | Daily | 08:00 | | | |\n',
+  '| near | Indigo checkup | 2027-05-01 | 14:00 | |\n| far | Amber checkup | 2027-11-30 | 14:00 | |\n');
+  const text = 'What are my plans for the next 500 years?';
+  const cue = detectTimeCue(text, NOW, TZ);
+  assert.ok(cue.kind === 'range');
+  const schedule = listScheduleRange(schedulePath, cue.from, cue.to, TZ);
+  assert.equal(schedule.recurring[0]?.dates.length, 366);
+  assert.deepEqual(schedule.single.map(entry => entry.title), ['Indigo checkup']);
+  const { block } = ask(text);
+  assert.match(block, /Willow workshop/u);
+  assert.match(block, /Indigo checkup/u);
+  assert.doesNotMatch(block, /Cedar workshop|Amber checkup/u);
+});
+
+test('when cues search both agenda sources by topic within 365 days', () => {
+  const { ask } = world([
+    { gist: 'Violet appointment follow-up', from: '2027-11-29' },
+    { gist: 'Violet appointment paperwork', from: '2027-11-30' },
+  ], '',
+  '| near | Violet appointment consult | 2027-05-01 | 14:00 | |\n| far | Violet appointment fitting | 2027-11-30 | 14:00 | |\n');
+  const { block } = ask('My Violet appointment was in 2015. When is my next Violet appointment?');
+  assert.match(block, /Violet appointment follow-up/u);
+  assert.match(block, /Violet appointment consult/u);
+  assert.doesNotMatch(block, /paperwork|fitting/u);
+});
 
 test('A1: a correction never targets a timeline row shown in <agenda>', () => {
   const { db, ask, items } = world([{ gist: '去杭州出差', from: '2026-12-02', kind: 'plan' }]);

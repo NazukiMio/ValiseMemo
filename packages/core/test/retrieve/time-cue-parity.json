@@ -1,0 +1,206 @@
+{
+  "ts": 1795917600,
+  "timezone": "Asia/Shanghai",
+  "cases": [
+    {
+      "text": "下个月有什么安排？",
+      "score": 0.96978771717208
+    },
+    {
+      "text": "去年夏天我们去的那个海边叫什么？",
+      "score": 0.22623895084148352
+    },
+    {
+      "text": "我什么时候开始学游泳的",
+      "score": 0.9957902301376668
+    },
+    {
+      "text": "妈妈的生日是几号来着",
+      "score": 0.9790968078727806
+    },
+    {
+      "text": "周末有什么打算？",
+      "score": 0.8905848132358783
+    },
+    {
+      "text": "昨天我去了哪里？",
+      "score": 0.5742539409764369
+    },
+    {
+      "text": "上个月看了哪些电影",
+      "score": 0.7996692800131713
+    },
+    {
+      "text": "上周二开会说了什么",
+      "score": 0.3434468325341388
+    },
+    {
+      "text": "12月3号有什么事？",
+      "score": 0.7988606608945912
+    },
+    {
+      "text": "三天前我说要买什么来着？",
+      "score": 0.6840676356429437
+    },
+    {
+      "text": "寒假有什么打算",
+      "score": 0.895792868144828
+    },
+    {
+      "text": "我啥时候说过要去露营",
+      "score": 0.9906633628354479
+    },
+    {
+      "text": "这周末有什么计划？",
+      "score": 0.7715578489502405
+    },
+    {
+      "text": "我今天很累",
+      "score": 0.0664297411736983
+    },
+    {
+      "text": "有时候我会想起小时候",
+      "score": 0.43817516763782677
+    },
+    {
+      "text": "今天天气真好",
+      "score": 0.007581970006044031
+    },
+    {
+      "text": "上周我去爬山了",
+      "score": 0.054884749325610625
+    },
+    {
+      "text": "我最近睡得不太好",
+      "score": 0.030021172576346705
+    },
+    {
+      "text": "今年过得真快",
+      "score": 0.0543580465960795
+    },
+    {
+      "text": "这个计划不错",
+      "score": 0.00888671515954012
+    },
+    {
+      "text": "晚安，明天聊",
+      "score": 0.1177126451075059
+    },
+    {
+      "text": "以后再说",
+      "score": 0.08157994829164325
+    },
+    {
+      "text": "等会儿给你打电话",
+      "score": 0.31696140321833705
+    },
+    {
+      "text": "这周工作好忙",
+      "score": 0.054527926994068956
+    },
+    {
+      "text": "我先去吃饭",
+      "score": 0.4262246573701579
+    },
+    {
+      "text": "What do I have planned next month?",
+      "score": 0.9970786640575523
+    },
+    {
+      "text": "What was that beach we went to last summer?",
+      "score": 0.31814465573198936
+    },
+    {
+      "text": "When did I start learning to swim?",
+      "score": 0.9952461186032451
+    },
+    {
+      "text": "What date is mom's birthday?",
+      "score": 0.9370507526325806
+    },
+    {
+      "text": "What am I doing tomorrow?",
+      "score": 0.9826790981114599
+    },
+    {
+      "text": "Did I see anyone last week?",
+      "score": 0.9500327487922196
+    },
+    {
+      "text": "Who am I meeting next Wednesday?",
+      "score": 0.9385913015074179
+    },
+    {
+      "text": "What are my plans for next year?",
+      "score": 0.9939451874399742
+    },
+    {
+      "text": "What did I say I would buy three days ago?",
+      "score": 0.9518620211287947
+    },
+    {
+      "text": "Any plans for the winter?",
+      "score": 0.9667783871967721
+    },
+    {
+      "text": "When did I say I wanted to go camping?",
+      "score": 0.9978618388428777
+    },
+    {
+      "text": "What's coming up this weekend?",
+      "score": 0.582714967649305
+    },
+    {
+      "text": "What trips have I planned?",
+      "score": 0.9963389176160445
+    },
+    {
+      "text": "I am so tired today",
+      "score": 0.25012769612460484
+    },
+    {
+      "text": "Sometimes I think about my childhood",
+      "score": 0.5085713205884934
+    },
+    {
+      "text": "The weather is lovely today",
+      "score": 0.08845948763504255
+    },
+    {
+      "text": "I went hiking last week",
+      "score": 0.048495594474024364
+    },
+    {
+      "text": "I have not been sleeping well recently",
+      "score": 0.6003320020082787
+    },
+    {
+      "text": "This year went by so fast",
+      "score": 0.018891863482761204
+    },
+    {
+      "text": "I plan to learn guitar",
+      "score": 0.05835675524732597
+    },
+    {
+      "text": "Good morning",
+      "score": 0.06204911376562565
+    },
+    {
+      "text": "I usually skip coffee",
+      "score": 0.10743518871929897
+    },
+    {
+      "text": "I will call you in a bit",
+      "score": 0.015651529016656812
+    },
+    {
+      "text": "Work is busy this week",
+      "score": 0.08907422889797781
+    },
+    {
+      "text": "I am going to grab lunch",
+      "score": 0.15522018546881816
+    }
+  ]
+}

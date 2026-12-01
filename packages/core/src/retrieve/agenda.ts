@@ -11,7 +11,7 @@ import type { Db } from '../store/db.ts';
 import type { ItemRow, OccursPrecision } from '../store/items.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
 import { sharesContent } from '../compile/content-keys.ts';
-import { listScheduleRange } from '../control/schedule/schedule.ts';
+import { listScheduleRange, TOPIC_LOOKUP_RADIUS_DAYS } from '../control/schedule/schedule.ts';
 import { isPrivateLevel, privacyClass } from '../iam/level.ts';
 import { evaluate, type Principal } from '../iam/policy.ts';
 import type { RetrieveConfig } from './config.ts';
@@ -19,8 +19,10 @@ import { REWRITE_FILTER, scopeFilterFor, sealedSourceFree } from './eligible.ts'
 import type { ExperienceRecallAuthority } from './experience-policy.ts';
 import { turnFrame } from './recall.ts';
 import { TextIndex } from './text-index.ts';
-import { formatIsoDate, localParts } from './time.ts';
-import { dayOf, detectTimeCue, isoOf, withoutCues, type TimeCue } from './time-cues.ts';
+import { dayOf, formatIsoDate, isoOf, localParts } from './time.ts';
+import { detectTimeCue, withoutCues, type TimeCue } from './time-cues.ts';
+
+export { scheduleIntent } from './time-cues.ts';
 import { analyze, relevanceOf } from './tokenize.ts';
 
 /** Lexical floor for (b) and (c): lower than recall's, since the pool is small and only scanned on time questions. */
@@ -118,18 +120,6 @@ export function dateStatus(from: string, to: string, today: string, exact: boole
 // ---- the scan ----
 
 /**
- * AG-3 round 3: one closed class of schedule-intent words. A plans or range turn with one of them gets the larger
- * budget (`budgets.agenda_own_tokens`). This decides capacity only, never privacy: a wrong guess costs tokens, so the
- * class stays small and is not extended for edge phrasings.
- */
-const SCHEDULE_INTENT = /安排|计划|打算|日程|行程|待办|有空|忙|有约|约了|有事|事情|要做|要办|会议|开会|\b(?:schedule[ds]?|plans?|planned|free|busy|appointments?|meetings?|calendar|due|agenda|up to|going on|on my plate|(?:have|got|anything|what['’]s)\s+on)\b/iu;
-
-/** The turn asks about the user's schedule in general (capacity only; see SCHEDULE_INTENT). */
-export function scheduleIntent(text: string): boolean {
-  return SCHEDULE_INTENT.test(text.normalize('NFKC'));
-}
-
-/**
  * Detects the turn's time cue and, if there is one, returns the ranked agenda lines this principal may read.
  * Returns no lines when nothing qualifies; the caller then renders exactly what it rendered before AG-2.
  */
@@ -165,7 +155,7 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
   const contentA = analyze(content);
   const blocked = experienceForbiddenIds(db, !!experience);
   const all = agendaRows(db, scopes).filter((r) => !blocked.has(r.item_id));
-  const wide = (cue.kind === 'plans' || cue.kind === 'range') && scheduleIntent(query);
+  const wide = cue.kind === 'plans' || (cue.kind === 'range' && cue.plans);
   const readable = (row: ItemRow): { ok: boolean; priv: boolean } => {
     // The level (docs/11 §11.15): sealed rows never reach here, so private means c3.
     const level = privacyClass(row, cfg.privacy);
@@ -183,10 +173,16 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
     return { ok: allow, priv };
   };
 
-  const rows = all.map((row) => {
+  const topicFrom = todayN - TOPIC_LOOKUP_RADIUS_DAYS;
+  const topicTo = todayN + TOPIC_LOOKUP_RADIUS_DAYS;
+  const bounds: [number, number] | null = cue.kind === 'range' ? [dayOf(cue.from), dayOf(cue.to)]
+    : cue.kind === 'when' ? [topicFrom, topicTo] : null;
+  const rows = all.flatMap((row) => {
     const from = formatIsoDate(row.occurs_from_ts!, tz);
     const to = formatIsoDate(row.occurs_to_ts!, tz);
-    return { row, from, to, f: dayOf(from), t: dayOf(to), rel: relevanceOf(contentA, analyze(row.gist)) };
+    const f = dayOf(from), t = dayOf(to);
+    if (bounds && (f > bounds[1] || t < bounds[0])) return [];
+    return [{ row, from, to, f, t, rel: relevanceOf(contentA, analyze(row.gist)) }];
   });
 
   // Lexical candidates through the same FTS index recall uses (bigrams and words), over the agenda pool only.
@@ -208,9 +204,8 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
   let picked: { r: (typeof rows)[number]; score: number; dist: number }[];
   let window: [string, string] | null = null;
   if (cue.kind === 'range') {
-    const a = dayOf(cue.from), b = dayOf(cue.to);
     window = [cue.from, cue.to];
-    picked = rows.filter((r) => r.f <= b && r.t >= a).map((r) => ({ r, score: lexRel(r), dist: Math.abs(r.f - todayN) }));
+    picked = rows.map((r) => ({ r, score: lexRel(r), dist: Math.abs(r.f - todayN) }));
   } else {
     const matched = rows.filter((r) => lexRel(r) >= AGENDA_RELEVANCE);
     if (cue.kind === 'when') {
@@ -229,10 +224,10 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
   // SCHEDULE_LINES lines. A day-precision timeline row on the same date as an entry, with shared content, repeats it
   // and is dropped (B2).
   // AG-3 round 3: schedule entries are the user's own, so they show only in `dm`, on every time-cued turn there.
-  // A `when` question has no window: entries a year either side whose title matches its topic (round 4).
+  // A `when` question matches by topic within a year either side (round 4).
   const onTopic = (title: string) => relevanceOf(contentA, analyze(title)) >= AGENDA_RELEVANCE;
   const listed = dm && input.schedulePath && (window || cue.kind === 'when')
-    ? listScheduleRange(input.schedulePath, window ? window[0] : isoOf(todayN - 365), window ? window[1] : isoOf(todayN + 365), tz)
+    ? listScheduleRange(input.schedulePath, window ? window[0] : isoOf(topicFrom), window ? window[1] : isoOf(topicTo), tz)
     : { recurring: [], single: [] };
   const schedule = window ? listed : { single: listed.single.filter((e) => onTopic(e.title)), recurring: listed.recurring.filter((r) => onTopic(r.title)) };
   const entryDates = [
