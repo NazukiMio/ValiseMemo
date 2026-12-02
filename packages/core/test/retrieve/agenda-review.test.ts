@@ -204,3 +204,64 @@ test('D1 (round 3): schedule lines show only in dm, whoever the turn is about; D
   db.prepare("UPDATE items SET status = 'contested' WHERE item_id = ?").run(items[1]!.item_id);
   assert.ok(!ask('我下个月有什么安排？').block.includes('上海'));
 });
+
+test('compound time cues: overlapping windows include full span and disjoint windows exclude middle-gap noise', () => {
+  const NOV15 = Date.UTC(2026, 10, 15, 12, 0, 0) / 1000; // 2026-11-15 Sun 20:00 Asia/Shanghai
+  // 1) Overlapping compound ("下周和月底") includes both 11-18 and 11-28.
+  {
+    const { db } = freshStore();
+    seed(db, [
+      { gist: '下周三例行盘点', from: '2026-11-18', kind: 'plan' },
+      { gist: '南京博物院借阅改期', from: '2026-11-28', kind: 'plan' },
+      { gist: '十二月年终整理', from: '2026-12-10', kind: 'plan' },
+    ]);
+    const scan = scanAgenda(db, {
+      query: '下周和月底我有什么安排？',
+      now: NOV15,
+      tick: 1,
+      config: resolveConfig({ timezone: TZ }),
+      principal: MAIN,
+      hybrid: true,
+      occasion: 'shared',
+    });
+    const text = scan.lines.map((l) => l.text).join('\n');
+    assert.match(text, /下周三例行盘点/u);
+    assert.match(text, /南京博物院借阅改期/u);
+    assert.doesNotMatch(text, /十二月年终整理/u);
+  }
+
+  // 2) Disjoint compound ("明天和下个月底") excludes middle-gap rows and middle-gap single schedule entries,
+  //    while collapsing a Daily recurring schedule entry into 1 line.
+  {
+    const { db, dir } = freshStore();
+    const middleRows: Row[] = Array.from({ length: 12 }, (_, i) => ({
+      gist: `中间空白期干扰安排第${i + 1}项`,
+      from: `2026-11-${String(18 + (i % 10)).padStart(2, '0')}`,
+      kind: 'plan',
+    }));
+    seed(db, [
+      { gist: '明天上午去取样品', from: '2026-11-16', kind: 'plan' },
+      ...middleRows,
+      { gist: '下个月底提交年度报告', from: '2026-12-28', kind: 'plan' },
+    ]);
+    const schedulePath = join(dir, 'schedule.md');
+    writeFileSync(
+      schedulePath,
+      HEAD +
+        '| walk | 晨间散步 | Daily | 07:30 | | | |\n' +
+        MID +
+        '| mid | 中间期看展 | 2026-11-25 | 14:00 | |\n' +
+        '| end | 年底体检 | 2026-12-29 | 09:00 | |\n',
+    );
+    const svc = new MemoryService(db, { timezone: TZ, compile: { agenda: true }, budgets: { agenda_own_tokens: 120 } }, {}, { schedulePath });
+    const s = svc.sessionOpen({ agent: 'hermes', host_session_id: 'disjoint-1', now: NOV15 });
+    const r = svc.turnUser({ session_id: s.session_id, text: '明天和下个月底有什么安排？', now: NOV15 + 1, occasion: 'dm' });
+    const block = /<agenda>\n[\s\S]*?\n<\/agenda>/.exec(r.context)?.[0] ?? '';
+    assert.match(block, /明天上午去取样品/u);
+    assert.match(block, /下个月底提交年度报告/u);
+    assert.match(block, /年底体检/u);
+    assert.doesNotMatch(block, /中间空白期干扰安排|中间期看展/u);
+    assert.equal(block.match(/晨间散步/gu)?.length ?? 0, 1, block);
+    assert.ok(block.includes('[daily 07:30, schedule] 晨间散步'), block);
+  }
+});

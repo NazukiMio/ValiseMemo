@@ -11,7 +11,7 @@ import type { Db } from '../store/db.ts';
 import type { ItemRow, OccursPrecision } from '../store/items.ts';
 import { experienceForbiddenIds } from '../store/experience.ts';
 import { sharesContent } from '../compile/content-keys.ts';
-import { listScheduleRange, TOPIC_LOOKUP_RADIUS_DAYS } from '../control/schedule/schedule.ts';
+import { listScheduleRange, TOPIC_LOOKUP_RADIUS_DAYS, type ScheduleEntry, type ScheduleRecurringView } from '../control/schedule/schedule.ts';
 import { isPrivateLevel, privacyClass } from '../iam/level.ts';
 import { evaluate, type Principal } from '../iam/policy.ts';
 import type { RetrieveConfig } from './config.ts';
@@ -119,6 +119,41 @@ export function dateStatus(from: string, to: string, today: string, exact: boole
 
 // ---- the scan ----
 
+/** Expand schedule.md over one or more disjoint windows, deduplicating single entries and merging recurring dates. */
+function listScheduleWindows(
+  schedulePath: string,
+  windows: readonly [string, string][],
+  tz: string,
+): { recurring: ScheduleRecurringView[]; single: ScheduleEntry[] } {
+  if (windows.length === 1) return listScheduleRange(schedulePath, windows[0]![0], windows[0]![1], tz);
+  const singleSeen = new Set<string>();
+  const single: ScheduleEntry[] = [];
+  const recurringMap = new Map<string, { view: ScheduleRecurringView; dates: Set<string> }>();
+  for (const [from, to] of windows) {
+    const listed = listScheduleRange(schedulePath, from, to, tz);
+    for (const e of listed.single) {
+      const key = `${e.id}\0${e.date}\0${e.time ?? ''}`;
+      if (!singleSeen.has(key)) {
+        singleSeen.add(key);
+        single.push(e);
+      }
+    }
+    for (const r of listed.recurring) {
+      const existing = recurringMap.get(r.id);
+      if (existing) {
+        for (const d of r.dates) existing.dates.add(d);
+      } else {
+        recurringMap.set(r.id, { view: { ...r, dates: [] }, dates: new Set(r.dates) });
+      }
+    }
+  }
+  const recurring = [...recurringMap.values()].map(({ view, dates }) => ({
+    ...view,
+    dates: [...dates].sort(),
+  }));
+  return { recurring, single };
+}
+
 /**
  * Detects the turn's time cue and, if there is one, returns the ranked agenda lines this principal may read.
  * Returns no lines when nothing qualifies; the caller then renders exactly what it rendered before AG-2.
@@ -175,13 +210,17 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
 
   const topicFrom = todayN - TOPIC_LOOKUP_RADIUS_DAYS;
   const topicTo = todayN + TOPIC_LOOKUP_RADIUS_DAYS;
-  const bounds: [number, number] | null = cue.kind === 'range' ? [dayOf(cue.from), dayOf(cue.to)]
-    : cue.kind === 'when' ? [topicFrom, topicTo] : null;
+  const rangeWindows: [string, string][] | null = cue.kind === 'range'
+    ? (cue.ranges?.length ? cue.ranges : [[cue.from, cue.to]])
+    : null;
+  const bounds: [number, number][] | null = rangeWindows
+    ? rangeWindows.map(([a, b]) => [dayOf(a), dayOf(b)])
+    : cue.kind === 'when' ? [[topicFrom, topicTo]] : null;
   const rows = all.flatMap((row) => {
     const from = formatIsoDate(row.occurs_from_ts!, tz);
     const to = formatIsoDate(row.occurs_to_ts!, tz);
     const f = dayOf(from), t = dayOf(to);
-    if (bounds && (f > bounds[1] || t < bounds[0])) return [];
+    if (bounds && !bounds.some(([a, b]) => f <= b && t >= a)) return [];
     return [{ row, from, to, f, t, rel: relevanceOf(contentA, analyze(row.gist)) }];
   });
 
@@ -202,9 +241,9 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
   const lexRel = (r: (typeof rows)[number]) => (lexical.has(r.row.item_id) ? r.rel : 0);
 
   let picked: { r: (typeof rows)[number]; score: number; dist: number }[];
-  let window: [string, string] | null = null;
+  let windows: [string, string][] | null = null;
   if (cue.kind === 'range') {
-    window = [cue.from, cue.to];
+    windows = rangeWindows;
     picked = rows.map((r) => ({ r, score: lexRel(r), dist: Math.abs(r.f - todayN) }));
   } else {
     const matched = rows.filter((r) => lexRel(r) >= AGENDA_RELEVANCE);
@@ -212,7 +251,7 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
       // Most recent first among equals.
       picked = matched.map((r) => ({ r, score: lexRel(r), dist: Math.max(0, todayN - r.t) }));
     } else {
-      window = [today, isoOf(todayN + AGENDA_UPCOMING_DAYS)];
+      windows = [[today, isoOf(todayN + AGENDA_UPCOMING_DAYS)]];
       const ids = new Set(matched.map((r) => r.row.item_id));
       const upcoming = rows.filter((r) => !ids.has(r.row.item_id) && r.t >= todayN && r.f <= todayN + AGENDA_UPCOMING_DAYS);
       picked = [...matched, ...upcoming].map((r) => ({ r, score: lexRel(r) >= AGENDA_RELEVANCE ? lexRel(r) : 0, dist: Math.abs(r.f - todayN) }));
@@ -226,10 +265,10 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
   // AG-3 round 3: schedule entries are the user's own, so they show only in `dm`, on every time-cued turn there.
   // A `when` question matches by topic within a year either side (round 4).
   const onTopic = (title: string) => relevanceOf(contentA, analyze(title)) >= AGENDA_RELEVANCE;
-  const listed = dm && input.schedulePath && (window || cue.kind === 'when')
-    ? listScheduleRange(input.schedulePath, window ? window[0] : isoOf(topicFrom), window ? window[1] : isoOf(topicTo), tz)
+  const listed = dm && input.schedulePath && (windows || cue.kind === 'when')
+    ? listScheduleWindows(input.schedulePath, windows ?? [[isoOf(topicFrom), isoOf(topicTo)]], tz)
     : { recurring: [], single: [] };
-  const schedule = window ? listed : { single: listed.single.filter((e) => onTopic(e.title)), recurring: listed.recurring.filter((r) => onTopic(r.title)) };
+  const schedule = windows ? listed : { single: listed.single.filter((e) => onTopic(e.title)), recurring: listed.recurring.filter((r) => onTopic(r.title)) };
   const entryDates = [
     ...schedule.single.map((e) => ({ date: e.date, title: e.title })),
     ...schedule.recurring.flatMap((r) => r.dates.map((date) => ({ date, title: r.title }))),
@@ -243,9 +282,9 @@ export function scanAgenda(db: Db, input: AgendaScanInput): AgendaScan {
   // distance from today. A month-level plan for "next month" is inside the range and no longer loses to a row that
   // only overlaps it; a dated appointment is not crowded out by month-level rows.
   const ranks = cue.kind !== 'when';
-  const wa = window ? dayOf(window[0]) : 0, wb = window ? dayOf(window[1]) : 0;
+  const windowDays = windows ? windows.map(([a, b]): [number, number] => [dayOf(a), dayOf(b)]) : null;
   const order = (f: number, t: number, fine: boolean) => ranks
-    ? { inside: window && f >= wa && t <= wb ? 0 : 1, past: t < todayN ? 1 : 0, tier: fine ? 0 : 1 }
+    ? { inside: windowDays?.some(([wa, wb]) => f >= wa && t <= wb) ? 0 : 1, past: t < todayN ? 1 : 0, tier: fine ? 0 : 1 }
     : { inside: 0, past: 0, tier: 0 };
   type Ranked = { line: AgendaLine; score: number; inside: number; past: number; tier: number; dist: number; at: number; schedule: boolean };
   const ranked: Ranked[] = [];

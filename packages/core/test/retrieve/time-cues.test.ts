@@ -1,7 +1,9 @@
 // Part A structural extraction and rules.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { dayOf } from '../../src/retrieve/time.ts';
 import { extractTimeCueStructure, ruleTimeCue, scheduleIntent, withoutCues } from '../../src/retrieve/time-cue-structure.ts';
+import { detectTimeCue } from '../../src/retrieve/time-cues.ts';
 import { EN_NEGATIVE, EN_POSITIVE, KNOWN_FALSE_TRIGGERS, ZH_NEGATIVE, ZH_POSITIVE, type Expected } from './time-cues.cases.ts';
 import { ROUND2_CASES } from './time-cues-round2.cases.ts';
 
@@ -188,4 +190,59 @@ test('rule time cues: schedule topic follows grammatical role and stays in the a
   }
   const cue = detectRuleCue('My schedule is full. Where did I stay last weekend?', NOW, TZ);
   assert.equal(cue.kind === 'range' && cue.plans, false);
+});
+
+test('rule and learned time cues: compound ranges merge overlaps, keep disjoint windows separate, preserve background isolation, and stay bounded', () => {
+  const NOV15 = Date.UTC(2026, 10, 15, 12, 0, 0) / 1000; // 2026-11-15 Sun 20:00 Asia/Shanghai
+  for (const fn of [detectRuleCue, detectTimeCue]) {
+    const overlapping = fn('下周和月底我有什么安排？', NOV15, TZ);
+    assert.equal(overlapping.kind, 'range');
+    if (overlapping.kind === 'range') {
+      assert.equal(overlapping.from, '2026-11-16');
+      assert.equal(overlapping.to, '2026-11-30');
+      assert.equal(overlapping.ranges, undefined);
+    }
+
+    const disjoint = fn('明天和下个月底有什么安排？', NOV15, TZ);
+    assert.equal(disjoint.kind, 'range');
+    if (disjoint.kind === 'range') {
+      assert.deepEqual(disjoint.ranges, [
+        ['2026-11-16', '2026-11-16'],
+        ['2026-12-21', '2026-12-31'],
+      ]);
+    }
+
+    const enDisjoint = fn("What's on my schedule on May 3 and Nov 20?", NOV15, TZ);
+    assert.equal(enDisjoint.kind, 'range');
+    if (enDisjoint.kind === 'range') {
+      assert.deepEqual(enDisjoint.ranges, [
+        ['2026-05-03', '2026-05-03'],
+        ['2026-11-20', '2026-11-20'],
+      ]);
+    }
+  }
+
+  // Background-clause isolation preserved under both rule and learned cues.
+  const bg = detectTimeCue('I visited Violet last week. Did I see Violet yesterday?', NOV15, TZ);
+  assert.equal(bg.kind, 'range');
+  if (bg.kind === 'range') {
+    assert.deepEqual([bg.from, bg.to, bg.ranges], ['2026-11-14', '2026-11-14', undefined]);
+  }
+
+  // DoS caps: max 8 disjoint windows and max 366 cumulative days.
+  const manyDates = 'What is on my schedule on ' +
+    Array.from({ length: 20 }, (_, i) => `May ${i + 1}`).join(', ') + '?';
+  const cappedCount = detectRuleCue(manyDates, NOV15, TZ);
+  assert.equal(cappedCount.kind, 'range');
+  if (cappedCount.kind === 'range') {
+    assert.ok((cappedCount.ranges?.length ?? 1) <= 8);
+  }
+
+  const twoYears = detectRuleCue('2024年和2026年有什么安排？', NOV15, TZ);
+  assert.equal(twoYears.kind, 'range');
+  if (twoYears.kind === 'range') {
+    const windows = twoYears.ranges ?? [[twoYears.from, twoYears.to]];
+    const totalDays = windows.reduce((sum, [a, b]) => sum + dayOf(b) - dayOf(a) + 1, 0);
+    assert.ok(totalDays <= 366, `totalDays=${totalDays}`);
+  }
 });

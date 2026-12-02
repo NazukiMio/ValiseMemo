@@ -1,9 +1,10 @@
+import { dayOf, isoOf } from './time.ts';
 import { analyzeTimeExpressions, resolveTimeExpressions, type ResolvedTime } from './time-expressions.ts';
 
 type Span = [number, number];
 export type CueKind = 'range' | 'when' | 'plans';
 export type TimeCue =
-  | { kind: 'range'; from: string; to: string; ruleId: string; plans: boolean; spans: Span[] }
+  | { kind: 'range'; from: string; to: string; ranges?: [string, string][]; ruleId: string; plans: boolean; spans: Span[] }
   | { kind: 'when' | 'plans'; ruleId: string; spans: Span[] }
   | { kind: 'none' };
 
@@ -184,8 +185,12 @@ function cueChunks(text: string): Array<{ start: number; text: string }> {
       { start: normalized.length - CUE_SCAN_CHARS, text: normalized.slice(-CUE_SCAN_CHARS) }];
 }
 
+const MAX_TOTAL_RANGE_DAYS = 366;
+const MAX_DISJOINT_RANGES = 8;
+
 interface CueEvidence {
   first?: ResolvedTime;
+  ranges: [string, string][];
   hasSlot: boolean;
   hasInvalidRange: boolean;
   hasBackgroundDate: boolean;
@@ -194,11 +199,12 @@ interface CueEvidence {
 }
 
 function evidence(): CueEvidence {
-  return { hasSlot: false, hasInvalidRange: false, hasBackgroundDate: false, plans: false, spans: [] };
+  return { ranges: [], hasSlot: false, hasInvalidRange: false, hasBackgroundDate: false, plans: false, spans: [] };
 }
 
 function addEvidence(target: CueEvidence, source: CueEvidence): void {
   target.first ??= source.first;
+  for (const range of source.ranges) target.ranges.push(range);
   target.hasSlot ||= source.hasSlot;
   target.hasInvalidRange ||= source.hasInvalidRange;
   target.hasBackgroundDate ||= source.hasBackgroundDate;
@@ -206,10 +212,40 @@ function addEvidence(target: CueEvidence, source: CueEvidence): void {
   for (const span of source.spans) target.spans.push(span);
 }
 
+/** Merge overlapping/adjacent date windows and bound disjoint windows to prevent unbounded multi-range scans. */
+function mergeRanges(raw: readonly [string, string][]): [string, string][] {
+  if (!raw.length) return [];
+  const sorted = raw
+    .map(([from, to]): [number, number] => [dayOf(from), dayOf(to)])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: [number, number][] = [];
+  for (const [f, t] of sorted) {
+    const prev = merged.at(-1);
+    if (prev && f <= prev[1] + 1 && Math.max(prev[1], t) - prev[0] + 1 <= MAX_TOTAL_RANGE_DAYS) {
+      prev[1] = Math.max(prev[1], t);
+    } else {
+      merged.push([f, t]);
+    }
+  }
+  const out: [string, string][] = [];
+  let used = 0;
+  for (const [f, t] of merged) {
+    if (out.length >= MAX_DISJOINT_RANGES || used >= MAX_TOTAL_RANGE_DAYS) break;
+    const end = Math.min(t, f + (MAX_TOTAL_RANGE_DAYS - used) - 1);
+    out.push([isoOf(f), isoOf(end)]);
+    used += end - f + 1;
+  }
+  return out;
+}
+
 function renderCue(source: CueEvidence): TimeCue {
   const { first, hasSlot, hasInvalidRange, hasBackgroundDate, plans } = source;
   const spans = source.spans.toSorted((a, b) => a[0] - b[0] || b[1] - a[1]);
-  if (first && !hasInvalidRange) return { kind: 'range', from: first.from, to: first.to, ruleId: 'calendar', plans, spans };
+  if (first && !hasInvalidRange) {
+    const merged = mergeRanges(source.ranges);
+    const [from, to] = merged[0] ?? [first.from, first.to];
+    return { kind: 'range', from, to, ...(merged.length > 1 && { ranges: merged }), ruleId: 'calendar', plans, spans };
+  }
   const kind = plans && !hasSlot && !hasInvalidRange && !hasBackgroundDate ? 'plans' : 'when';
   return { kind, ruleId: kind === 'plans' ? 'schedule' : 'open-time', spans };
 }
@@ -263,7 +299,8 @@ export function extractTimeCueStructure(text: string, ts: number, timezone: stri
         for (const hit of clause.matchAll(SCHEDULE_HEADS)) spans.push([offset + hit.index, offset + hit.index + hit[0].length]);
       }
       const found = {
-        first: times[0], hasSlot: open.length > 0, hasInvalidRange: invalidRanges.length > 0,
+        first: times[0], ranges: times.map((t): [string, string] => [t.from, t.to]),
+        hasSlot: open.length > 0, hasInvalidRange: invalidRanges.length > 0,
         hasBackgroundDate: question && backgroundDate, plans: schedule, spans,
       };
       addEvidence(all, found);
