@@ -6,6 +6,7 @@ import { exportAll, writeExport } from '../store/export.ts';
 import type { ForgetResult } from '../store/forget.ts';
 import { listItems, showItem, listInjections, getInjection, currentProfile, listQueue, type ItemSummary } from './inspect.ts';
 import { buildAuditSnapshot, renderDashboardHtml, startDashboardServer } from './dashboard.ts';
+import { startConsoleServer } from './console-server.ts';
 import { frozenProfile, PROFILE_DIRTY } from '../compile/profile.ts';
 import { approveItem, getItem, updateItem, type Visibility } from '../store/items.ts';
 import { localParts } from '../retrieve/time.ts';
@@ -19,7 +20,7 @@ import { isExperienceForgotten } from '../store/experience.ts';
 import { modelCommand, presetCommand, privacyExplain, privacySet, privacyShowService, serviceSetup, serviceStatus } from './service-cli.ts';
 import { iamCli, IamUsageError } from './iam-cli.ts';
 import { migrateCli, intakeCli, MigrateUsageError } from './migrate-cli.ts';
-import { runDoctor, formatDoctor, doctorExitCode } from './doctor.ts';
+import { runDoctor, formatDoctor, doctorExitCode, profileStore } from './doctor.ts';
 
 // Minimal control plane CLI (06 §6.5): inspect, forget, export. Plain text, English labels, user content
 // printed as stored. Exit codes: 0 ok, 1 error (or aborted), 2 nothing matched.
@@ -41,7 +42,7 @@ export interface CliIo {
 export const USAGE = `Usage: valise [--db <path>] <command>      (store path: --db, VALISE_DB or VALISE_STORE)
 
 Everyday:
-  setup                          choose a preset and the compile model (run in a terminal)
+  setup | ui                     terminal wizard or interactive local web control console
   status                         is it running, what is set, what is degraded
   preset [warm|careful|light]    show the presets, or switch (logged)
   privacy show | explain         what the current settings do; where each kind of memory goes
@@ -56,6 +57,7 @@ More commands: valise help advanced
 export const ADVANCED_USAGE = `Advanced (valise [--db <path>] [--tz <zone>] <command>):
 
   mcp                                                stdio MCP server (search, remember, correct, forget, view, archive_lookup)
+  ui [--port N] [--profile <dir>] [--include-private]  interactive local web control console on 127.0.0.1
   model [local|cloud] [--yes]                        the compile model; register it as local (only if it runs on a machine you control)
   inspect items [--partition P] [--kind K] [--status S] [--text T] [--visibility open|private|sealed] [--limit N]
   inspect item <item_id>
@@ -192,8 +194,37 @@ export async function runCli(argv: string[], ioIn: Partial<CliIo> = {}): Promise
       io.out(sub === 'advanced' ? ADVANCED_USAGE : USAGE);
       return EXIT_OK;
     }
-    if (!['model', 'preset', 'inspect', 'forget', 'delete', 'notebook', 'export', 'tier', 'approve', 'privacy', 'status', 'doctor', 'setup', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
+    if (!['model', 'preset', 'inspect', 'forget', 'delete', 'notebook', 'export', 'tier', 'approve', 'privacy', 'status', 'doctor', 'setup', 'ui', 'iam', 'migrate', 'intake'].includes(cmd)) throw new UsageError(`unknown command: ${cmd}`);
     const storeArg = values.db ?? io.env.VALISE_DB ?? io.env.VALISE_STORE;
+    if (cmd === 'ui') {
+      if (sub || rest.length) throw new UsageError('ui takes options (--db, --port, --profile, --include-private), not positional arguments');
+      const uiStore = storeArg ?? (values.profile ? profileStore(values.profile).store : undefined);
+      if (!uiStore) throw new UsageError('ui needs a store: pass --db <path>, --profile <dir>, or set VALISE_STORE');
+      let port: number | undefined;
+      if (values.port !== undefined) {
+        port = Number(values.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`invalid --port: ${values.port}`);
+      }
+      const srv = await startConsoleServer(uiStore, {
+        ...(port !== undefined && { port }),
+        ...(values.profile && { profileDir: values.profile }),
+        includePrivate: !!values['include-private'],
+        env: io.env,
+      });
+      io.out(`ValiseMemo control console listening on 127.0.0.1:${srv.port}\n`);
+      io.out(`Open: ${srv.url}\n`);
+      io.out('Press Ctrl+C to stop.\n');
+      await new Promise<void>((resolveWait) => {
+        const stop = () => {
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+          void srv.close().finally(resolveWait);
+        };
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+      });
+      return EXIT_OK;
+    }
     if (cmd === 'migrate' || cmd === 'intake') {
       try {
         return cmd === 'migrate' ? await migrateCli(storeArg, io, sub, rest, values) : intakeCli(storeArg, io, sub, rest, values);

@@ -44,9 +44,9 @@ Expect: the password and the `sk-ant-` key read `[REDACTED:…]`; `157392号文�
 Known gap, not a failure today: e-mail and phone numbers are not masked live. By design (minimal rule set, 2026-11-26)
 a password in prose without a separator (`我的密码是 Hunter2pass`, `取款密码 1234`) is kept.
 
-**F3 Status and transparency.** `npx valise --db "$VALISE_STORE" status`, then `inspect injections --limit 5`.
+**F3 Status and transparency.** `npx valise --db "$VALISE_STORE" status`, then `inspect injections --limit 5`, and `ui --help` (check `valise ui` is listed).
 Expect: exit 0; `compile: off` with the reason; `preset: warm (default)`; `mode: degraded` lists compile off and lexical-only recall; the injection
-list shows the turn from F1 and why each line was chosen.
+list shows the turn from F1 and why each line was chosen. (`valise ui --db "$VALISE_STORE"` opens the interactive local console on `127.0.0.1`.)
 
 **F4 Delete with preview.**
 ```sh

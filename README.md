@@ -164,9 +164,10 @@ claude --plugin-dir "$PWD/packages/claude-code"
 
 The plugin adds memory at session start and before each prompt, adds standing constraints before a tool runs (it never blocks or changes a tool call), records the assistant's replies, and compiles in the background when a session ends. It also gives the assistant three tools: `memory_search`, `memory_remember` (only when you ask it to remember something) and `memory_forget` (only when you ask it to forget: with `warm` the memory goes to your notebook at once; when you say delete, or with `careful` and `light`, it shows a preview and waits for you to reply "确认删除" or "I confirm deletion").
 
-**4. Check it:**
+**4. Check it or open the web console:**
 
 ```sh
+valise ui                                # local browser console (settings, memories, timeline, hosts)
 valise status                            # service, store, compile model, preset, degraded mode
 valise inspect injections                # what was injected each turn, and why
 ```
