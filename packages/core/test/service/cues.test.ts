@@ -423,7 +423,7 @@ test('AG-1c driver: with compile.agenda one agenda call follows the batch on the
         calls.agenda++;
         if (mode === 'http') return new Response('err', { status: 503 });
         const rec = (JSON.parse(user) as { records: { record_id: string; source: string }[] }).records.find((r) => r.source === 'user')!;
-        return ok({ agenda: [{ id: 'a1', op: 'add', kind: 'plan', gist: '周二晚上去攀岩', occurs_from: '2026-09-22', occurs_precision: 'day', evidence: [{ record_id: rec.record_id, quote: '我每周二晚上去攀岩' }] }] });
+        return ok({ agenda: [{ id: 'a1', op: 'add', kind: 'plan', gist: '周二晚上去攀岩', anchor_phrase: '每周二晚上', direction: 'future', evidence: [{ record_id: rec.record_id, quote: '我每周二晚上去攀岩' }] }] });
       }
       calls.compile++;
       systems.push(system);

@@ -389,4 +389,9 @@ CREATE INDEX items_agenda_occurs ON items(occurs_from_ts, occurs_to_ts) WHERE ti
   `
 ALTER TABLE v2_turns ADD COLUMN principal TEXT;
 `,
+  // TE-1: keep agenda anchors with their redacted source quote, under the same evidence lifecycle.
+  `
+ALTER TABLE item_evidence ADD COLUMN agenda_anchor TEXT;
+ALTER TABLE item_evidence ADD COLUMN agenda_anchor_vague INTEGER NOT NULL DEFAULT 0 CHECK (agenda_anchor_vague IN (0, 1));
+`,
 ];

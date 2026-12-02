@@ -139,8 +139,8 @@ function compiled(T: (typeof PHRASES)[number], vis: 'open' | 'private' | 'sealed
   const item = db.prepare('SELECT * FROM items WHERE item_id = ?').get(created[0]!) as unknown as ItemRow;
   return { db, s, rec, item };
 }
-const entry = (phrase: string, record_id: string) => ({ id: 'a', op: 'add', kind: 'plan', gist: phrase, occurs_from: '2026-12-01', occurs_to: '2026-12-01',
-  occurs_precision: 'day', evidence: [{ record_id, quote: phrase }] });
+const entry = (T: (typeof PHRASES)[number], record_id: string) => ({ id: 'a', op: 'add', kind: 'plan', gist: T.phrase,
+  anchor_phrase: T.lang === 'zh' ? '12月1号' : 'December 1', direction: 'future', evidence: [{ record_id, quote: T.phrase }] });
 const render = (db: Db, text: string, occasion: 'dm' | 'shared') => {
   const service = new MemoryService(db, { timezone: 'UTC', compile: { agenda: true } });
   const session = service.sessionOpen({ agent: 'hermes', host_session_id: `r-${occasion}`, now: NOW }).session_id;
@@ -150,7 +150,7 @@ const render = (db: Db, text: string, occasion: 'dm' | 'shared') => {
 for (const T of PHRASES) {
   test(`sealed later (${T.lang}): the agenda copy is withheld from every render and from another provider's supply`, () => {
     const w = compiled(T, 'open');
-    assert.equal(applyAgendaPass(w.db, prepareAgendaPass(w.db, { config: CLOUD, provider: P })!, { agenda: [entry(T.phrase, w.rec.record_id)] }).created.length, 1);
+    assert.equal(applyAgendaPass(w.db, prepareAgendaPass(w.db, { config: CLOUD, provider: P })!, { agenda: [entry(T, w.rec.record_id)] }).created.length, 1);
     assert.ok(render(w.db, T.ask, 'shared').includes(T.phrase), 'open and c1 before sealing');
     updateItem(w.db, w.item.item_id, 1, { visibility: 'sealed' }, 'user');
     for (const occasion of ['shared', 'dm'] as const) assert.ok(!render(w.db, T.ask, occasion).includes(T.phrase), occasion);

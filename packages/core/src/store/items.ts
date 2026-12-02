@@ -459,13 +459,18 @@ export function supersede(db: Db, oldId: string, replacement: CreateItemInput, a
 }
 
 /** New evidence for an item. Supporting evidence bumps evidence_count and last_evidence_tick. */
-export function addEvidence(db: Db, itemId: string, recordId: string, relation: EvidenceRelation, actor: Actor = 'compiler'): void {
+export function addEvidence(
+  db: Db, itemId: string, recordId: string, relation: EvidenceRelation, actor: Actor = 'compiler',
+  options?: { promoteContext?: boolean },
+): void {
   tx(db, () => {
     mustGet(db, itemId);
     if (!getRecord(db, recordId)) throw new Error(`record not found: ${recordId}`);
-    const r = db
-      .prepare('INSERT OR IGNORE INTO item_evidence (item_id, record_id, relation) VALUES (?, ?, ?)')
-      .run(itemId, recordId, relation);
+    const r = db.prepare(`
+      INSERT OR IGNORE INTO item_evidence (item_id, record_id, relation) VALUES (?, ?, ?)
+      ON CONFLICT(item_id, record_id) DO UPDATE SET relation = excluded.relation
+      WHERE item_evidence.relation = 'context' AND excluded.relation = 'supports' AND ?
+    `).run(itemId, recordId, relation, Number(options?.promoteContext ?? false));
     if (r.changes === 0) return;
     if (relation === 'origin' || relation === 'supports') {
       db.prepare(

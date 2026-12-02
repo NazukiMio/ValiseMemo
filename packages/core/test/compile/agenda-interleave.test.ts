@@ -15,7 +15,7 @@ const TZ = 'UTC';
 const config = { timezone: TZ, privacy_mode: 'balanced' as const, model_location: 'cloud' as const };
 const ts = (ymd: string, h = 12) => parseLocalDateToNoonTs(ymd, TZ)! + (h - 12) * 3600;
 
-interface Entry { gist: string; quote: string; category?: string; visibility?: string }
+interface Entry { gist: string; quote: string; anchor: string; category?: string; visibility?: string }
 
 /**
  * One store: the user's turn is compiled (batch 1), the agenda pass runs with `entries` (or not at all), then the
@@ -43,7 +43,7 @@ function applyAgenda(db: Db, u1: RecordRow, entries: Entry[]): void {
   assert.ok(page);
   applyAgendaPass(db, page!, {
     agenda: entries.map((e, i) => ({
-      id: `a${i}`, op: 'add', kind: 'plan', gist: e.gist, occurs_from: '2026-11-25', occurs_to: '2026-11-25', occurs_precision: 'day',
+      id: `a${i}`, op: 'add', kind: 'plan', gist: e.gist, anchor_phrase: e.anchor, direction: 'future',
       evidence: [{ record_id: u1.record_id, quote: e.quote }], ...(e.category && { category: e.category }), ...(e.visibility && { visibility: e.visibility }),
     })),
   });
@@ -58,8 +58,8 @@ const normalize = (r: ReturnType<typeof interleaved>) => {
   return text.replace(/"session_id":"[^"]+"/g, '"session_id":"<s>"');
 };
 
-const LEASE: Entry = { gist: '月底续租房子', quote: '月底要续租房子' };
-const HIKE: Entry = { gist: '周六和小王去爬山', quote: '周六和小王去爬山' };
+const LEASE: Entry = { gist: '月底续租房子', quote: '月底要续租房子', anchor: '月底' };
+const HIKE: Entry = { gist: '周六和小王去爬山', quote: '周六和小王去爬山', anchor: '周六' };
 
 test('7a: open agenda rows without a category leave the next experience request byte-equal', () => {
   const base = normalize(interleaved(null));
@@ -69,12 +69,12 @@ test('7a: open agenda rows without a category leave the next experience request 
 test('7a: a private row without a category (a secrecy request alone) does not feed privacy', () => {
   const base = normalize(interleaved(null));
   // The pass still stores it private (secrecyRequested); privacyFeeds needs a category for a non-sealed agenda row.
-  assert.equal(normalize(interleaved([{ gist: '去医院复查', quote: '下周三下午去医院复查甲状腺', visibility: 'private' }])), base);
+  assert.equal(normalize(interleaved([{ gist: '去医院复查', quote: '下周三下午去医院复查甲状腺', anchor: '下周三下午', visibility: 'private' }])), base);
 });
 
 test('7a: a private health row withholds the reply to that turn on a cloud route; nothing else changes', () => {
   const base = interleaved(null);
-  const fed = interleaved([{ gist: '去医院复查甲状腺', quote: '下周三下午去医院复查甲状腺', category: 'health', visibility: 'private' }, HIKE]);
+  const fed = interleaved([{ gist: '去医院复查甲状腺', quote: '下周三下午去医院复查甲状腺', anchor: '下周三下午', category: 'health', visibility: 'private' }, HIKE]);
   assert.ok(base.records.some((x) => x.record_id === base.ids.a1));
   assert.ok(!fed.records.some((x) => x.record_id === fed.ids.a1), 'the assistant reply inherits the private mark and stays off the cloud route');
   const rest = (r: typeof base) => JSON.stringify(JSON.parse(normalize(r)).records.filter((x: { record_id: string }) => x.record_id !== '<a1>'));
@@ -88,7 +88,7 @@ test('7a: a sensitive category makes the row private under balanced (the lease m
 
 test('7a: a sealed row withholds the reply to that turn; nothing else changes', () => {
   const base = interleaved(null);
-  const sealed = interleaved([{ gist: '去医院复查甲状腺', quote: '下周三下午去医院复查甲状腺', visibility: 'sealed' }]);
+  const sealed = interleaved([{ gist: '去医院复查甲状腺', quote: '下周三下午去医院复查甲状腺', anchor: '下周三下午', visibility: 'sealed' }]);
   assert.ok(base.records.some((x) => x.record_id === base.ids.a1));
   assert.ok(!sealed.records.some((x) => x.record_id === sealed.ids.a1), 'withheld');
   assert.deepEqual(sealed.records.map((x) => x.record_id === sealed.ids.u2), [true]);

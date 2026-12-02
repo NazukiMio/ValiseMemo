@@ -66,7 +66,7 @@ function seededAgenda(db: Db, record: RecordRow, gist: string, from: string, to:
 
 test('the experience compile is untouched: 754799e prompt hash, no agenda in the request even with agenda rows stored', () => {
   assert.equal(EXPERIENCE_PROMPT_HASH, '3f7c2f0728f4');
-  assert.equal(AGENDA_PROMPT_HASH, '478864587c34');
+  assert.equal(AGENDA_PROMPT_HASH, '785489dd2fc8');
   const { db, session } = freshStore();
   const old = say(db, session, '我下周六要去湖边野餐。', '2023-05-01');
   compiled(db);
@@ -85,11 +85,11 @@ test('the pass reads only what the experience compile covered, once, and records
   assert.equal(pendingAgendaRecords(db), 1);
   const work = page(db);
   assert.deepEqual(work.records.map((x) => x.record_id), [r.record_id]);
-  assert.match(work.request.system, /"last Tuesday" said on 2023-07-20 Thu is 2023-07-18/);
+  assert.match(work.request.system, /Copy anchor_phrase verbatim/);
   const before = db.prepare("SELECT count(*) n FROM items WHERE tier = 'memory'").get();
   const result = applyAgendaPass(db, work, { agenda: [
-    { id: 'a1', op: 'add', kind: 'event', gist: '和小林去湖边野餐', occurs_from: '2023-05-06', occurs_to: '2023-05-07', occurs_precision: 'weekend', evidence: [quoteFrom(r, '上周末和小林去湖边野餐了')] },
-    { id: 'a2', op: 'add', kind: 'plan', gist: '带孩子去山里露营', occurs_from: '2023-06-11', occurs_to: '2023-06-20', occurs_precision: 'approx', evidence: [quoteFrom(r, '下个月中旬我打算带孩子去山里露营')] },
+    { id: 'a1', op: 'add', kind: 'event', gist: '和小林去湖边野餐', anchor_phrase: '上周末', direction: 'past', evidence: [quoteFrom(r, '上周末和小林去湖边野餐了')] },
+    { id: 'a2', op: 'add', kind: 'plan', gist: '带孩子去山里露营', anchor_phrase: '下个月中旬', direction: 'future', evidence: [quoteFrom(r, '下个月中旬我打算带孩子去山里露营')] },
   ] });
   assert.equal(result.created.length, 2);
   assert.deepEqual(db.prepare("SELECT count(*) n FROM items WHERE tier = 'memory'").get(), before);
@@ -101,17 +101,130 @@ test('the pass reads only what the experience compile covered, once, and records
   assert.equal(pendingAgendaRecords(db), 0);
 });
 
+test('weekday anchors resolve against the local date of the evidence containing the phrase', () => {
+  const { db, session } = freshStore();
+  const zh = say(db, session, '我上周三参加了合唱排练。', '2026-10-22');
+  const origin = say(db, session, 'I picked up the repaired bicycle.', '2026-10-22');
+  const en = appendRecord(db, { session_id: session, role: 'user', source: 'user',
+    content: 'I picked it up last Wednesday.', ts: day('2026-10-25') + 5 * 3600 });
+  const timezone = 'Asia/Shanghai';
+  compiled(db);
+  const work = prepareAgendaPass(db, { config: { ...config, timezone } })!;
+  const result = applyAgendaPass(db, work, { agenda: [
+    { kind: 'event', gist: '参加合唱排练', anchor_phrase: '上周三', direction: 'past', occurs_from: '2026-10-21', evidence: [quoteFrom(zh, zh.content)] },
+    { kind: 'event', gist: 'Picked up the repaired bicycle', anchor_phrase: 'last Wednesday', direction: 'past', evidence: [quoteFrom(origin, origin.content), quoteFrom(en, en.content)] },
+  ] });
+  assert.equal(result.dropped, 0);
+  const noon = (date: string) => parseLocalDateToNoonTs(date, timezone);
+  assert.deepEqual(agendaRows(db).map((row) => [row.valid_from_ts, row.occurs_from_ts, row.occurs_to_ts, row.occurs_precision]), [
+    [zh.ts, noon('2026-10-14'), noon('2026-10-14'), 'day'],
+    [origin.ts, noon('2026-10-21'), noon('2026-10-21'), 'day'],
+  ]);
+});
+
+test('unresolved and partial phrases stay in evidence with wide dates and do not merge', () => {
+  const { db, session } = freshStore();
+  const vague = say(db, session, '有空的时候去游泳馆练蛙泳，先别告诉别人。', '2026-10-22');
+  const partial = say(db, session, '明天或者雨停之后去游泳馆练蛙泳。', '2026-10-22');
+  const dated = say(db, session, '明天去游泳馆练蛙泳。', '2026-10-22');
+  compiled(db);
+  const plan = (r: RecordRow, anchor_phrase: string) => ({ kind: 'plan', gist: '去游泳馆练蛙泳', anchor_phrase,
+    direction: 'future', evidence: [quoteFrom(r, r.content)] });
+  const result = applyAgendaPass(db, page(db), { agenda: [plan(vague, '有空的时候'), plan(partial, '明天或者雨停之后'), plan(dated, '明天')] });
+  assert.deepEqual([result.created.length, result.merged, result.dropped], [3, 0, 0]);
+  assert.deepEqual(agendaRows(db).map((row) => [row.occurs_from_ts, row.occurs_to_ts, row.occurs_precision, row.visibility]), [
+    [day('2026-10-22'), day('2027-10-22'), 'approx', 'private'],
+    [day('2026-10-22'), day('2027-10-22'), 'approx', 'open'],
+    [day('2026-10-23'), day('2026-10-23'), 'day', 'open'],
+  ]);
+  const anchors = db.prepare('SELECT agenda_anchor, agenda_anchor_vague FROM item_evidence WHERE agenda_anchor IS NOT NULL ORDER BY rowid').all();
+  assert.deepEqual(anchors.map((r) => [r.agenda_anchor, r.agenda_anchor_vague]), [['有空的时候', 1], ['明天或者雨停之后', 1], ['明天', 0]]);
+  const audit = JSON.stringify(db.prepare('SELECT before, after FROM audit_log').all());
+  assert.ok(!audit.includes('有空的时候'));
+});
+
+test('overlapping broad plans require the same gist to merge', () => {
+  const { db, session } = freshStore();
+  const first = say(db, session, '十二月十号要去听爵士音乐会。', '2026-11-22');
+  const distinct = say(db, session, '年底前要去看木刻展。', '2026-11-22');
+  compiled(db);
+  const plan = (r: RecordRow, gist: string, anchor_phrase: string) => ({ kind: 'plan', gist, anchor_phrase,
+    direction: 'future', evidence: [quoteFrom(r, r.content)] });
+  const result = applyAgendaPass(db, page(db), { agenda: [
+    plan(first, '用户要去听爵士音乐会。', '十二月十号'),
+    plan(distinct, '用户要去看木刻展。', '年底前'),
+  ] });
+  assert.deepEqual([result.created.length, result.merged, result.dropped], [2, 0, 0]);
+  const repeat = say(db, session, '年底前去看木刻展这事照旧。', '2026-11-23');
+  compiled(db);
+  const repeated = applyAgendaPass(db, page(db), { agenda: [plan(repeat, '用户要去看木刻展', '年底前')] });
+  assert.deepEqual([repeated.created.length, repeated.merged, repeated.dropped], [0, 1, 0]);
+  assert.deepEqual(agendaRows(db).map((row) => [row.gist, row.occurs_from_ts, row.occurs_to_ts, row.evidence_count]), [
+    ['用户要去听爵士音乐会。', day('2026-12-10'), day('2026-12-10'), 1],
+    ['用户要去看木刻展。', day('2026-11-22'), day('2026-12-30'), 2],
+  ]);
+});
+
+test('same-batch repeats promote copied context to supporting evidence once and keep the original anchor quote', () => {
+  const { db, session } = freshStore();
+  const first = say(db, session, '年底前要去看木刻展。', '2026-11-22');
+  const repeat = say(db, session, '年底前去看木刻展这事照旧。', '2026-11-22');
+  compiled(db);
+  const plan = { kind: 'plan', gist: '去看木刻展', anchor_phrase: '年底前', direction: 'future' };
+  const result = applyAgendaPass(db, page(db), { agenda: [
+    { ...plan, evidence: [quoteFrom(first, first.content)] },
+    { ...plan, visibility: 'private', evidence: [quoteFrom(repeat, repeat.content)] },
+    { ...plan, evidence: [quoteFrom(first, '去看木刻展'), quoteFrom(repeat, repeat.content)] },
+  ] });
+
+  assert.deepEqual([result.created.length, result.merged, result.dropped], [1, 2, 0]);
+  const [row] = agendaRows(db);
+  assert.deepEqual([row!.evidence_count, row!.visibility, row!.occurs_from_ts, row!.occurs_to_ts],
+    [2, 'private', day('2026-11-22'), day('2026-12-30')]);
+  const evidence = db.prepare('SELECT record_id, relation, quote, agenda_anchor FROM item_evidence WHERE item_id = ? ORDER BY rowid').all(row!.item_id);
+  assert.deepEqual(evidence.map((r) => [r.record_id, r.relation, r.quote, r.agenda_anchor]), [
+    [first.record_id, 'origin', first.content, '年底前'],
+    [repeat.record_id, 'supports', repeat.content, null],
+  ]);
+});
+
+test('cancellation keeps supplied dates and their evidence, and requires a valid previous entry', () => {
+  const { db, session } = freshStore();
+  const original = say(db, session, '有空的时候去学陶艺。', '2026-10-22');
+  compiled(db);
+  const initial = applyAgendaPass(db, page(db), { agenda: [
+    { kind: 'plan', gist: '去学陶艺', anchor_phrase: '有空的时候', direction: 'future', evidence: [quoteFrom(original, original.content)] },
+  ] });
+  const old = getItem(db, initial.created[0]!)!;
+  const cancel = say(db, session, '学陶艺取消了，这次不去了。', '2026-10-23');
+  compiled(db);
+  const entry = { op: 'supersede', kind: 'plan', gist: '学陶艺取消了', anchor_phrase: null, direction: null, evidence: [quoteFrom(cancel, cancel.content)] };
+  const result = applyAgendaPass(db, page(db), { agenda: [
+    { ...entry, previous: { item_id: old.item_id, version: old.version + 1 } },
+    { ...entry, previous: { item_id: old.item_id, version: old.version } },
+  ] });
+  assert.deepEqual([result.dropped, result.created.length, result.superseded], [1, 1, [old.item_id]]);
+  const replacement = getItem(db, result.created[0]!)!;
+  assert.deepEqual([replacement.occurs_from_ts, replacement.occurs_to_ts, replacement.occurs_precision], [old.occurs_from_ts, old.occurs_to_ts, old.occurs_precision]);
+  const evidence = db.prepare('SELECT record_id, relation, quote, agenda_anchor FROM item_evidence WHERE item_id = ? ORDER BY rowid').all(replacement.item_id);
+  assert.deepEqual(evidence.map((r) => [r.record_id, r.relation, r.quote, r.agenda_anchor]), [
+    [cancel.record_id, 'origin', cancel.content, null], [original.record_id, 'context', original.content, '有空的时候'],
+  ]);
+  executeForget(db, { type: 'records', recordIds: [original.record_id] });
+  assert.equal(getItem(db, replacement.item_id), undefined);
+});
+
 test('an invalid entry is dropped by itself with a content-free audit row', () => {
   const { db, session } = freshStore();
   const r = say(db, session, '昨天去医院拔了智齿。下周三和老同学吃饭。我住在杭州。', '2023-05-08');
   const a = say(db, session, '我建议你周五去复查一下。', '2023-05-08', 'assistant');
   compiled(db);
-  const ok = { id: 'ok', op: 'add', kind: 'plan', gist: '和老同学吃饭', occurs_from: '2023-05-17', occurs_precision: 'day', evidence: [quoteFrom(r, '下周三和老同学吃饭')] };
+  const ok = { id: 'ok', op: 'add', kind: 'plan', gist: '和老同学吃饭', anchor_phrase: '下周三', direction: 'future', evidence: [quoteFrom(r, '下周三和老同学吃饭')] };
   const bad = [
     { ...ok, id: 'long', gist: '和'.repeat(61) },
-    { ...ok, id: 'date', occurs_from: '2023-02-30' },
-    { ...ok, id: 'range', occurs_from: '2023-05-18', occurs_to: '2023-05-17' },
-    { ...ok, id: 'prec', occurs_precision: 'fortnight' },
+    { ...ok, id: 'anchor', anchor_phrase: null },
+    { ...ok, id: 'ungrounded', anchor_phrase: '下周四' },
+    { ...ok, id: 'direction', direction: 'fortnight' },
     { ...ok, id: 'kind', kind: 'fact' },
     { ...ok, id: 'quote', evidence: [{ record_id: r.record_id, quote: '下周四和老同学吃饭' }] },
     { ...ok, id: 'asst', gist: '周五去复查', evidence: [quoteFrom(a, '我建议你周五去复查一下')] },
@@ -121,7 +234,7 @@ test('an invalid entry is dropped by itself with a content-free audit row', () =
   assert.deepEqual(agendaRows(db).map((i) => [i.gist, i.occurs_from_ts, i.occurs_to_ts]), [['和老同学吃饭', day('2023-05-17'), day('2023-05-17')]]);
   assert.equal(result.dropped, bad.length);
   assert.deepEqual(agendaFallbacks(db).map((row) => [row.change, row.clause]), [
-    ['long', 'agenda: gist'], ['date', 'agenda: date'], ['range', 'agenda: range'], ['prec', 'agenda: precision'], ['kind', 'agenda: kind'],
+    ['long', 'agenda: gist'], ['anchor', 'agenda: anchor phrase'], ['ungrounded', 'agenda: ungrounded anchor'], ['direction', 'agenda: direction'], ['kind', 'agenda: kind'],
     ['quote', 'evidence: quote'], ['asst', 'agenda: user evidence'], ['ok', 'agenda: duplicate id'],
   ]);
   const text = JSON.stringify(db.prepare("SELECT after FROM audit_log WHERE action LIKE 'agenda%'").all());
@@ -130,13 +243,13 @@ test('an invalid entry is dropped by itself with a content-free audit row', () =
 
 test('entries past the cap of 40 are dropped one by one; a reply that is not {agenda: [...]} is rejected whole', () => {
   const { db, session } = freshStore();
-  const lines = Array.from({ length: 45 }, (_, i) => `第${i + 1}天去游泳馆练了蛙泳`);
+  const lines = Array.from({ length: 45 }, (_, i) => `${new Date(Date.UTC(2023, 0, 1 + i)).toISOString().slice(0, 10)} 去游泳馆练了蛙泳`);
   const r = say(db, session, lines.join('；'), '2023-05-08');
   compiled(db);
   assert.throws(() => applyAgendaPass(db, page(db), { agenda: { id: 'a1' } }), /agenda: list/);
   assert.throws(() => applyAgendaPass(db, page(db), []), /agenda: reply/);
   const entries = lines.map((line, i) => ({ id: `a${i}`, op: 'add', kind: 'event', gist: line,
-    occurs_from: new Date(Date.UTC(2023, 0, 1 + i)).toISOString().slice(0, 10), occurs_precision: 'day', evidence: [quoteFrom(r, line)] }));
+    anchor_phrase: line.slice(0, 10), direction: 'past', evidence: [quoteFrom(r, line)] }));
   const result = applyAgendaPass(db, page(db), { agenda: entries });
   assert.equal(agendaRows(db).length, 40);
   assert.equal(result.dropped, 5);
@@ -156,9 +269,9 @@ test('the supply lists current entries within -90/+365 days; repeats merge, resc
   const work = page(db);
   assert.deepEqual(work.agendaSupply.map((a) => a.item_id), [camp.item_id]);
   const result = applyAgendaPass(db, work, { agenda: [
-    { id: 'a1', op: 'add', kind: 'plan', gist: '带孩子去山里露营', occurs_from: '2023-06-11', occurs_to: '2023-06-20', occurs_precision: 'approx', evidence: [quoteFrom(r, '露营还是六月中旬去')] },
-    { id: 'a2', op: 'supersede', previous: { item_id: camp.item_id, version: camp.version }, kind: 'plan', gist: '带孩子去山里露营（已和孩子说好）', occurs_from: '2023-06-11', occurs_to: '2023-06-20', occurs_precision: 'approx', evidence: [quoteFrom(r, '跟孩子说好了')] },
-    { id: 'a3', op: 'supersede', previous: { item_id: 'it_unknown', version: 1 }, kind: 'plan', gist: '家长会改到周六上午', occurs_from: '2023-05-13', occurs_precision: 'day', evidence: [quoteFrom(r, '下周五的家长会改到下周六上午')] },
+    { id: 'a1', op: 'add', kind: 'plan', gist: '带孩子去山里露营', anchor_phrase: '六月中旬', direction: 'future', evidence: [quoteFrom(r, '露营还是六月中旬去')] },
+    { id: 'a2', op: 'supersede', previous: { item_id: camp.item_id, version: camp.version }, kind: 'plan', gist: '带孩子去山里露营（已和孩子说好）', anchor_phrase: null, direction: null, evidence: [quoteFrom(r, '跟孩子说好了')] },
+    { id: 'a3', op: 'supersede', previous: { item_id: 'it_unknown', version: 1 }, kind: 'plan', gist: '家长会改到周六上午', anchor_phrase: '下周六上午', direction: 'future', evidence: [quoteFrom(r, '下周五的家长会改到下周六上午')] },
   ] });
   assert.equal(result.merged, 1);
   assert.deepEqual(result.superseded, [camp.item_id]);
@@ -172,17 +285,17 @@ test('the supply lists current entries within -90/+365 days; repeats merge, resc
 
 test('an entry overlapping a current row of the same kind with shared words merges across pages', () => {
   const { db, session } = freshStore();
-  const first = say(db, session, '上周末去参加了城里的骄傲游行，感觉特别自在。', '2023-07-03');
+  const first = say(db, session, '上周末去参加了城里的骄傲游行，感觉特别自在。', '2023-06-26');
   compiled(db);
   applyAgendaPass(db, page(db), { agenda: [
-    { id: 'a1', op: 'add', kind: 'event', gist: '参加城里的骄傲游行', occurs_from: '2023-06-24', occurs_to: '2023-07-02', occurs_precision: 'week', evidence: [quoteFrom(first, '上周末去参加了城里的骄傲游行')] },
+    { id: 'a1', op: 'add', kind: 'event', gist: '参加城里的骄傲游行', anchor_phrase: '上周末', direction: 'past', evidence: [quoteFrom(first, '上周末去参加了城里的骄傲游行')] },
   ] });
-  const again = say(db, session, '六月底那次骄傲游行是周六，6 月 24 号。我下个月还要去看画展。', '2023-07-05');
+  const again = say(db, session, '城里的骄傲游行是六月二十四号。我下个月还要去看画展。六月二十五号本来也打算参加城里的骄傲游行。', '2023-07-05');
   compiled(db);
   const result = applyAgendaPass(db, page(db), { agenda: [
-    { id: 'b1', op: 'add', kind: 'event', gist: '参加城里的骄傲游行', occurs_from: '2023-06-24', occurs_precision: 'day', evidence: [quoteFrom(again, '六月底那次骄傲游行是周六')] },
-    { id: 'b2', op: 'add', kind: 'event', gist: '去看画展', occurs_from: '2023-06-24', occurs_precision: 'day', evidence: [quoteFrom(again, '我下个月还要去看画展')] },
-    { id: 'b3', op: 'add', kind: 'plan', gist: '参加城里的骄傲游行', occurs_from: '2023-06-25', occurs_precision: 'day', evidence: [quoteFrom(again, '六月底那次骄傲游行是周六')] },
+    { id: 'b1', op: 'add', kind: 'event', gist: '参加城里的骄傲游行', anchor_phrase: '六月二十四号', direction: 'past', evidence: [quoteFrom(again, '城里的骄傲游行是六月二十四号')] },
+    { id: 'b2', op: 'add', kind: 'event', gist: '去看画展', anchor_phrase: '下个月', direction: 'future', evidence: [quoteFrom(again, '我下个月还要去看画展')] },
+    { id: 'b3', op: 'add', kind: 'plan', gist: '参加城里的骄傲游行', anchor_phrase: '六月二十五号', direction: 'past', evidence: [quoteFrom(again, '六月二十五号本来也打算参加城里的骄傲游行')] },
   ] });
   assert.equal(result.merged, 1);
   assert.deepEqual(agendaRows(db).map((i) => [i.kind, i.gist]), [['event', '参加城里的骄傲游行'], ['event', '去看画展'], ['plan', '参加城里的骄傲游行']]);
@@ -194,8 +307,8 @@ test('privacy: credentials redacted, sensitive categories private, private entri
   const r = say(db, session, '下周二下午去医院做胃镜检查，这事别跟我妈说。周六约了房东看房，门禁密码是 password: Kx93-qq81。', '2023-05-08');
   compiled(db);
   applyAgendaPass(db, page(db), { agenda: [
-    { id: 'a1', op: 'add', kind: 'plan', gist: '去医院做胃镜检查', category: 'health', occurs_from: '2023-05-16', occurs_precision: 'day', evidence: [quoteFrom(r, '下周二下午去医院做胃镜检查')] },
-    { id: 'a2', op: 'add', kind: 'plan', gist: '约房东看房，门禁 password: Kx93-qq81', occurs_from: '2023-05-13', occurs_precision: 'day', evidence: [quoteFrom(r, '周六约了房东看房')] },
+    { id: 'a1', op: 'add', kind: 'plan', gist: '去医院做胃镜检查', category: 'health', anchor_phrase: '下周二下午', direction: 'future', evidence: [quoteFrom(r, '下周二下午去医院做胃镜检查')] },
+    { id: 'a2', op: 'add', kind: 'plan', gist: '约房东看房，门禁 password: Kx93-qq81', anchor_phrase: '周六', direction: 'future', evidence: [quoteFrom(r, '周六约了房东看房')] },
   ] });
   const [checkup, viewing] = agendaRows(db);
   assert.equal(checkup!.visibility, 'private');
@@ -253,8 +366,8 @@ test('forget: by id it leaves inspect, export and the next supply; a topic forge
   const likes = say(db, session, '我一直很喜欢去湖边公园野餐。', '2023-05-08');
   compiled(db, { changes: [{ op: 'add', id: 'c1', kind: 'preference', gist: '喜欢去湖边公园野餐', status: 'confirmed', evidence: [quoteFrom(likes, '我一直很喜欢去湖边公园野餐')] }] });
   applyAgendaPass(db, page(db), { agenda: [
-    { id: 'a1', op: 'add', kind: 'plan', gist: '去湖边公园野餐', occurs_from: '2023-05-13', occurs_precision: 'day', evidence: [quoteFrom(r, '我们下周六去湖边公园野餐')] },
-    { id: 'a2', op: 'add', kind: 'plan', gist: '去爬北高峰', occurs_from: '2023-05-14', occurs_precision: 'day', evidence: [quoteFrom(h, '周日去爬北高峰')] },
+    { id: 'a1', op: 'add', kind: 'plan', gist: '去湖边公园野餐', anchor_phrase: '下周六', direction: 'future', evidence: [quoteFrom(r, '我们下周六去湖边公园野餐')] },
+    { id: 'a2', op: 'add', kind: 'plan', gist: '去爬北高峰', anchor_phrase: '周日', direction: 'future', evidence: [quoteFrom(h, '周日去爬北高峰')] },
   ] });
   const [picnic, hike] = agendaRows(db);
   assert.ok(listItems(db).some((i) => i.item_id === hike!.item_id && i.tier === 'agenda'));
@@ -341,10 +454,10 @@ test('R4/M1: a stricter entry merged into an open row raises its visibility and 
   compiled(db);
   const open = agendaRow(db, [r1], '周三下午出去一趟', '2023-05-10');
   applyAgendaPass(db, page(db), { agenda: [] });
-  const r2 = say(db, session, '周三下午其实是去肿瘤医院做第二次化疗。', '2023-05-02');
+  const r2 = say(db, session, '下周三下午其实是去肿瘤医院做第二次化疗。', '2023-05-02');
   compiled(db);
   const res = applyAgendaPass(db, page(db), { agenda: [{ id: 'a1', op: 'add', kind: 'plan', gist: '周三下午去肿瘤医院做第二次化疗', category: 'health', visibility: 'private',
-    occurs_from: '2023-05-10', occurs_precision: 'day', evidence: [quoteFrom(r2, '周三下午其实是去肿瘤医院做第二次化疗')] }] });
+    anchor_phrase: '下周三下午', direction: 'future', evidence: [quoteFrom(r2, '下周三下午其实是去肿瘤医院做第二次化疗')] }] });
   assert.equal(res.merged, 1);
   const row = getItem(db, open.item_id)!;
   assert.deepEqual([row.visibility, row.category], ['private', 'health']);
@@ -392,8 +505,8 @@ test('ids: an entry without an id gets a reply-local one, and a numeric id is re
   const r = say(db, session, '下周三和老同学吃饭。周五去看牙医。', '2023-05-08');
   compiled(db);
   const res = applyAgendaPass(db, page(db), { agenda: [
-    { op: 'add', kind: 'plan', gist: '和老同学吃饭', occurs_from: '2023-05-17', occurs_precision: 'day', evidence: [quoteFrom(r, '下周三和老同学吃饭')] },
-    { id: 7, op: 'add', kind: 'plan', gist: '去看牙医', occurs_from: '2023-05-12', occurs_precision: 'day', evidence: [quoteFrom(r, '周五去看牙医')] },
+    { op: 'add', kind: 'plan', gist: '和老同学吃饭', anchor_phrase: '下周三', direction: 'future', evidence: [quoteFrom(r, '下周三和老同学吃饭')] },
+    { id: 7, op: 'add', kind: 'plan', gist: '去看牙医', anchor_phrase: '周五', direction: 'future', evidence: [quoteFrom(r, '周五去看牙医')] },
   ] });
   assert.equal(res.created.length, 2);
   assert.equal(res.dropped, 0);

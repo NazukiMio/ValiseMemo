@@ -46,7 +46,7 @@ function world(c: (typeof CASES)[number], route: typeof cloud | typeof local, pr
 const reaches = (db: Db, rec: { record_id: string }, route: typeof cloud | typeof local, provider?: string) =>
   prepareAgendaPass(db, { config: route, ...(provider && { provider }) })?.records.some((r) => r.record_id === rec.record_id) ?? false;
 const add = (c: (typeof CASES)[number], rec: { record_id: string }) => ({ agenda: [{ id: 'a1', op: 'add', kind: 'plan', gist: c.gist,
-  occurs_from: '2026-12-16', occurs_to: '2026-12-16', occurs_precision: 'day', evidence: [{ record_id: rec.record_id, quote: c.quote }] }] });
+  anchor_phrase: c.lang === 'zh' ? '12月16号' : 'December 16', direction: 'future', evidence: [{ record_id: rec.record_id, quote: c.quote }] }] });
 
 for (const c of CASES) {
   test(`withheld (${c.lang}): the same batch on the same cloud provider sends the record; the row is private with the category`, () => {

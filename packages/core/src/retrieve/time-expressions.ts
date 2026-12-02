@@ -127,6 +127,14 @@ function calendar(fields: DateFields, a: Anchor): Window | null {
   return window(calendarDay(year, month, 1), calendarDay(year, month + 1, 0), 'month');
 }
 
+/** Choices must be in chronological order. A range that includes today qualifies either way. */
+function directionalWindow(at: (shift: number) => Window | null, a: Anchor): Window | null {
+  if (!a.context.direction) return at(0);
+  const choices = [-1, 0, 1].map(at);
+  return (a.context.direction === 'future' ? choices.find((w) => w && w.last >= a.today)
+    : choices.findLast((w) => w && w.first <= a.today)) ?? null;
+}
+
 function date(g: Groups, a: Anchor): { window: Window | null; fields: DateFields } {
   const month = g.month && (/^[a-z]/iu.test(g.month)
     ? EN_MONTHS.findIndex((entry) => entry.slice(0, 3) === g.month!.slice(0, 3).toLowerCase()) + 1
@@ -136,7 +144,12 @@ function date(g: Groups, a: Anchor): { window: Window | null; fields: DateFields
     month: month || (g.month ? 0 : undefined),
     day: g.day ? count(g.day) : undefined,
   };
-  return { fields, window: calendar(fields, a) };
+  if (fields.year !== undefined || !a.context.direction) return { fields, window: calendar(fields, a) };
+  return { fields, window: directionalWindow((shift) => {
+    if (fields.month !== undefined) return calendar({ ...fields, year: a.year + shift }, a);
+    const { year, month } = calendarParts(calendarDay(a.year, a.month + shift, 1));
+    return calendar({ ...fields, year, month }, a);
+  }, a) };
 }
 
 function weekday(g: Groups, a: Anchor): Window {
@@ -151,6 +164,8 @@ function weekday(g: Groups, a: Anchor): Window {
     return window(a.today - localWeekday + day + 7 * SHIFTS[shift]!);
   }
   const previous = a.today - (localWeekday - day + 7) % 7;
+  if (a.context.direction === 'past') return window(previous);
+  if (a.context.direction === 'future') return window(a.today + (day - localWeekday + 7) % 7);
   return window(previous, previous + 7, 'approx');
 }
 
@@ -168,12 +183,13 @@ function period(unit: Unit, shift: number, a: Anchor): Window {
   return window(a.today + shift);
 }
 
-function season(g: Groups, a: Anchor): Window {
+function season(g: Groups, a: Anchor): Window | null {
   const [first, last] = SEASONS[g.season!.toLowerCase()]!;
   const shift = g.shift ? SHIFTS[g.shift.toLowerCase()]! : 0;
   const winterYear = first === 12 && a.month <= 2 && !g.shift?.endsWith('年') ? a.year - 1 : a.year;
   const year = g.year ? count(g.year) : winterYear + shift;
-  return window(calendarDay(year, first, 1), calendarDay(year, last + 1, 0), 'season');
+  const at = (offset: number) => window(calendarDay(year + offset, first, 1), calendarDay(year + offset, last + 1, 0), 'season');
+  return g.shift || g.year ? at(0) : directionalWindow(at, a);
 }
 
 function holiday(g: Groups, a: Anchor): Window | null {
@@ -198,6 +214,14 @@ function holiday(g: Groups, a: Anchor): Window | null {
   const years = [a.year - 1, a.year, a.year + 1];
   const choices = years.map(at).filter((w): w is Window => w !== null);
   if (g.shift) return choices.find((w) => w.first > a.today) ?? null;
+  if (a.context.direction) {
+    const selected = directionalWindow((offset) => {
+      const year = a.year + offset;
+      const edge = column !== undefined && LUNAR_EDGE_DATES[year]?.[column];
+      return edge ? window(dayOf(year + '-' + edge)) : at(year);
+    }, a);
+    return selected && choices.some((w) => w.first === selected.first && w.last === selected.last) ? selected : null;
+  }
   const distance = (w: Window) => Math.max(w.first - a.today, a.today - w.last, 0);
   const closest = choices.sort((x, y) => distance(x) - distance(y))[0];
   if (!closest || column === undefined) return closest ?? null;
@@ -283,9 +307,10 @@ const PRODUCTIONS: readonly Production[] = [
   production(String.raw`\b(?:the\s+)?(?<unit>day|weekend|week|month|year)\s+after\s+next\b`,
     ranged((g, a) => period(g.unit!.toLowerCase() as Unit, 2, a)), true),
   production(`(?<shift>${ZH_PERIOD})(?:个)?(?<unit>${ZH_UNIT})|(?<bare>周末)`,
-    ranged((g, a) => period(ZH_UNITS[g.unit ?? g.bare!]!, g.shift ? SHIFTS[g.shift]! : 0, a)), true),
+    ranged((g, a) => g.bare ? directionalWindow((shift) => period('weekend', shift, a), a)
+      : period(ZH_UNITS[g.unit!]!, SHIFTS[g.shift!]!, a)), true),
   production(`\\b(?:(?<shift>${EN_SHIFT}|${COMING})\\s+(?<unit>${EN_UNIT})|(?:my|our|your|his|her|their)\\s+(?<owned>week|weekend)|(?<bare>weekend))\\b`,
-    ranged((g, a) => period((g.unit ?? g.owned ?? g.bare)!.toLowerCase() as Unit,
+    ranged((g, a) => g.bare ? directionalWindow((shift) => period('weekend', shift, a), a) : period((g.unit ?? g.owned)!.toLowerCase() as Unit,
       g.shift ? SHIFTS[g.shift.toLowerCase()] ?? 1 : 0, a)), true),
   production(`${zhCalendarYear}${ZH_DEICTIC}`, ranged((g, a) => {
     const shift = g.year ? count(g.year) - a.year : SHIFTS[g.shift!]!;
@@ -465,15 +490,20 @@ function isRangePair(left: Atom, right: Atom): boolean {
 
 function range(left: Atom, right: Atom, a: Anchor): Window | null {
   if (left.invalidYear || right.invalidYear) return null;
-  let start = left.window;
-  let end = right.window;
   if (left.fields && right.fields) {
     const l = left.fields, r = right.fields;
     const crossesYear = l.month !== undefined && r.month !== undefined && l.month > r.month;
-    const year = l.year ?? r.year ?? a.year;
-    start = calendar({ ...l, year: l.year ?? (crossesYear && r.year ? year - 1 : year), month: l.month ?? r.month }, a);
-    end = calendar({ ...r, year: r.year ?? (crossesYear ? year + 1 : year), month: r.month ?? l.month }, a);
+    const at = (year: number) => joined(
+      calendar({ ...l, year: l.year ?? (crossesYear && r.year ? year - 1 : year), month: l.month ?? r.month }, a),
+      calendar({ ...r, year: r.year ?? (crossesYear ? year + 1 : year), month: r.month ?? l.month }, a),
+    );
+    if (l.year !== undefined || r.year !== undefined) return at(l.year ?? r.year!);
+    return directionalWindow((shift) => at(a.year + shift), a);
   }
+  return joined(left.window, right.window);
+}
+
+function joined(start: Window | null, end: Window | null): Window | null {
   if (!start || !end || start.first > end.last) return null;
   return window(start.first, end.last, 'approx');
 }
@@ -507,15 +537,16 @@ export function analyzeTimeExpressions(text: string, context: TimeContext) {
     }
     if (w) {
       const prefix = /\b(?:before|after)\s+(?:the\s+)?$/iu.exec(normalized.slice(0, start));
-      const suffix = /^(?:之前|以前|之后|以后)/u.exec(normalized.slice(end));
+      const suffix = (context.direction ? /^(?:[之以]?[前后])/u : /^(?:之前|以前|之后|以后)/u).exec(normalized.slice(end));
       const boundary = prefix ?? suffix;
       if (boundary) {
-        const before = /^(?:before|之前|以前)/iu.test(boundary[0]);
+        const before = /^(?:before|[之以]?前)/iu.test(boundary[0]);
         const last = (w.endBoundary ? w.last : w.first) - 1;
         const bounded = before ? window(
           context.direction === 'future' && a.today <= last ? Math.max(a.today, last - MAX_SCAN_DAYS + 1) : last - MAX_SCAN_DAYS + 1,
           last, 'approx',
-        ) : context.direction === 'past' && w.first <= a.today ? { ...window(w.first, a.today, 'approx'), anchor: 'end' as const } : null;
+        ) : context.direction === 'past' && w.first <= a.today ? { ...window(w.first, a.today, 'approx'), anchor: 'end' as const }
+          : context.direction === 'future' ? window(Math.max(a.today, w.last + 1), Math.max(a.today, w.last + 1) + MAX_SCAN_DAYS - 1, 'approx') : null;
         if (bounded) {
           w = bounded;
           if (prefix) start = prefix.index;

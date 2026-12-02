@@ -19,6 +19,21 @@ test('calendar expressions use the local day across midnight, DST and year rollo
   assert.deepEqual(dates('in two days', spring), [['2026-03-09', '2026-03-09', 'day']]);
 });
 
+test('write-side direction selects the past or future occurrence of an unqualified date', () => {
+  const dec = { ...now, ts: Date.UTC(2026, 11, 30, 12) / 1000, direction: 'future' } as const;
+  const jan = { ...now, ts: Date.UTC(2027, 0, 3, 12) / 1000, direction: 'past' } as const;
+  assert.deepEqual(dates('Friday', { ...now, direction: 'past' }), [['2026-10-16', '2026-10-16', 'day']]);
+  assert.deepEqual(dates('周五', { ...now, direction: 'future' }), [['2026-10-23', '2026-10-23', 'day']]);
+  assert.deepEqual(dates('January 5', dec), [['2027-01-05', '2027-01-05', 'day']]);
+  assert.deepEqual(dates('December 31', jan), [['2026-12-31', '2026-12-31', 'day']]);
+  assert.deepEqual(dates('January 5, 2024', dec), [['2024-01-05', '2024-01-05', 'day']]);
+  assert.deepEqual(dates('January 5', { ...dec, direction: undefined }), [['2026-01-05', '2026-01-05', 'day']]);
+  assert.deepEqual(dates('Christmas', dec), [['2027-12-25', '2027-12-25', 'day']]);
+  assert.deepEqual(dates('圣诞节', jan), [['2026-12-25', '2026-12-25', 'day']]);
+  assert.deepEqual(dates('from Dec 29 through Jan 2', jan), [['2026-12-29', '2027-01-02', 'approx']]);
+  assert.deepEqual(dates('from Jan 5 through Jan 7', dec), [['2027-01-05', '2027-01-07', 'approx']]);
+});
+
 test('calendar expressions compose numerals, units, dayparts and validated dates', () => {
   assert.deepEqual(dates('二十三天后'), [['2026-11-14', '2026-11-14', 'day']]);
   assert.deepEqual(dates('半天前'), [['2026-10-21', '2026-10-22', 'approx']]);
