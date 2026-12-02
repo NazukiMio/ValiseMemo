@@ -5,7 +5,7 @@
 import type { ConsoleState } from './console-api.ts';
 
 export interface RenderConsoleOptions {
-  token: string;
+  token: string | null;
 }
 
 function jsonForHtmlScript(value: unknown): string {
@@ -17,7 +17,7 @@ function jsonForHtmlScript(value: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
-export function renderConsoleHtml(initialState: ConsoleState, opts: RenderConsoleOptions): string {
+export function renderConsoleHtml(initialState: ConsoleState | null, opts: RenderConsoleOptions): string {
   const payload = jsonForHtmlScript(initialState);
   const tok = jsonForHtmlScript(opts.token);
 
@@ -287,10 +287,18 @@ pre.box {
 </head>
 <body>
 <div id="app"></div>
+<div id="toast-root"></div>
 <script>
 (() => {
-  const TOKEN = ${tok};
+  const EMBEDDED_TOKEN = ${tok};
+  let ACTIVE_TOKEN = EMBEDDED_TOKEN;
   let STATE = ${payload};
+  const STORAGE_KEY = 'valise_console_token';
+  if (EMBEDDED_TOKEN) {
+    try { sessionStorage.setItem(STORAGE_KEY, EMBEDDED_TOKEN); } catch {}
+  } else {
+    try { ACTIVE_TOKEN = sessionStorage.getItem(STORAGE_KEY); } catch {}
+  }
   if (typeof history !== 'undefined' && location.search.includes('token=')) {
     try { history.replaceState(null, '', location.pathname); } catch {}
   }
@@ -301,7 +309,7 @@ pre.box {
   let searchQ = '';
   let filterStatus = 'active';
   let filterVis = 'all';
-  let includePrivate = !!STATE.include_private;
+  let includePrivate = !!(STATE && STATE.include_private);
   let busy = false;
   let toastState = null;
   let modalState = null;
@@ -309,6 +317,13 @@ pre.box {
   let formError = null;
   let hermesDraft = null;
   let hermesResult = null;
+  let hermesError = null;
+  let scheduleError = null;
+  let unlockInput = '';
+  let unlockError = null;
+  let memoryPage = STATE?.memory_items || { items: [], total: 0, has_more: false };
+  let agendaPage = STATE?.agenda_items || { items: [], total: 0, has_more: false };
+  let memSearchTimer = null;
   let scheduleDraft = { type: 'dated_event', title: '', date: '', time: '19:00', day: 'Mon', from: '', through: '' };
 
   const DICT = {
@@ -461,18 +476,32 @@ pre.box {
     return node;
   }
 
+  function renderToast() {
+    const tr = document.getElementById('toast-root');
+    if (!tr) return;
+    tr.replaceChildren();
+    if (!toastState) return;
+    tr.appendChild(el('div', { class: 'toast' }, [
+      el('span', { class: 'small', text: toastState.msg }),
+      toastState.actionLabel ? el('button', {
+        class: 'sm primary',
+        onClick: () => { const fn = toastState.actionFn; toastState = null; renderToast(); fn && fn(); },
+      }, toastState.actionLabel) : null,
+    ]));
+  }
+
   function showToast(msg, actionLabel = null, actionFn = null) {
     toastState = { msg, actionLabel, actionFn };
-    render();
+    renderToast();
     setTimeout(() => {
-      if (toastState && toastState.msg === msg) { toastState = null; render(); }
+      if (toastState && toastState.msg === msg) { toastState = null; renderToast(); }
     }, actionLabel ? 7000 : 3500);
   }
 
   async function api(method, path, body = null) {
     const opts = {
       method,
-      headers: { 'X-Valise-Token': TOKEN },
+      headers: { 'X-Valise-Token': ACTIVE_TOKEN || '' },
     };
     if (body !== null) {
       opts.headers['Content-Type'] = 'application/json';
@@ -481,7 +510,13 @@ pre.box {
     const res = await fetch(path, opts);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (res.status === 403 && !EMBEDDED_TOKEN) {
+        try { sessionStorage.removeItem(STORAGE_KEY); } catch {}
+        ACTIVE_TOKEN = null;
+        STATE = null;
+      }
       const err = new Error(data.error || ('HTTP ' + res.status));
+      err.status = res.status;
       err.field = data.field || null;
       err.hint = data.hint || null;
       throw err;
@@ -489,12 +524,66 @@ pre.box {
     return data;
   }
 
+  async function fetchMemoriesPage(append = false) {
+    const offset = append ? memoryPage.items.length : 0;
+    const qs = new URLSearchParams({
+      tier: 'memory',
+      status: filterStatus,
+      visibility: filterVis,
+      include_private: includePrivate ? '1' : '0',
+      limit: '100',
+      offset: String(offset),
+    });
+    if (searchQ.trim()) qs.set('q', searchQ.trim());
+    try {
+      const page = await api('GET', '/api/memories?' + qs.toString());
+      memoryPage = append
+        ? { items: [...memoryPage.items, ...page.items], total: page.total, has_more: page.has_more }
+        : page;
+      const box = document.getElementById('mem-list-box');
+      if (box) renderMemoryListBox(box);
+      else render();
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
+  async function fetchAgendaMore() {
+    const qs = new URLSearchParams({
+      tier: 'agenda',
+      status: 'all',
+      visibility: 'all',
+      include_private: includePrivate ? '1' : '0',
+      limit: '250',
+      offset: String(agendaPage.items.length),
+    });
+    try {
+      const page = await api('GET', '/api/memories?' + qs.toString());
+      agendaPage = { items: [...agendaPage.items, ...page.items], total: page.total, has_more: page.has_more };
+      render();
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
   async function refreshState(preserveDraft = false) {
+    if (!ACTIVE_TOKEN) { render(); return; }
     busy = true; render();
     try {
       STATE = await api('GET', '/api/state?include_private=' + (includePrivate ? '1' : '0'));
+      agendaPage = STATE.agenda_items || { items: [], total: 0, has_more: false };
       if (!preserveDraft) formDraft = null;
       if (!hermesDraft) initHermesDraft();
+      const qs = new URLSearchParams({
+        tier: 'memory',
+        status: filterStatus,
+        visibility: filterVis,
+        include_private: includePrivate ? '1' : '0',
+        limit: String(Math.max(100, memoryPage.items.length || 100)),
+        offset: '0',
+      });
+      if (searchQ.trim()) qs.set('q', searchQ.trim());
+      memoryPage = await api('GET', '/api/memories?' + qs.toString());
     } catch (e) {
       showToast(e.message);
     } finally {
@@ -560,6 +649,7 @@ pre.box {
   }
 
   function initHermesDraft() {
+    if (!STATE) return;
     const h = STATE.hosts.hermes;
     hermesDraft = {
       new_profile_dir: '',
@@ -572,7 +662,7 @@ pre.box {
     };
   }
 
-  if (!hermesDraft) initHermesDraft();
+  if (STATE && !hermesDraft) initHermesDraft();
 
   function fmtTime(ts) {
     if (!ts) return '-';
@@ -1093,11 +1183,66 @@ pre.box {
     }
   }
 
+  function renderMemoryListBox(box) {
+    box.replaceChildren();
+    const filtered = memoryPage.items || [];
+    if (!filtered.length) {
+      box.appendChild(el('div', { class: 'card small muted', text: t('emptyMemories') }));
+      return;
+    }
+    box.appendChild(el('div', { class: 'small muted', style: 'margin-bottom:8px;', text: (lang === 'zh' ? '已显示 ' : 'Showing ') + filtered.length + ' / ' + memoryPage.total }));
+    box.appendChild(el('div', { class: 'list' }, filtered.map((it) => el('div', { class: 'row-item' }, [
+      el('div', { class: 'row-main' }, [
+        el('div', { class: 'badges' }, [
+          statusPill(it.status),
+          el('span', { class: 'pill', text: it.partition + '/' + it.kind }),
+          el('span', { class: 'pill ' + (it.visibility === 'open' ? '' : 'warn'), text: it.visibility }),
+          it.in_notebook ? el('span', { class: 'pill warn', text: 'in notebook' }) : null,
+          it.locked ? el('span', { class: 'pill accent', text: 'locked' }) : null,
+          el('span', { class: 'pill mono', text: it.item_id }),
+        ]),
+        el('div', { style: 'font-weight:600;', text: it.gist }),
+        it.condition ? el('div', { class: 'small muted', text: 'Condition: ' + it.condition }) : null,
+        el('div', { class: 'small muted', text: \`imp=\${it.importance} · uses=\${it.use_count} · cues=\${it.cue_count} · v\${it.version} · updated \${fmtTime(it.updated_ts)}\` }),
+      ]),
+      el('div', { class: 'row-actions' }, [
+        it.status === 'candidate' ? el('button', {
+          class: 'sm primary',
+          onClick: async () => {
+            try { await api('POST', '/api/memories/' + encodeURIComponent(it.item_id) + '/approve', {}); await refreshState(true); showToast('Approved'); }
+            catch (e) { showToast(e.message); }
+          },
+        }, t('approve')) : null,
+        el('button', { class: 'sm', disabled: !!it.redacted, title: it.redacted ? (lang === 'zh' ? '请先在右上角开启“显示私密条目”' : 'Enable Show private first') : '', onClick: () => openEditModal(it) }, t('edit')),
+        !it.in_notebook ? el('button', {
+          class: 'sm',
+          onClick: async () => {
+            try {
+              await api('POST', '/api/memories/' + encodeURIComponent(it.item_id) + '/forget', {});
+              await refreshState(true);
+              showToast(lang === 'zh' ? '已移入遗忘记事本' : 'Moved to notebook', t('undo'), async () => {
+                await api('POST', '/api/notebook/' + encodeURIComponent(it.item_id) + '/restore', {});
+                await refreshState(true);
+                showToast(lang === 'zh' ? '已还原该记忆' : 'Restored');
+              });
+            } catch (e) { showToast(e.message); }
+          },
+        }, t('forget')) : null,
+        el('button', { class: 'sm danger', onClick: () => requestDeletePreview({ kind: 'item', item_id: it.item_id }) }, t('delPerm')),
+      ]),
+    ]))));
+    if (memoryPage.has_more) {
+      box.appendChild(el('div', { style: 'margin-top:10px;text-align:center;' }, el('button', {
+        class: 'sm',
+        onClick: () => fetchMemoriesPage(true),
+      }, lang === 'zh' ? '加载更多' : 'Load more')));
+    }
+  }
+
   function renderMemories() {
-    const items = STATE.snapshot?.items || [];
     const subtabs = el('div', { class: 'subtabs' }, [
-      ['memories', t('subMemories') + ' (' + items.filter((i) => i.tier !== 'agenda').length + ')'],
-      ['timeline', t('subTimeline') + ' (' + items.filter((i) => i.tier === 'agenda').length + ')'],
+      ['memories', t('subMemories') + ' (' + memoryPage.total + ')'],
+      ['timeline', t('subTimeline') + ' (' + agendaPage.total + ')'],
       ['notebook', t('subNotebook') + ' (' + STATE.notebook.length + ')'],
       ['people', t('subPeople') + ' (' + (STATE.snapshot?.people?.length || 0) + ')'],
     ].map(([k, label]) => el('button', {
@@ -1107,77 +1252,37 @@ pre.box {
 
     let body;
     if (memSubTab === 'memories') {
-      const filtered = items.filter((it) => {
-        if (it.tier === 'agenda') return false;
-        if (filterStatus === 'active' && !['confirmed', 'tentative', 'candidate', 'contested'].includes(it.status)) return false;
-        if (filterStatus === 'candidate' && it.status !== 'candidate') return false;
-        if (filterVis !== 'all' && it.visibility !== filterVis) return false;
-        if (searchQ.trim()) {
-          const q = searchQ.trim().toLowerCase();
-          if (!it.gist.toLowerCase().includes(q) && !it.item_id.toLowerCase().includes(q) && !(it.condition || '').toLowerCase().includes(q)) return false;
-        }
-        return true;
-      });
+      const listBox = el('div', { id: 'mem-list-box' });
+      renderMemoryListBox(listBox);
       body = el('div', {}, [
         el('div', { class: 'filters' }, [
-          el('input', { type: 'text', value: searchQ, placeholder: t('searchPlaceholder'), style: 'min-width:240px;flex:1;', onInput: (e) => { searchQ = e.target.value; render(); } }),
-          el('select', { value: filterStatus, onChange: (e) => { filterStatus = e.target.value; render(); } }, [
+          el('input', {
+            type: 'text',
+            value: searchQ,
+            placeholder: t('searchPlaceholder'),
+            style: 'min-width:240px;flex:1;',
+            onInput: (e) => {
+              searchQ = e.target.value;
+              if (memSearchTimer) clearTimeout(memSearchTimer);
+              memSearchTimer = setTimeout(() => fetchMemoriesPage(false), 180);
+            },
+          }),
+          el('select', { value: filterStatus, onChange: (e) => { filterStatus = e.target.value; fetchMemoriesPage(false); } }, [
             el('option', { value: 'active', selected: filterStatus === 'active', text: 'Active (confirmed/tentative/candidate)' }),
             el('option', { value: 'candidate', selected: filterStatus === 'candidate', text: 'Candidates only' }),
             el('option', { value: 'all', selected: filterStatus === 'all', text: 'All statuses' }),
           ]),
-          el('select', { value: filterVis, onChange: (e) => { filterVis = e.target.value; render(); } }, [
+          el('select', { value: filterVis, onChange: (e) => { filterVis = e.target.value; fetchMemoriesPage(false); } }, [
             el('option', { value: 'all', selected: filterVis === 'all', text: 'All visibility' }),
             el('option', { value: 'open', selected: filterVis === 'open', text: 'open' }),
             el('option', { value: 'private', selected: filterVis === 'private', text: 'private' }),
             el('option', { value: 'sealed', selected: filterVis === 'sealed', text: 'sealed' }),
           ]),
         ]),
-        !filtered.length
-          ? el('div', { class: 'card small muted', text: t('emptyMemories') })
-          : el('div', { class: 'list' }, filtered.map((it) => el('div', { class: 'row-item' }, [
-              el('div', { class: 'row-main' }, [
-                el('div', { class: 'badges' }, [
-                  statusPill(it.status),
-                  el('span', { class: 'pill', text: it.partition + '/' + it.kind }),
-                  el('span', { class: 'pill ' + (it.visibility === 'open' ? '' : 'warn'), text: it.visibility }),
-                  it.in_notebook ? el('span', { class: 'pill warn', text: 'in notebook' }) : null,
-                  it.locked ? el('span', { class: 'pill accent', text: 'locked' }) : null,
-                  el('span', { class: 'pill mono', text: it.item_id }),
-                ]),
-                el('div', { style: 'font-weight:600;', text: it.gist }),
-                it.condition ? el('div', { class: 'small muted', text: 'Condition: ' + it.condition }) : null,
-                el('div', { class: 'small muted', text: \`imp=\${it.importance} · uses=\${it.use_count} · cues=\${it.cue_count} · updated \${fmtTime(it.updated_ts)}\` }),
-              ]),
-              el('div', { class: 'row-actions' }, [
-                it.status === 'candidate' ? el('button', {
-                  class: 'sm primary',
-                  onClick: async () => {
-                    try { await api('POST', '/api/memories/' + encodeURIComponent(it.item_id) + '/approve', {}); await refreshState(true); showToast('Approved'); }
-                    catch (e) { showToast(e.message); }
-                  },
-                }, t('approve')) : null,
-                el('button', { class: 'sm', disabled: !!it.redacted, title: it.redacted ? (lang === 'zh' ? '请先在右上角开启“显示私密条目”' : 'Enable Show private first') : '', onClick: () => openEditModal(it) }, t('edit')),
-                !it.in_notebook ? el('button', {
-                  class: 'sm',
-                  onClick: async () => {
-                    try {
-                      await api('POST', '/api/memories/' + encodeURIComponent(it.item_id) + '/forget', {});
-                      await refreshState(true);
-                      showToast(lang === 'zh' ? '已移入遗忘记事本' : 'Moved to notebook', t('undo'), async () => {
-                        await api('POST', '/api/notebook/' + encodeURIComponent(it.item_id) + '/restore', {});
-                        await refreshState(true);
-                        showToast(lang === 'zh' ? '已还原该记忆' : 'Restored');
-                      });
-                    } catch (e) { showToast(e.message); }
-                  },
-                }, t('forget')) : null,
-                el('button', { class: 'sm danger', onClick: () => requestDeletePreview({ kind: 'item', item_id: it.item_id }) }, t('delPerm')),
-              ]),
-            ]))),
+        listBox,
       ]);
     } else if (memSubTab === 'timeline') {
-      const agendaItems = items.filter((it) => it.tier === 'agenda');
+      const agendaItems = agendaPage.items || [];
       const agendaOn = STATE.config.compile.agenda;
       body = el('div', { class: 'grid', style: 'gap:14px;' }, [
         el('div', { class: 'banner ' + (agendaOn ? 'ok' : 'warn') }, [
@@ -1215,30 +1320,83 @@ pre.box {
                   el('button', { class: 'sm danger', onClick: () => requestDeletePreview({ kind: 'item', item_id: it.item_id }) }, t('delPerm')),
                 ]),
               ]))),
+          agendaPage.has_more ? el('div', { style: 'margin-top:10px;' }, el('button', { class: 'sm', onClick: fetchAgendaMore }, lang === 'zh' ? '加载更多时间线' : 'Load more')) : null,
         ]),
         el('div', { class: 'card' }, [
           el('h2', { text: 'schedule.md' }),
           el('div', { class: 'small muted mono', style: 'margin-bottom:8px;', text: STATE.schedule.path }),
+          STATE.schedule.issues.length ? el('div', { class: 'banner danger' }, el('span', {
+            text: (lang === 'zh' ? 'schedule.md 存在格式问题：' : 'schedule.md format issues: ') + STATE.schedule.issues.map((x) => 'L' + x.line + ': ' + x.message).join('; '),
+          })) : null,
           el('div', { class: 'grid grid-2' }, [
             el('div', {}, [
               el('h3', { text: lang === 'zh' ? '单次约会 (Dated Events)' : 'Dated Events' }),
               !STATE.schedule.events.length
                 ? el('div', { class: 'small muted', text: '-' })
                 : el('table', {}, [
-                    el('thead', {}, el('tr', {}, [el('th', { text: 'Title' }), el('th', { text: 'Date' }), el('th', { text: 'Time' })])),
-                    el('tbody', {}, STATE.schedule.events.map((ev) => el('tr', {}, [el('td', { text: ev.title }), el('td', { text: ev.date }), el('td', { text: ev.time })]))),
+                    el('thead', {}, el('tr', {}, [el('th', { text: 'Title' }), el('th', { text: 'Date' }), el('th', { text: 'Time' }), el('th', { text: '' })])),
+                    el('tbody', {}, STATE.schedule.events.map((ev) => el('tr', {}, [
+                      el('td', { text: ev.title }),
+                      el('td', { text: ev.date }),
+                      el('td', { text: ev.time }),
+                      el('td', { style: 'white-space:nowrap;' }, [
+                        el('button', {
+                          class: 'sm',
+                          style: 'margin-right:4px;',
+                          onClick: () => {
+                            modalState = { kind: 'edit_schedule', type: 'dated_event', id: ev.id, title: ev.title, date: ev.date, time: ev.time, error: null };
+                            render();
+                          },
+                        }, t('edit')),
+                        el('button', {
+                          class: 'sm danger',
+                          onClick: async () => {
+                            try {
+                              await api('DELETE', '/api/schedule', { type: 'dated_event', id: ev.id });
+                              await refreshState(true);
+                              showToast(lang === 'zh' ? '已删除日程' : 'Deleted schedule entry');
+                            } catch (e) { showToast(e.message); }
+                          },
+                        }, lang === 'zh' ? '删除' : 'Delete'),
+                      ]),
+                    ]))),
                   ]),
               el('h3', { style: 'margin-top:12px;', text: lang === 'zh' ? '固定循环 (Recurring)' : 'Recurring' }),
               !STATE.schedule.recurring.length
                 ? el('div', { class: 'small muted', text: '-' })
                 : el('table', {}, [
-                    el('thead', {}, el('tr', {}, [el('th', { text: 'Title' }), el('th', { text: 'Day' }), el('th', { text: 'Time' })])),
-                    el('tbody', {}, STATE.schedule.recurring.map((r) => el('tr', {}, [el('td', { text: r.title }), el('td', { text: r.day }), el('td', { text: r.time })]))),
+                    el('thead', {}, el('tr', {}, [el('th', { text: 'Title' }), el('th', { text: 'Day' }), el('th', { text: 'Time' }), el('th', { text: '' })])),
+                    el('tbody', {}, STATE.schedule.recurring.map((r) => el('tr', {}, [
+                      el('td', { text: r.title }),
+                      el('td', { text: r.day }),
+                      el('td', { text: r.time }),
+                      el('td', { style: 'white-space:nowrap;' }, [
+                        el('button', {
+                          class: 'sm',
+                          style: 'margin-right:4px;',
+                          onClick: () => {
+                            modalState = { kind: 'edit_schedule', type: 'recurring', id: r.id, original_from: r.from, title: r.title, day: r.day, time: r.time, from: r.from, through: r.through, error: null };
+                            render();
+                          },
+                        }, t('edit')),
+                        el('button', {
+                          class: 'sm danger',
+                          onClick: async () => {
+                            try {
+                              await api('DELETE', '/api/schedule', { type: 'recurring', id: r.id, from: r.from });
+                              await refreshState(true);
+                              showToast(lang === 'zh' ? '已删除循环日程' : 'Deleted recurring entry');
+                            } catch (e) { showToast(e.message); }
+                          },
+                        }, lang === 'zh' ? '删除' : 'Delete'),
+                      ]),
+                    ]))),
                   ]),
             ]),
             el('div', {}, [
               el('h3', { text: t('addSchedule') }),
-              renderField('Type', el('select', { value: scheduleDraft.type, onChange: (e) => { scheduleDraft.type = e.target.value; render(); } }, [
+              scheduleError ? el('div', { class: 'banner danger' }, el('span', { text: scheduleError })) : null,
+              renderField('Type', el('select', { value: scheduleDraft.type, onChange: (e) => { scheduleDraft.type = e.target.value; scheduleError = null; render(); } }, [
                 el('option', { value: 'dated_event', selected: scheduleDraft.type === 'dated_event', text: 'Dated Event (单次日程)' }),
                 el('option', { value: 'recurring', selected: scheduleDraft.type === 'recurring', text: 'Recurring (每周/每日固定)' }),
               ])),
@@ -1251,12 +1409,13 @@ pre.box {
               el('button', {
                 class: 'primary',
                 onClick: async () => {
+                  scheduleError = null;
                   try {
                     await api('POST', '/api/schedule', scheduleDraft);
                     scheduleDraft.title = '';
                     await refreshState(true);
                     showToast(lang === 'zh' ? '已写入 schedule.md' : 'Added to schedule.md');
-                  } catch (e) { showToast(e.message); }
+                  } catch (e) { scheduleError = e.message; render(); }
                 },
               }, t('addSchedule')),
             ]),
@@ -1339,13 +1498,14 @@ pre.box {
         class: 'primary',
         disabled: busy,
         onClick: async () => {
+          hermesError = null;
           busy = true; render();
           try {
             const res = await api('POST', '/api/hosts/hermes/init', { profile_dir: hermesDraft.new_profile_dir });
             hermesDraft.profile_dir = res.profile_dir;
             hermesResult = res;
             showToast(lang === 'zh' ? '已创建 Hermes 隔离试用目录' : 'Created Hermes trial profile');
-          } catch (e) { showToast(e.message); }
+          } catch (e) { hermesError = e.message; showToast(e.message); }
           finally { busy = false; render(); }
         },
       }, t('createProfile')),
@@ -1394,6 +1554,7 @@ pre.box {
         class: 'primary',
         disabled: busy,
         onClick: async () => {
+          hermesError = null;
           busy = true; render();
           try {
             const res = await api('POST', '/api/hosts/hermes/update', {
@@ -1407,10 +1568,11 @@ pre.box {
             hermesResult = res;
             await refreshState(true);
             showToast(lang === 'zh' ? 'Hermes 配置已更新' : 'Hermes profile updated');
-          } catch (e) { showToast(e.message); }
+          } catch (e) { hermesError = e.message; showToast(e.message); }
           finally { busy = false; render(); }
         },
       }, t('saveHermes')),
+      hermesError ? el('div', { class: 'banner danger', style: 'margin-top:8px;' }, el('span', { text: hermesError })) : null,
       h.bound_entries.length ? el('div', { class: 'small muted', style: 'margin-top:8px;', text: 'Bound entries: ' + h.bound_entries.join(', ') }) : null,
       hermesResult?.checks ? el('div', { class: 'list', style: 'margin-top:10px;' }, hermesResult.checks.map((c) => el('div', { class: 'small' }, [statusPill(c.status), ' ', el('strong', { text: c.name }), ': ', c.detail]))) : null,
     ]);
@@ -1428,6 +1590,7 @@ pre.box {
       const isAg = m.item.tier === 'agenda';
       return el('div', { class: 'modal-backdrop' }, el('div', { class: 'modal' }, [
         el('h3', { text: (lang === 'zh' ? '编辑条目 ' : 'Edit Item ') + m.item.item_id }),
+        m.error ? el('div', { class: 'banner danger' }, el('span', { text: m.error })) : null,
         renderField('Summary (gist)', el('textarea', { value: m.gist, onInput: (e) => { m.gist = e.target.value; } })),
         m.item.kind !== 'rule' ? renderField('Detail', el('textarea', { value: m.detail, onInput: (e) => { m.detail = e.target.value; } })) : null,
         renderField('Condition', el('input', { type: 'text', value: m.condition, onInput: (e) => { m.condition = e.target.value; } })),
@@ -1452,6 +1615,7 @@ pre.box {
           el('button', {
             class: 'primary',
             onClick: async () => {
+              m.error = null;
               try {
                 await api('PATCH', '/api/memories/' + encodeURIComponent(m.item.item_id), {
                   gist: m.gist,
@@ -1460,16 +1624,52 @@ pre.box {
                   importance: Number(m.importance),
                   visibility: m.visibility,
                   locked: m.locked,
+                  expected_version: m.item.version,
                   ...(isAg ? {
-                    occurs_from_date: m.occurs_from_date || null,
-                    occurs_to_date: m.occurs_to_date || null,
+                    occurs_from_date: m.occurs_from_date,
+                    occurs_to_date: m.occurs_to_date,
                     occurs_precision: m.occurs_precision,
                   } : {}),
                 });
                 modalState = null;
                 await refreshState(true);
                 showToast(lang === 'zh' ? '已保存修改' : 'Saved item');
-              } catch (e) { showToast(e.message); }
+              } catch (e) { m.error = e.message; render(); }
+            },
+          }, t('save')),
+        ]),
+      ]));
+    }
+    if (modalState.kind === 'edit_schedule') {
+      const m = modalState;
+      const isEv = m.type === 'dated_event';
+      return el('div', { class: 'modal-backdrop' }, el('div', { class: 'modal' }, [
+        el('h3', { text: lang === 'zh' ? '编辑日程条目' : 'Edit Schedule Entry' }),
+        m.error ? el('div', { class: 'banner danger' }, el('span', { text: m.error })) : null,
+        renderField('Title', el('input', { type: 'text', value: m.title, onInput: (e) => { m.title = e.target.value; } })),
+        isEv
+          ? renderField('Date (YYYY-MM-DD)', el('input', { type: 'date', value: m.date, onInput: (e) => { m.date = e.target.value; } }))
+          : renderField('Day', el('select', { value: m.day, onChange: (e) => { m.day = e.target.value; } },
+              ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun', 'Daily'].map((dy) => el('option', { value: dy, selected: m.day === dy, text: dy })))),
+        renderField('Time (HH:MM)', el('input', { type: 'text', value: m.time, onInput: (e) => { m.time = e.target.value; } })),
+        !isEv ? el('div', { class: 'grid grid-2' }, [
+          renderField('From (Optional)', el('input', { type: 'date', value: m.from || '', onInput: (e) => { m.from = e.target.value; } })),
+          renderField('Through (Optional)', el('input', { type: 'date', value: m.through || '', onInput: (e) => { m.through = e.target.value; } })),
+        ]) : null,
+        el('div', { class: 'modal-foot' }, [
+          el('button', { onClick: () => { modalState = null; render(); } }, t('cancel')),
+          el('button', {
+            class: 'primary',
+            onClick: async () => {
+              m.error = null;
+              try {
+                await api('PATCH', '/api/schedule', isEv
+                  ? { type: 'dated_event', id: m.id, title: m.title, date: m.date, time: m.time }
+                  : { type: 'recurring', id: m.id, original_from: m.original_from, title: m.title, day: m.day, time: m.time, from: m.from, through: m.through });
+                modalState = null;
+                await refreshState(true);
+                showToast(lang === 'zh' ? '已更新日程' : 'Updated schedule');
+              } catch (e) { m.error = e.message; render(); }
             },
           }, t('save')),
         ]),
@@ -1535,6 +1735,34 @@ pre.box {
   function render() {
     const root = document.getElementById('app');
     root.replaceChildren();
+    if (!STATE) {
+      root.appendChild(el('main', { style: 'max-width:480px;margin-top:48px;' }, el('div', { class: 'card' }, [
+        el('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;' }, [
+          el('h2', { style: 'margin:0;', text: t('title') }),
+          el('button', { class: 'sm', onClick: () => { lang = lang === 'zh' ? 'en' : 'zh'; render(); } }, lang === 'zh' ? 'EN' : '中文'),
+        ]),
+        el('p', { class: 'small muted', text: lang === 'zh'
+          ? '请使用终端启动时打印的完整链接（含 token），或在下方粘贴本次启动的访问口令：'
+          : 'Open the full URL printed by valise ui, or paste the launch token below:' }),
+        unlockError ? el('div', { class: 'banner danger' }, el('span', { text: unlockError })) : null,
+        renderField('Token', el('input', { type: 'text', value: unlockInput, placeholder: 'paste token...', onInput: (e) => { unlockInput = e.target.value; } })),
+        el('button', {
+          class: 'primary',
+          disabled: busy,
+          onClick: async () => {
+            unlockError = null;
+            const tok = unlockInput.trim();
+            if (!tok) { unlockError = lang === 'zh' ? '请输入口令' : 'Token is required'; render(); return; }
+            ACTIVE_TOKEN = tok;
+            try { sessionStorage.setItem(STORAGE_KEY, tok); } catch {}
+            await refreshState(false);
+            if (!STATE) { unlockError = lang === 'zh' ? '口令无效或已过期' : 'Invalid or expired token'; render(); }
+          },
+        }, lang === 'zh' ? '解锁控制中心' : 'Unlock'),
+      ])));
+      renderToast();
+      return;
+    }
     const mode = STATE.snapshot?.overview?.mode || 'degraded';
 
     root.appendChild(el('header', { class: 'topbar' }, [
@@ -1579,18 +1807,15 @@ pre.box {
 
     const modal = renderModal();
     if (modal) root.appendChild(modal);
-    if (toastState) {
-      root.appendChild(el('div', { class: 'toast' }, [
-        el('span', { class: 'small', text: toastState.msg }),
-        toastState.actionLabel ? el('button', {
-          class: 'sm primary',
-          onClick: () => { const fn = toastState.actionFn; toastState = null; fn && fn(); },
-        }, toastState.actionLabel) : null,
-      ]));
-    }
+    renderToast();
   }
 
-  render();
+  if (!STATE && ACTIVE_TOKEN) {
+    render();
+    refreshState(false);
+  } else {
+    render();
+  }
 })();
 </script>
 </body>

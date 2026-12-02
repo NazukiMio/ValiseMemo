@@ -54,7 +54,7 @@ import {
   type OccursPrecision,
   type Visibility,
 } from '../store/items.ts';
-import { buildAuditSnapshot, type AuditSnapshot } from './dashboard.ts';
+import { buildAuditSnapshot, type AuditItemView, type AuditSnapshot } from './dashboard.ts';
 import { hermesBlock, profileStore, runDoctor, type Check } from './doctor.ts';
 import { executeForget, previewForget, type ForgetPreview, type ForgetTarget } from './forget.ts';
 import { forgetToNotebook, notebookDeleteTargets, notebookEntries, restoreFromNotebook, type NotebookEntry } from './notebook.ts';
@@ -131,6 +131,26 @@ export interface HermesHostView {
   plugin_linked: boolean;
 }
 
+export interface ConsoleItemView extends AuditItemView {
+  version: number;
+}
+
+export interface ConsoleItemPage {
+  items: ConsoleItemView[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface ConsoleItemQuery {
+  tier?: 'memory' | 'agenda';
+  q?: string;
+  status?: 'active' | 'candidate' | 'all';
+  visibility?: 'all' | 'open' | 'private' | 'sealed';
+  includePrivate?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
 export interface ConsoleState {
   schema: 'valise.console.v1';
   generated_ts: number;
@@ -138,6 +158,8 @@ export interface ConsoleState {
   timezone: string;
   config_error: string | null;
   snapshot: AuditSnapshot | null;
+  memory_items: ConsoleItemPage;
+  agenda_items: ConsoleItemPage;
   config: {
     preset: PresetName;
     preset_defaulted: boolean;
@@ -296,7 +318,7 @@ export class DeleteTokenStore {
   }
 }
 
-const SECRET_PREFIX_RE = /^(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|AIza[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,})$/;
+const SECRET_PREFIX_RE = /^(?:sk[-_][A-Za-z0-9_-]{6,}|pk[-_][A-Za-z0-9_-]{6,}|rk[-_][A-Za-z0-9_-]{6,}|hf_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|AIza[0-9A-Za-z_-]{10,}|xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|glpat-[A-Za-z0-9_-]{10,}|ya29\.[0-9A-Za-z_-]{10,})$/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
 
@@ -434,6 +456,100 @@ function maskNotebookEntry(entry: NotebookEntry, includePrivate: boolean): Noteb
   return entry;
 }
 
+function maskConsoleItem(r: ItemRow & { cue_count: number; in_notebook: number }, includePrivate: boolean): ConsoleItemView {
+  const sealed = r.visibility === 'sealed';
+  const hide = sealed || (!includePrivate && r.visibility === 'private');
+  const maskedText = sealed ? '[sealed memory hidden]' : '[private memory hidden — enable Show private to view]';
+  return {
+    item_id: r.item_id,
+    partition: r.partition,
+    kind: r.kind,
+    category: r.category ?? null,
+    subject: r.subject ?? 'user',
+    status: r.status,
+    visibility: r.visibility,
+    importance: r.importance,
+    use_count: r.use_count,
+    evidence_count: r.evidence_count,
+    cue_count: Number(r.cue_count ?? 0),
+    locked: r.locked === 1,
+    suppressed: r.suppressed === 1,
+    in_notebook: r.in_notebook === 1,
+    tier: r.tier ?? 'memory',
+    occurs_from_ts: r.occurs_from_ts ?? null,
+    occurs_to_ts: r.occurs_to_ts ?? null,
+    occurs_precision: r.occurs_precision ?? null,
+    valid_from_ts: r.valid_from_ts,
+    valid_to_ts: r.valid_to_ts,
+    created_tick: r.created_tick,
+    updated_ts: r.updated_ts,
+    version: r.version,
+    gist: hide ? maskedText : r.gist,
+    detail: hide ? (r.detail ? maskedText : null) : r.detail,
+    condition: hide ? (r.condition ? maskedText : null) : r.condition,
+    redacted: hide,
+  };
+}
+
+function queryConsoleItems(db: Db, query: ConsoleItemQuery): ConsoleItemPage {
+  const tier = query.tier === 'agenda' ? 'agenda' : 'memory';
+  const status = query.status ?? 'active';
+  const visibility = query.visibility ?? 'all';
+  const includePrivate = !!query.includePrivate;
+  const limit = Math.min(500, Math.max(1, Math.trunc(query.limit ?? 100)));
+  const offset = Math.max(0, Math.trunc(query.offset ?? 0));
+  const q = (query.q ?? '').trim().toLowerCase();
+
+  const clauses: string[] = ['i.tier = ?'];
+  const params: (string | number)[] = [tier];
+  if (status === 'active') {
+    clauses.push("i.status IN ('confirmed','tentative','candidate','contested')");
+  } else if (status === 'candidate') {
+    clauses.push("i.status = 'candidate'");
+  }
+  if (visibility === 'open' || visibility === 'private' || visibility === 'sealed') {
+    clauses.push('i.visibility = ?');
+    params.push(visibility);
+  }
+  if (q) {
+    // Never probe sealed items or hidden private items through search.
+    clauses.push(includePrivate ? "i.visibility IN ('open','private')" : "i.visibility = 'open'");
+    clauses.push("(LOWER(i.gist) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(i.condition,'')) LIKE ? ESCAPE '\\' OR LOWER(i.item_id) LIKE ? ESCAPE '\\')");
+    const pat = `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
+    params.push(pat, pat, pat);
+  }
+
+  const whereSql = clauses.join(' AND ');
+  const total = (db.prepare(`SELECT count(*) AS n FROM items i WHERE ${whereSql}`).get(...params) as { n: number }).n;
+  const orderSql = tier === 'agenda'
+    ? "ORDER BY (i.status IN ('confirmed','tentative','candidate','contested')) DESC, COALESCE(i.occurs_from_ts, 9999999999) ASC, i.rowid DESC"
+    : "ORDER BY (i.status IN ('confirmed','tentative','candidate','contested')) DESC, i.importance DESC, i.updated_ts DESC, i.rowid DESC";
+  const rows = db.prepare(
+    `SELECT i.*,
+            (SELECT count(*) FROM item_cues c WHERE c.item_id = i.item_id AND c.status = 'ok') AS cue_count,
+            EXISTS (SELECT 1 FROM experience_forgotten_items f WHERE f.item_id = i.item_id) AS in_notebook
+     FROM items i
+     WHERE ${whereSql}
+     ${orderSql}
+     LIMIT ? OFFSET ?`,
+  ).all(...params, limit, offset) as unknown as (ItemRow & { cue_count: number; in_notebook: number })[];
+  return {
+    items: rows.map((r) => maskConsoleItem(r, includePrivate)),
+    total,
+    has_more: offset + rows.length < total,
+  };
+}
+
+export function listConsoleItems(storePath: string, query: ConsoleItemQuery = {}): ConsoleItemPage {
+  const absStore = ensureStoreDir(storePath);
+  const db = openStore(absStore);
+  try {
+    return queryConsoleItems(db, query);
+  } finally {
+    db.close();
+  }
+}
+
 function buildConfigSummary(cfg: ServiceConfig, env: Record<string, string | undefined>, registered: string | null): ConsoleState['config'] {
   const preset = resolvePreset(cfg);
   const budgets = resolveBudgets(cfg);
@@ -554,6 +670,8 @@ export async function getConsoleState(storePath: string, opts: ConsoleOptions = 
   }
 
   let snapshot: AuditSnapshot | null = null;
+  let memoryItems: ConsoleItemPage = { items: [], total: 0, has_more: false };
+  let agendaItems: ConsoleItemPage = { items: [], total: 0, has_more: false };
   let notebook: NotebookEntry[] = [];
   let registered: string | null = null;
   let claudeMode: string | null = null;
@@ -565,10 +683,12 @@ export async function getConsoleState(storePath: string, opts: ConsoleOptions = 
     claudeMode = getFlag(db, 'host_mode:claude-code') ?? null;
     hermesView = readHermesView(db, absStore, opts.profileDir);
     notebook = notebookEntries(db).map((entry) => maskNotebookEntry(entry, includePrivate));
+    memoryItems = queryConsoleItems(db, { tier: 'memory', status: 'active', visibility: 'all', includePrivate, limit: 100, offset: 0 });
+    agendaItems = queryConsoleItems(db, { tier: 'agenda', status: 'all', visibility: 'all', includePrivate, limit: 250, offset: 0 });
     if (!configError) {
       snapshot = buildAuditSnapshot(db, absStore, {
         includePrivate,
-        itemLimit: 250,
+        itemLimit: 50,
         injectionLimit: 30,
         batchLimit: 20,
         env,
@@ -599,6 +719,8 @@ export async function getConsoleState(storePath: string, opts: ConsoleOptions = 
     timezone: effectiveTimezone(cfg),
     config_error: configError,
     snapshot,
+    memory_items: memoryItems,
+    agenda_items: agendaItems,
     config: buildConfigSummary(cfg, env, registered),
     notebook,
     schedule: {
@@ -639,7 +761,7 @@ function validateEnvVarName(raw: unknown, field: string): string | undefined {
   if (typeof raw !== 'string') throw new ConsoleValidationError(field, 'Must be an environment variable name string.');
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  if (SECRET_PREFIX_RE.test(trimmed)) {
+  if (SECRET_PREFIX_RE.test(trimmed) || redact(trimmed).text !== trimmed) {
     throw new ConsoleValidationError(
       field,
       'Do not paste an API key here — enter the environment variable NAME instead (e.g. VALISE_COMPILE_API_KEY).',
@@ -862,6 +984,15 @@ export async function updateConsoleConfig(
       delete c.base_url;
       delete c.model;
       delete c.api_key_env;
+      delete c.reasoning_effort;
+      delete c.aux;
+      if (p.agenda !== undefined) {
+        if (p.agenda) c.agenda = true;
+        else delete c.agenda;
+      }
+      if (p.cues !== undefined) c.cues = p.cues;
+      if (p.use !== undefined) c.use = p.use;
+      if (p.private_cues !== undefined) c.private_cues = p.private_cues;
     } else {
       if (p.base_url !== undefined) {
         const u = validateEndpointUrl(p.base_url, 'compile.base_url');
@@ -884,21 +1015,21 @@ export async function updateConsoleConfig(
       if (c.model && !c.base_url) {
         throw new ConsoleValidationError('compile.base_url', 'Endpoint URL is required when a compile model is set.', 'Example: https://api.openai.com/v1');
       }
-    }
-    if (p.reasoning_effort !== undefined) c.reasoning_effort = p.reasoning_effort;
-    if (p.cues !== undefined) c.cues = p.cues;
-    if (p.private_cues !== undefined) c.private_cues = p.private_cues;
-    if (p.use !== undefined) c.use = p.use;
-    if (p.agenda !== undefined) c.agenda = p.agenda;
-    if (p.aux !== undefined) {
-      const aux = cleanObject({
-        base_url: validateEndpointUrl(p.aux.base_url, 'compile.aux.base_url'),
-        model: p.aux.model?.trim() || undefined,
-        api_key_env: validateEnvVarName(p.aux.api_key_env, 'compile.aux.api_key_env'),
-        reasoning_effort: p.aux.reasoning_effort,
-      });
-      if (Object.keys(aux).length) c.aux = aux;
-      else delete c.aux;
+      if (p.reasoning_effort !== undefined) c.reasoning_effort = p.reasoning_effort;
+      if (p.cues !== undefined) c.cues = p.cues;
+      if (p.private_cues !== undefined) c.private_cues = p.private_cues;
+      if (p.use !== undefined) c.use = p.use;
+      if (p.agenda !== undefined) c.agenda = p.agenda;
+      if (p.aux !== undefined) {
+        const aux = cleanObject({
+          base_url: validateEndpointUrl(p.aux.base_url, 'compile.aux.base_url'),
+          model: p.aux.model?.trim() || undefined,
+          api_key_env: validateEnvVarName(p.aux.api_key_env, 'compile.aux.api_key_env'),
+          reasoning_effort: p.aux.model?.trim() || p.aux.base_url?.trim() ? p.aux.reasoning_effort : undefined,
+        });
+        if (Object.keys(aux).length) c.aux = aux;
+        else delete c.aux;
+      }
     }
     try {
       validateCompileRoute(c, 'compile');
@@ -944,10 +1075,9 @@ export async function updateConsoleConfig(
         resolveEmbedding(rawEmb, 'embedding');
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        const field = msg.includes('.python') ? 'embedding.python'
-          : msg.includes('.endpoint') ? 'embedding.endpoint'
-            : msg.includes('.model') ? 'embedding.model'
-              : 'embedding';
+        const m = /\bembedding\.([a-z0-9_]+)/i.exec(msg);
+        const sub = m?.[1] === 'sidecar' && msg.includes('.python') ? 'python' : m?.[1];
+        const field = sub ? `embedding.${sub}` : 'embedding';
         throw new ConsoleValidationError(field, msg);
       }
       next.embedding = rawEmb;
@@ -986,10 +1116,9 @@ export async function updateConsoleConfig(
         resolveRerank(rawRerank, 'rerank');
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        const field = msg.includes('.python') ? 'rerank.python'
-          : msg.includes('.endpoint') ? 'rerank.endpoint'
-            : msg.includes('.model') ? 'rerank.model'
-              : 'rerank';
+        const m = /\brerank\.([a-z0-9_]+)/i.exec(msg);
+        const sub = m?.[1] === 'sidecar' && msg.includes('.python') ? 'python' : m?.[1];
+        const field = sub ? `rerank.${sub}` : 'rerank';
         throw new ConsoleValidationError(field, msg);
       }
       next.rerank = rawRerank;
@@ -1139,43 +1268,49 @@ export function editMemoryItem(storePath: string, itemId: string, patch: MemoryE
       itemPatch.locked = patch.locked ? 1 : 0;
     }
 
-    let occursFrom: number | null | undefined;
-    let occursTo: number | null | undefined;
-    let occursPrecision: OccursPrecision | null | undefined;
+    let occursFrom: number | undefined;
+    let occursTo: number | undefined;
+    let occursPrecision: OccursPrecision | undefined;
     if (isAgenda(before)) {
       if (patch.occurs_from_date !== undefined) {
-        if (!patch.occurs_from_date) occursFrom = null;
-        else {
-          try {
-            requireIsoDate(patch.occurs_from_date);
-          } catch (e) {
-            throw new ConsoleValidationError('occurs_from_date', e instanceof Error ? e.message : 'Invalid YYYY-MM-DD date.');
-          }
-          occursFrom = parseLocalDateToNoonTs(patch.occurs_from_date, tz);
+        if (typeof patch.occurs_from_date !== 'string' || !patch.occurs_from_date.trim()) {
+          throw new ConsoleValidationError('occurs_from_date', 'Start date (YYYY-MM-DD) is required for timeline entries.');
         }
+        try {
+          requireIsoDate(patch.occurs_from_date.trim());
+        } catch (e) {
+          throw new ConsoleValidationError('occurs_from_date', e instanceof Error ? e.message : 'Invalid YYYY-MM-DD date.');
+        }
+        const ts = parseLocalDateToNoonTs(patch.occurs_from_date.trim(), tz);
+        if (ts === null) throw new ConsoleValidationError('occurs_from_date', 'Invalid calendar date.');
+        occursFrom = ts;
       }
       if (patch.occurs_to_date !== undefined) {
-        if (!patch.occurs_to_date) occursTo = null;
-        else {
-          try {
-            requireIsoDate(patch.occurs_to_date);
-          } catch (e) {
-            throw new ConsoleValidationError('occurs_to_date', e instanceof Error ? e.message : 'Invalid YYYY-MM-DD date.');
-          }
-          occursTo = parseLocalDateToNoonTs(patch.occurs_to_date, tz);
+        if (typeof patch.occurs_to_date !== 'string' || !patch.occurs_to_date.trim()) {
+          throw new ConsoleValidationError('occurs_to_date', 'End date (YYYY-MM-DD) is required for timeline entries.');
         }
+        try {
+          requireIsoDate(patch.occurs_to_date.trim());
+        } catch (e) {
+          throw new ConsoleValidationError('occurs_to_date', e instanceof Error ? e.message : 'Invalid YYYY-MM-DD date.');
+        }
+        const ts = parseLocalDateToNoonTs(patch.occurs_to_date.trim(), tz);
+        if (ts === null) throw new ConsoleValidationError('occurs_to_date', 'Invalid calendar date.');
+        occursTo = ts;
       }
       if (patch.occurs_precision !== undefined) {
-        if (patch.occurs_precision === null) occursPrecision = null;
-        else if (!(OCCURS_PRECISIONS as readonly string[]).includes(patch.occurs_precision)) {
-          throw new ConsoleValidationError('occurs_precision', `Invalid precision: ${patch.occurs_precision}`);
-        } else {
-          occursPrecision = patch.occurs_precision;
+        if (typeof patch.occurs_precision !== 'string' || !(OCCURS_PRECISIONS as readonly string[]).includes(patch.occurs_precision)) {
+          throw new ConsoleValidationError('occurs_precision', `Invalid precision: ${String(patch.occurs_precision)}`);
         }
+        occursPrecision = patch.occurs_precision;
       }
-      const nextFrom = occursFrom !== undefined ? occursFrom : (before.occurs_from_ts ?? null);
+      const nextFrom = occursFrom !== undefined ? occursFrom : before.occurs_from_ts;
       const nextTo = occursTo !== undefined ? occursTo : (before.occurs_to_ts ?? nextFrom);
-      if (nextFrom != null && nextTo != null && nextFrom > nextTo) {
+      const nextPrec = occursPrecision !== undefined ? occursPrecision : before.occurs_precision;
+      if (nextFrom == null) throw new ConsoleValidationError('occurs_from_date', 'Timeline entry must have a start date.');
+      if (nextTo == null) throw new ConsoleValidationError('occurs_to_date', 'Timeline entry must have an end date.');
+      if (nextPrec == null) throw new ConsoleValidationError('occurs_precision', 'Timeline entry must have a date precision.');
+      if (nextFrom > nextTo) {
         throw new ConsoleValidationError('occurs_to_date', 'End date must be on or after the start date.');
       }
     }
@@ -1370,6 +1505,106 @@ export function addScheduleEntry(storePath: string, input: ScheduleAddInput): { 
   return { ok: true, revision: updated.revision };
 }
 
+export type ScheduleUpdateInput =
+  | { type: 'dated_event'; id: string; title: string; date: string; time: string }
+  | { type: 'recurring'; id: string; original_from?: string; title: string; day: string; time: string; from?: string; through?: string };
+
+export type ScheduleDeleteInput =
+  | { type: 'dated_event'; id: string }
+  | { type: 'recurring'; id: string; from?: string };
+
+export function updateScheduleEntry(storePath: string, input: ScheduleUpdateInput): { ok: true; revision: string } {
+  const absStore = ensureStoreDir(storePath);
+  const schedPath = join(dirname(absStore), 'schedule.md');
+  const file = loadScheduleFile(schedPath);
+  let title: string;
+  let time: string;
+  try {
+    title = cleanCell(input.title);
+    time = requireScheduleTime(String(input.time ?? '').trim());
+  } catch (e) {
+    throw new ConsoleValidationError(
+      e instanceof ScheduleInputError ? 'time' : 'title',
+      e instanceof Error ? e.message : 'Invalid schedule entry.',
+    );
+  }
+
+  const replacements = new Map<number, string>();
+  if (input.type === 'dated_event') {
+    const existing = file.events.find(({ value }) => value.id === input.id);
+    if (!existing) throw new ConsoleNotFoundError(`Dated event not found: ${input.id}`);
+    let date: string;
+    try {
+      date = requireIsoDate(String(input.date ?? '').trim());
+    } catch (e) {
+      throw new ConsoleValidationError('date', e instanceof Error ? e.message : 'Expected YYYY-MM-DD.');
+    }
+    replacements.set(existing.index, datedEventRow({ ...existing.value, title, date, time }));
+  } else if (input.type === 'recurring') {
+    const matches = file.recurring.filter(({ value }) =>
+      value.id === input.id && (input.original_from === undefined || value.from === input.original_from),
+    );
+    const existing = matches[0];
+    if (!existing) throw new ConsoleNotFoundError(`Recurring entry not found: ${input.id}`);
+    let day;
+    let from = '';
+    let through = '';
+    try {
+      day = requireScheduleDay(String(input.day ?? '').trim());
+      if (input.from?.trim()) from = requireIsoDate(input.from.trim());
+      if (input.through?.trim()) through = requireIsoDate(input.through.trim());
+      if (from && through && from > through) throw new ScheduleInputError('Start date must be on or before end date.');
+    } catch (e) {
+      throw new ConsoleValidationError('day', e instanceof Error ? e.message : 'Invalid recurring day or date bounds.');
+    }
+    replacements.set(existing.index, recurringRow({ ...existing.value, title, day, time, from, through }));
+    if (arrangementKey(existing.value.title) !== arrangementKey(title)) {
+      for (const other of file.recurring) {
+        if (other.index !== existing.index && other.value.id === existing.value.id) {
+          replacements.set(other.index, recurringRow({ ...other.value, title }));
+        }
+      }
+    }
+  } else {
+    throw new ConsoleValidationError('type', 'Schedule entry type must be dated_event or recurring.');
+  }
+
+  const ok = commitScheduleFile(schedPath, file, replacements, {});
+  if (!ok) {
+    throw new ConsoleConflictError('Could not update schedule.md (conflicting entry, duplicate date, or concurrent edit).');
+  }
+  const updated = loadScheduleFile(schedPath);
+  return { ok: true, revision: updated.revision };
+}
+
+export function deleteScheduleEntry(storePath: string, input: ScheduleDeleteInput): { ok: true; revision: string } {
+  const absStore = ensureStoreDir(storePath);
+  const schedPath = join(dirname(absStore), 'schedule.md');
+  const file = loadScheduleFile(schedPath);
+  const removals = new Set<number>();
+
+  if (input.type === 'dated_event') {
+    const existing = file.events.find(({ value }) => value.id === input.id);
+    if (!existing) throw new ConsoleNotFoundError(`Dated event not found: ${input.id}`);
+    removals.add(existing.index);
+  } else if (input.type === 'recurring') {
+    const existing = file.recurring.find(({ value }) =>
+      value.id === input.id && (input.from === undefined || value.from === input.from),
+    );
+    if (!existing) throw new ConsoleNotFoundError(`Recurring entry not found: ${input.id}`);
+    removals.add(existing.index);
+  } else {
+    throw new ConsoleValidationError('type', 'Schedule entry type must be dated_event or recurring.');
+  }
+
+  const ok = commitScheduleFile(schedPath, file, new Map(), {}, removals);
+  if (!ok) {
+    throw new ConsoleConflictError('Could not delete schedule.md entry (date overrides may still reference this recurring occurrence, or file changed concurrently).');
+  }
+  const updated = loadScheduleFile(schedPath);
+  return { ok: true, revision: updated.revision };
+}
+
 function assertAbsoluteDirPath(raw: unknown, field: string): string {
   if (typeof raw !== 'string' || !raw.trim() || !isAbsolute(raw.trim())) {
     throw new ConsoleValidationError(field, 'Enter an absolute directory path.', 'Example: /Users/you/hermes-valise-trial');
@@ -1516,6 +1751,18 @@ export function updateHermesProfileConfig(patch: HermesConfigPatch): {
 
   if (patch.mode !== undefined && patch.mode !== 'shadow' && patch.mode !== 'active') {
     throw new ConsoleValidationError('mode', 'Hermes mode must be shadow or active.');
+  }
+  if (patch.cli !== undefined && typeof patch.cli !== 'boolean') {
+    throw new ConsoleValidationError('cli', 'cli must be true or false.');
+  }
+  if (patch.rebind !== undefined && typeof patch.rebind !== 'boolean') {
+    throw new ConsoleValidationError('rebind', 'rebind must be true or false.');
+  }
+  if (patch.telegram_chat_id !== undefined && typeof patch.telegram_chat_id !== 'string') {
+    throw new ConsoleValidationError('telegram_chat_id', 'Telegram chat_id must be a numeric string.');
+  }
+  if (patch.telegram_user_id !== undefined && typeof patch.telegram_user_id !== 'string') {
+    throw new ConsoleValidationError('telegram_user_id', 'Telegram user_id must be a numeric string.');
   }
   const chatId = patch.telegram_chat_id !== undefined ? patch.telegram_chat_id.trim() : undefined;
   const userId = patch.telegram_user_id !== undefined ? patch.telegram_user_id.trim() : undefined;

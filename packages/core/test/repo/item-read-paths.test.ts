@@ -27,6 +27,7 @@ const REVIEWED: Record<string, [sites: number, filters: number]> = {
   'compile/experience.ts': [8, 8],
   'compile/profile.ts': [2, 3], // ELIGIBLE carries the filter; both sites use it.
   'control/cli.ts': [1, 1], // private-count hint about recall excludes.
+  'control/console-api.ts': [2, 0], // owner console queries filter by explicit tier ('memory' | 'agenda'), never fed to model.
   'control/dashboard.ts': [6, 2], // owner view includes (labelled); person cards and by_visibility exclude.
   'control/experience-forget.ts': [3, 0], // forget lineage includes.
   'control/experience.ts': [4, 1], // remember dedup, correction chain, forget include; the archive gate uses feedsPrivacy.

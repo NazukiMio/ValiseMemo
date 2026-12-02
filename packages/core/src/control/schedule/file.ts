@@ -343,13 +343,20 @@ function acquireScheduleLock(lock: string): (() => void) | undefined {
 
 /** Cooperating writers serialize. The compare also catches an editor replacing the file before commit. */
 export function commitScheduleFile(
-  path: string, file: ScheduleFile, replacements: ReadonlyMap<number, string>, additions: Partial<Record<Section, string>>,
+  path: string,
+  file: ScheduleFile,
+  replacements: ReadonlyMap<number, string>,
+  additions: Partial<Record<Section, string>>,
+  removals?: ReadonlySet<number>,
 ): boolean {
   const temporary = `${path}.${randomUUID()}.tmp`;
   const release = acquireScheduleLock(`${path}.lock`);
   if (!release) return false;
   try {
-    const lines = file.lines.map((line, index) => replacements.get(index) ?? line);
+    const REMOVE = Symbol('remove');
+    const lines: (string | typeof REMOVE)[] = file.lines.map((line, index) =>
+      removals?.has(index) ? REMOVE : (replacements.get(index) ?? line),
+    );
     const inserts = (Object.entries(additions) as [Section, string][]).sort(([a], [b]) => file.ends[b] - file.ends[a]);
     for (const [section, content] of inserts) {
       if (file.ends[section] < 0) {
@@ -359,7 +366,7 @@ export function commitScheduleFile(
         lines.splice(file.ends[section], 0, content);
       }
     }
-    const proposed = lines.join(file.newline);
+    const proposed = lines.filter((line): line is string => line !== REMOVE).join(file.newline);
     if (parseScheduleFile(proposed).issues.length) return false;
     const fd = openSync(temporary, 'wx', 0o600);
     try {

@@ -16,22 +16,27 @@ import {
   approveMemoryItem,
   bindHermesEntries,
   confirmPermanentDelete,
+  deleteScheduleEntry,
   editMemoryItem,
   forgetMemoryToNotebook,
   getConsoleState,
   initHermesProfileAction,
   inspectHermesProfile,
+  listConsoleItems,
   previewPermanentDelete,
   restoreNotebookItem,
   runConsoleDoctor,
   setCompileModelLocation,
   updateConsoleConfig,
   updateHermesProfileConfig,
+  updateScheduleEntry,
   type ConfigUpdatePatch,
   type DeleteTargetSpec,
   type HermesConfigPatch,
   type MemoryEditPatch,
   type ScheduleAddInput,
+  type ScheduleDeleteInput,
+  type ScheduleUpdateInput,
 } from './console-api.ts';
 import { renderConsoleHtml } from './console-ui.ts';
 
@@ -186,20 +191,24 @@ export async function startConsoleServer(storePath: string, opts: ConsoleServerO
     const queryTok = parsedUrl.searchParams.get('token') ?? undefined;
 
     if (path === '/' && method === 'GET') {
-      if (!tokensEqual(token, headerTok ?? queryTok)) {
-        sendText(res, 403, 'Forbidden: invalid or missing console token\n');
+      const supplied = headerTok ?? queryTok;
+      if (supplied !== undefined && !tokensEqual(token, supplied)) {
+        sendText(res, 403, 'Forbidden: invalid console token\n');
         return;
       }
       try {
+        const authenticated = supplied !== undefined && tokensEqual(token, supplied);
         const includePrivate = parsedUrl.searchParams.get('include_private') === '1' || !!opts.includePrivate;
-        const state = await getConsoleState(absStore, {
-          includePrivate,
-          profileDir: opts.profileDir,
-          env: opts.env,
-          skipDaemon: opts.skipDaemon ?? true,
-          initHermesProfile: opts.initHermesProfile,
-        });
-        const html = renderConsoleHtml(state, { token });
+        const state = authenticated
+          ? await getConsoleState(absStore, {
+              includePrivate,
+              profileDir: opts.profileDir,
+              env: opts.env,
+              skipDaemon: opts.skipDaemon ?? true,
+              initHermesProfile: opts.initHermesProfile,
+            })
+          : null;
+        const html = renderConsoleHtml(state, { token: authenticated ? token : null });
         res.setHeader(
           'Content-Security-Policy',
           "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -252,6 +261,30 @@ export async function startConsoleServer(storePath: string, opts: ConsoleServerO
           initHermesProfile: opts.initHermesProfile,
         });
         sendJson(res, 200, state);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/memories') {
+        const tier = parsedUrl.searchParams.get('tier') === 'agenda' ? 'agenda' : 'memory';
+        const q = parsedUrl.searchParams.get('q') ?? '';
+        const statusParam = parsedUrl.searchParams.get('status');
+        const status = statusParam === 'candidate' || statusParam === 'all' ? statusParam : 'active';
+        const visParam = parsedUrl.searchParams.get('visibility');
+        const visibility = visParam === 'open' || visParam === 'private' || visParam === 'sealed' ? visParam : 'all';
+        const qp = parsedUrl.searchParams.get('include_private');
+        const includePrivate = qp === null ? !!opts.includePrivate : qp === '1';
+        const limitRaw = parsedUrl.searchParams.get('limit');
+        const offsetRaw = parsedUrl.searchParams.get('offset');
+        const page = listConsoleItems(absStore, {
+          tier,
+          q,
+          status,
+          visibility,
+          includePrivate,
+          limit: limitRaw ? Number(limitRaw) : 100,
+          offset: offsetRaw ? Number(offsetRaw) : 0,
+        });
+        sendJson(res, 200, page);
         return;
       }
 
@@ -355,6 +388,20 @@ export async function startConsoleServer(storePath: string, opts: ConsoleServerO
       if (path === '/api/schedule' && method === 'POST') {
         const body = await readJsonBody(req);
         const result = addScheduleEntry(absStore, body as unknown as ScheduleAddInput);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (path === '/api/schedule' && method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const result = updateScheduleEntry(absStore, body as unknown as ScheduleUpdateInput);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (path === '/api/schedule' && method === 'DELETE') {
+        const body = await readJsonBody(req);
+        const result = deleteScheduleEntry(absStore, body as unknown as ScheduleDeleteInput);
         sendJson(res, 200, result);
         return;
       }

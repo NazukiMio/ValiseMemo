@@ -132,8 +132,14 @@ test('console server enforces token, header-only API auth, Host/Origin/Sec-Fetch
   t.after(() => srv.close());
   const base = `http://127.0.0.1:${srv.port}`;
 
-  // Reject missing/wrong tokens
-  assert.equal((await fetch(`${base}/`)).status, 403);
+  // Bare GET / returns zero-data shell (for F5 reload via sessionStorage) with zero store/secrets; bad token returns 403
+  const shellRes = await fetch(`${base}/`);
+  assert.equal(shellRes.status, 200);
+  const shellHtml = await shellRes.text();
+  assert.doesNotMatch(shellHtml, /memory\.db/);
+  assert.doesNotMatch(shellHtml, /sk-super-secret-console-value/);
+  assert.doesNotMatch(shellHtml, /中文摘要/);
+  assert.doesNotMatch(shellHtml, /对花生严重过敏/);
   assert.equal((await fetch(`${base}/?token=bad`)).status, 403);
   assert.equal((await fetch(`${base}/api/state`)).status, 403);
   // Query-string token must NOT authorize /api/* routes
@@ -206,17 +212,25 @@ test('console config updates validate API key names, switch presets, toggle embe
   const base = `http://127.0.0.1:${srv.port}`;
   const hdrs = { 'x-valise-token': srv.token, 'content-type': 'application/json' };
 
-  // Reject pasting an actual API key into compile.api_key_env
-  const badKey = await fetch(`${base}/api/config`, {
-    method: 'PATCH',
-    headers: hdrs,
-    body: JSON.stringify({ compile: { enabled: true, base_url: 'https://api.example.test/v1', model: 'gpt-test', api_key_env: 'sk-looks-like-a-key!' } }),
-  });
-  assert.equal(badKey.status, 400);
-  const badKeyJson = (await badKey.json()) as { field: string; error: string };
-  assert.equal(badKeyJson.field, 'compile.api_key_env');
-  assert.match(badKeyJson.error, /variable NAME/i);
-  assert.doesNotMatch(readFileSync(join(dir, 'valise.json'), 'utf8'), /sk-looks/);
+  // Reject pasting actual API keys (including underscore/uppercase shapes) into compile.api_key_env
+  for (const fakeKey of [
+    'sk-looks-like-a-key!',
+    ['hf', '_AbCdEfGhIjKlMnOpQrStUvWxYz123456'].join(''),
+    ['gho', '_AbCdEfGhIjKlMnOpQrStUvWxYz123456'].join(''),
+    ['AKIA', 'IOSFODNN7EXAMPLE'].join(''),
+    ['sk_live_', 'AbCdEf1234567890'].join(''),
+  ]) {
+    const badKey = await fetch(`${base}/api/config`, {
+      method: 'PATCH',
+      headers: hdrs,
+      body: JSON.stringify({ compile: { enabled: true, base_url: 'https://api.example.test/v1', model: 'gpt-test', api_key_env: fakeKey } }),
+    });
+    assert.equal(badKey.status, 400, `expected 400 for ${fakeKey}`);
+    const badKeyJson = (await badKey.json()) as { field: string; error: string };
+    assert.equal(badKeyJson.field, 'compile.api_key_env');
+    assert.match(badKeyJson.error, /variable NAME/i);
+  }
+  assert.doesNotMatch(readFileSync(join(dir, 'valise.json'), 'utf8'), /sk-looks|AKIAIOSFODNN7|AbCdEfGhIjKl/);
 
   // Update preset, enable timeline (compile.agenda), embedding, and rerank
   const pyBin = process.execPath; // absolute path for sidecar validation test
@@ -265,16 +279,24 @@ test('console config updates validate API key names, switch presets, toggle embe
   assert.equal(cloudOk.status, 200);
   assert.equal(((await cloudOk.json()) as { location: string }).location, 'cloud');
 
-  // Turn embedding and rerank back off cleanly
+  // Turn embedding, rerank, and compile off cleanly without leaving redundant reasoning_effort/aux keys
   const offRes = await fetch(`${base}/api/config`, {
     method: 'PATCH',
     headers: hdrs,
-    body: JSON.stringify({ embedding: { enabled: false }, rerank: { enabled: false } }),
+    body: JSON.stringify({
+      compile: { enabled: false, reasoning_effort: 'medium', aux: { reasoning_effort: 'none' } },
+      embedding: { enabled: false },
+      rerank: { enabled: false },
+    }),
   });
   assert.equal(offRes.status, 200);
-  const offJson = (await offRes.json()) as { config: { embedding: { enabled: boolean }; rerank: { enabled: boolean } } };
+  const offJson = (await offRes.json()) as { config: { embedding: { enabled: boolean }; rerank: { enabled: boolean }; compile: { configured: boolean } } };
   assert.equal(offJson.config.embedding.enabled, false);
   assert.equal(offJson.config.rerank.enabled, false);
+  assert.equal(offJson.config.compile.configured, false);
+  const savedCfg = JSON.parse(readFileSync(join(dir, 'valise.json'), 'utf8')) as { compile?: Record<string, unknown> };
+  assert.equal(savedCfg.compile?.reasoning_effort, undefined);
+  assert.equal(savedCfg.compile?.aux, undefined);
 });
 
 test('console supports Chinese memory & agenda edit, approve, notebook forget/restore, 2-step permanent delete, and schedule.md writes', async (t) => {
@@ -312,6 +334,14 @@ test('console supports Chinese memory & agenda edit, approve, notebook forget/re
     body: JSON.stringify({ gist: '对花生和腰果严重过敏', importance: 4, locked: true }),
   });
   assert.equal(editMem.status, 200, await editMem.clone().text());
+  // Agenda dates cannot be cleared to NULL
+  const badAgendaClear = await fetch(`${base}/api/memories/${seeded.agenda.item_id}`, {
+    method: 'PATCH',
+    headers: hdrs,
+    body: JSON.stringify({ occurs_from_date: null }),
+  });
+  assert.equal(badAgendaClear.status, 400);
+
   const editAg = await fetch(`${base}/api/memories/${seeded.agenda.item_id}`, {
     method: 'PATCH',
     headers: hdrs,
@@ -372,7 +402,7 @@ test('console supports Chinese memory & agenda edit, approve, notebook forget/re
   });
   assert.equal(replay.status, 400);
 
-  // Add schedule.md entries
+  // Add, update, and delete schedule.md entries
   const addEv = await fetch(`${base}/api/schedule`, {
     method: 'POST',
     headers: hdrs,
@@ -386,10 +416,89 @@ test('console supports Chinese memory & agenda edit, approve, notebook forget/re
   });
   assert.equal(addRec.status, 200);
   const stSched = await (await fetch(`${base}/api/state`, { headers: { 'x-valise-token': srv.token } })).json() as {
-    schedule: { events: { title: string }[]; recurring: { title: string }[] };
+    schedule: { events: { id: string; title: string; time: string }[]; recurring: { id: string; title: string; time: string }[] };
   };
-  assert.ok(stSched.schedule.events.some((e) => e.title === '牙医复诊'));
-  assert.ok(stSched.schedule.recurring.some((r) => r.title === '陶艺课'));
+  const evRow = stSched.schedule.events.find((e) => e.title === '牙医复诊');
+  const recRow = stSched.schedule.recurring.find((r) => r.title === '陶艺课');
+  assert.ok(evRow && recRow);
+
+  const updEv = await fetch(`${base}/api/schedule`, {
+    method: 'PATCH',
+    headers: hdrs,
+    body: JSON.stringify({ type: 'dated_event', id: evRow.id, title: '牙医复诊改期', date: '2026-12-21', time: '15:00' }),
+  });
+  assert.equal(updEv.status, 200);
+  const updRec = await fetch(`${base}/api/schedule`, {
+    method: 'PATCH',
+    headers: hdrs,
+    body: JSON.stringify({ type: 'recurring', id: recRow.id, original_from: '', title: '陶艺课', day: 'Fri', time: '19:30' }),
+  });
+  assert.equal(updRec.status, 200);
+
+  const delEv = await fetch(`${base}/api/schedule`, {
+    method: 'DELETE',
+    headers: hdrs,
+    body: JSON.stringify({ type: 'dated_event', id: evRow.id }),
+  });
+  assert.equal(delEv.status, 200);
+  const delRec = await fetch(`${base}/api/schedule`, {
+    method: 'DELETE',
+    headers: hdrs,
+    body: JSON.stringify({ type: 'recurring', id: recRow.id, from: '' }),
+  });
+  assert.equal(delRec.status, 200);
+  const stAfterDel = await (await fetch(`${base}/api/state`, { headers: { 'x-valise-token': srv.token } })).json() as {
+    schedule: { events: unknown[]; recurring: unknown[] };
+  };
+  assert.equal(stAfterDel.schedule.events.length, 0);
+  assert.equal(stAfterDel.schedule.recurring.length, 0);
+});
+
+test('console server-side search & agenda listing remain complete past 250 memories without private search oracle leak', async (t) => {
+  const { dir, store } = temp(t);
+  const seeded = seedStore(dir, store);
+  const db = openStore(store);
+  try {
+    for (let i = 0; i < 260; i++) {
+      createItem(db, {
+        partition: 'user',
+        kind: 'fact',
+        gist: `普通填充记忆条目 ${i}`,
+        source_type: 'user_stated',
+        status: 'confirmed',
+        importance: 1,
+        visibility: 'open',
+        evidence: [seeded.rec.record_id],
+      });
+    }
+  } finally {
+    db.close();
+  }
+  const srv = await startConsoleServer(store, { port: 0, includePrivate: false, skipDaemon: true });
+  t.after(() => srv.close());
+  const base = `http://127.0.0.1:${srv.port}`;
+
+  const st = await (await fetch(`${base}/api/state`, { headers: { 'x-valise-token': srv.token } })).json() as {
+    agenda_items: { total: number; items: { item_id: string }[] };
+    memory_items: { total: number; has_more: boolean };
+  };
+  assert.equal(st.agenda_items.total, 1);
+  assert.equal(st.agenda_items.items[0]!.item_id, seeded.agenda.item_id);
+  assert.ok(st.memory_items.total > 250);
+  assert.equal(st.memory_items.has_more, true);
+
+  // When include_private=0, searching for a private keyword must NOT leak existence of private items
+  const privHidden = await (await fetch(`${base}/api/memories?tier=memory&q=${encodeURIComponent('花生')}&include_private=0`, {
+    headers: { 'x-valise-token': srv.token },
+  })).json() as { total: number };
+  assert.equal(privHidden.total, 0);
+
+  // When include_private=1, server-side search finds the old private item past 250 items
+  const privShown = await (await fetch(`${base}/api/memories?tier=memory&q=${encodeURIComponent('花生')}&include_private=1`, {
+    headers: { 'x-valise-token': srv.token },
+  })).json() as { total: number; items: { item_id: string }[] };
+  assert.equal(privShown.total, 1);
+  assert.equal(privShown.items[0]!.item_id, seeded.mem.item_id);
 });
 
 test('console initializes, inspects, updates, and binds isolated Hermes profiles and rejects arbitrary directories', async (t) => {
@@ -417,6 +526,15 @@ test('console initializes, inspects, updates, and binds isolated Hermes profiles
     body: JSON.stringify({ profile_dir: arbitraryDir, mode: 'active' }),
   });
   assert.equal(badUpd.status, 400);
+
+  // Reject multiline YAML injection on cli field
+  const badCli = await fetch(`${base}/api/hosts/hermes/update`, {
+    method: 'POST',
+    headers: hdrs,
+    body: JSON.stringify({ profile_dir: hermesDir, cli: 'true\n  store: /tmp/evil-hijack.db' }),
+  });
+  assert.equal(badCli.status, 400);
+  assert.doesNotMatch(readFileSync(join(hermesDir, 'config.yaml'), 'utf8'), /evil-hijack/);
 
   const updRes = await fetch(`${base}/api/hosts/hermes/update`, {
     method: 'POST',
